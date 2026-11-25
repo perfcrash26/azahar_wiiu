@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <functional>
 #include <memory>
 #include <boost/serialization/access.hpp>
@@ -28,6 +30,10 @@ union ColorFill;
 
 namespace Frontend {
 class EmuWindow;
+}
+
+namespace Kernel {
+class Process;
 }
 
 namespace VideoCore {

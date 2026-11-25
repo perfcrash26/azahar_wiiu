@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <bit>
 #include "common/alignment.h"
 #include "common/math_util.h"
 #include "core/memory.h"

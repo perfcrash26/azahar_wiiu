@@ -4,6 +4,7 @@
 
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -753,7 +754,10 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl;
 
-    PhysMemRegionInfo phys_mem_region_info_cache{};
+    // Read from several threads at once (software rasterizer workers, the P3 GPU thread), so
+    // the per-region infos never change after construction and the cache is only a pointer
+    std::array<PhysMemRegionInfo, 4> phys_regions{};
+    std::atomic<const PhysMemRegionInfo*> phys_region_last{nullptr};
 
     friend class boost::serialization::access;
     template <class Archive>

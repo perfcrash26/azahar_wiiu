@@ -182,6 +182,10 @@ class FrameLimiter {
 public:
     using Clock = std::chrono::high_resolution_clock;
 
+    /// Wii U (battery key limitlag=<ms>): how far behind real time the limiter may fall and still
+    /// catch up (0: Citra's 25 ms at 100%)
+    static inline std::chrono::microseconds max_lag_override{0};
+
     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
 
     bool IsFrameAdvancing() const;

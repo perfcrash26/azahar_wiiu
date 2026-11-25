@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
 #include <chrono>
 #include <sstream>
 #include <cryptopp/hex.h>
@@ -19,6 +20,7 @@
 #include "network/network.h"
 
 namespace Core {
+
 
 #pragma pack(push, 1)
 struct CSTHeader {
@@ -243,14 +245,19 @@ void System::LoadState(u32 slot) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
-    std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
-    oarchive oa{sstream};
-    oa&* this;
-
-    const std::string& str{sstream.str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
+    std::vector<u8> buffer;
+    {
+        Common::Compression::ZstdOutStreamBuf zbuf{buffer};
+        std::ostream zstream{&zbuf};
+        {
+            // Serialize
+            oarchive oa{zstream};
+            oa&* this;
+        }
+        zstream.flush();
+        if (!zbuf.Finish())
+            throw std::runtime_error("save state compression failed");
+    }
 
     CSTHeader header{};
     header.filetype = header_magic_bytes;
@@ -298,23 +305,19 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
     }
     std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
-    if (revision != Common::g_scm_rev) {
+    // CITRA_STATE_ANYREV: script development states survive rebuilds that keep the layout
+    if (revision != Common::g_scm_rev && !std::getenv("CITRA_STATE_ANYREV")) {
         LOG_ERROR(Core,
                   "Save state file created from a different revision (core: {}, savestate: {})",
                   Common::g_scm_rev, revision);
         return false;
     }
 
-    std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
-    auto decompressed = Common::Compression::DecompressDataZSTD(state);
-
-    std::istringstream sstream{
-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
-        std::ios_base::binary};
-    decompressed.clear();
+    Common::Compression::ZstdInStreamBuf zbuf{buffer.data() + sizeof(CSTHeader), buffer.size() - sizeof(CSTHeader)};
+    std::istream zstream{&zbuf};
 
     // Deserialize
-    iarchive ia{sstream};
+    iarchive ia{zstream};
     ia&* this;
 
     return true;

@@ -87,6 +87,77 @@ std::vector<u8> DecompressDataZSTD(std::span<const u8> compressed) {
     return decompressed;
 }
 
+ZstdOutStreamBuf::ZstdOutStreamBuf(std::vector<u8>& out_) : out(out_), ctx(ZSTD_createCCtx()) {
+    ZSTD_CCtx_setParameter(static_cast<ZSTD_CCtx*>(ctx), ZSTD_c_compressionLevel,
+                           ZSTD_CLEVEL_DEFAULT);
+    setp(buf, buf + sizeof(buf));
+}
+
+ZstdOutStreamBuf::~ZstdOutStreamBuf() {
+    ZSTD_freeCCtx(static_cast<ZSTD_CCtx*>(ctx));
+}
+
+bool ZstdOutStreamBuf::Finish() {
+    return Push(ZSTD_e_end);
+}
+
+ZstdOutStreamBuf::int_type ZstdOutStreamBuf::overflow(int_type ch) {
+    if (!Push(ZSTD_e_continue))
+        return traits_type::eof();
+    if (!traits_type::eq_int_type(ch, traits_type::eof())) {
+        *pptr() = traits_type::to_char_type(ch);
+        pbump(1);
+    }
+    return traits_type::not_eof(ch);
+}
+
+bool ZstdOutStreamBuf::Push(int mode_) {
+    const auto mode = static_cast<ZSTD_EndDirective>(mode_);
+    ZSTD_inBuffer in{pbase(), static_cast<std::size_t>(pptr() - pbase()), 0};
+    for (;;) {
+        const std::size_t old = out.size();
+        out.resize(old + ZSTD_CStreamOutSize());
+        ZSTD_outBuffer o{out.data() + old, out.size() - old, 0};
+        const std::size_t left =
+            ZSTD_compressStream2(static_cast<ZSTD_CCtx*>(ctx), &o, &in, mode);
+        out.resize(old + o.pos);
+        if (ZSTD_isError(left))
+            return false;
+        if (mode == ZSTD_e_end ? left == 0 : in.pos == in.size)
+            break;
+    }
+    setp(buf, buf + sizeof(buf));
+    return true;
+}
+
+ZstdInStreamBuf::ZstdInStreamBuf(const u8* data, std::size_t size)
+    : src(data), src_size(size), ctx(ZSTD_createDCtx()) {
+    setg(buf, buf, buf);
+}
+
+ZstdInStreamBuf::~ZstdInStreamBuf() {
+    ZSTD_freeDCtx(static_cast<ZSTD_DCtx*>(ctx));
+}
+
+ZstdInStreamBuf::int_type ZstdInStreamBuf::underflow() {
+    // Loops until output appears; after the input is used up, one more call drains the decoder
+    for (int drain = 0; drain < 2;) {
+        ZSTD_inBuffer in{src, src_size, src_pos};
+        ZSTD_outBuffer o{buf, sizeof(buf), 0};
+        const std::size_t r = ZSTD_decompressStream(static_cast<ZSTD_DCtx*>(ctx), &o, &in);
+        src_pos = in.pos;
+        if (ZSTD_isError(r))
+            return traits_type::eof();
+        if (o.pos) {
+            setg(buf, buf, buf + o.pos);
+            return traits_type::to_int_type(buf[0]);
+        }
+        if (src_pos == src_size)
+            drain++;
+    }
+    return traits_type::eof();
+}
+
 } // namespace Common::Compression
 
 namespace FileUtil {

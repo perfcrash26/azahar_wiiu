@@ -560,6 +560,22 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
 
             const u8* texture_data = memory.GetPhysicalPointer(texture_address);
             const auto info = TextureInfo::FromPicaRegister(texture.config, texture.format);
+            // A texture outside (or running off the end of) physical memory would crash the
+            // lookup (MK7 menus, frame ~700): sample black instead
+            const std::size_t size = info.stride * (info.height / 8);
+            const u8* last = size ? memory.GetPhysicalPointer(texture_address + size - 1) : nullptr;
+            if (!texture_data || !last || last - texture_data != static_cast<ptrdiff_t>(size - 1))
+                [[unlikely]] {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    LOG_WARNING(HW_GPU, "Texture outside memory: {:08x} {}x{} format {}",
+                                texture_address, info.width, info.height,
+                                static_cast<int>(texture.format));
+                }
+                texture_color[i] = {0, 0, 0, 255};
+                continue;
+            }
 
             // TODO: Apply the min and mag filters to the texture
             texture_color[i] = LookupTexture(texture_data, s, t, info);

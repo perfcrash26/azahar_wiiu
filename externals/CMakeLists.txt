@@ -274,6 +274,9 @@ else()
         set(CXX_FLAG_WA_NOEXECSTACK OFF CACHE INTERNAL "")
     endif()
     add_subdirectory(zstd/build/cmake EXCLUDE_FROM_ALL)
+    if (ENABLE_WIIU)
+        set_target_properties(libzstd_static PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+    endif()
 
     target_include_directories(libzstd_static INTERFACE
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/externals/zstd/lib>

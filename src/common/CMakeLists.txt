@@ -24,6 +24,7 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     common_paths.h
     common_precompiled_headers.h
     common_types.h
+    fast_recursive_mutex.h
     construct.h
     dynamic_library/dynamic_library.cpp
     dynamic_library/dynamic_library.h
