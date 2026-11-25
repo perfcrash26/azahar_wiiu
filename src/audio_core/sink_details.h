@@ -23,6 +23,9 @@ enum class SinkType : u32 {
 #ifdef HAVE_LIBRETRO
     LibRetro = 5,
 #endif
+#if defined(__WIIU__) && defined(CITRA_WIIU_GX2_FRONTEND)
+    WiiUAX = 6,
+#endif
 };
 
 struct SinkDetails {

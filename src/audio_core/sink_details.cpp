@@ -10,6 +10,9 @@
 #include "audio_core/sink_details.h"
 #ifdef HAVE_SDL2
 #include "audio_core/sdl2_sink.h"
+#if defined(__WIIU__) && defined(CITRA_WIIU_GX2_FRONTEND)
+#include "audio_core/wiiu_ax_sink.h"
+#endif
 #endif
 #ifdef HAVE_LIBRETRO
 #include "audio_core/libretro_sink.h"
@@ -53,6 +56,13 @@ constexpr std::array sink_details = {
                     return std::make_unique<SDL2Sink>(std::string(device_id));
                 },
                 &ListSDL2SinkDevices},
+#endif
+#if defined(__WIIU__) && defined(CITRA_WIIU_GX2_FRONTEND)
+    SinkDetails{SinkType::WiiUAX, "Wii U AX",
+                [](std::string_view device_id) -> std::unique_ptr<Sink> {
+                    return std::make_unique<WiiUAXSink>(device_id);
+                },
+                [] { return std::vector<std::string>{"Wii U AX"}; }},
 #endif
     SinkDetails{SinkType::Null, "None",
                 [](std::string_view device_id) -> std::unique_ptr<Sink> {

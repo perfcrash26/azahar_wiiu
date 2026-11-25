@@ -66,3 +66,13 @@ endif()
 if (CITRA_USE_PRECOMPILED_HEADERS)
     target_precompile_headers(audio_core PRIVATE precompiled_headers.h)
 endif()
+
+if (ENABLE_WIIU AND NOT CITRA_WIIU_REF AND CITRA_WIIU_GX2_FRONTEND)
+    target_sources(audio_core PRIVATE wiiu_ax_sink.cpp wiiu_ax_sink.h)
+endif()
+
+if (ENABLE_WIIU)
+    # No fused multiply-add: the PowerPC build otherwise rounds a few mixed samples differently
+    # from the x86 reference build (battery audio hashes must match)
+    target_compile_options(audio_core PRIVATE -ffp-contract=off)
+endif()
