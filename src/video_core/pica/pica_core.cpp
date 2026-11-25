@@ -267,7 +267,19 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
     }
 
     const u8* head = memory.GetPhysicalPointer(list);
-    cmd_list.Reset(list, head, size);
+    WiiUMeas::CmdList(head, size);
+    if (!preloaded.empty() && preloaded_addr == list && preloaded.size() == size / 4) {
+        // (preloaded_sub stays for the jumps of this list)
+        cmd_list.addr = list;
+        cmd_list.swapped.swap(preloaded);
+        cmd_list.head = cmd_list.swapped.data();
+        cmd_list.length = size / 4;
+        cmd_list.current_index = 0;
+        preloaded.clear();
+    } else {
+        preloaded.clear();
+        cmd_list.Reset(list, head, size);
+    }
 
     bool stop_requested = false;
     bool skip_fast_path = false;
@@ -589,8 +601,11 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         // TODO(PabloMK7): This logic is not fully accurate, but close enough:
         // https://problemkaputt.de/gbatek-3ds-gpu-internal-registers-finalize-interrupt-registers.htm
         if (any_byte_match(regs.internal.reg_array[id], regs.internal.irq_compare)) [[likely]] {
-            signal_interrupt(Service::GSP::InterruptId::P3D,
-                             delay_generator.CalculateAndResetDelay());
+            {
+                const u64 delay = delay_generator.CalculateAndResetDelay();
+                g_last_irq_counts = delay_generator.last_counts;
+                signal_interrupt(Service::GSP::InterruptId::P3D, delay);
+            }
             if (regs.internal.irq_autostop) [[likely]] {
                 stop_requested = true;
             }
@@ -626,7 +641,18 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
         const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
         const u8* head = memory.GetPhysicalPointer(addr);
-        cmd_list.Reset(addr, head, size);
+        if (!preloaded_sub.empty() && preloaded_sub.front().first == addr &&
+            preloaded_sub.front().second.size() == size / 4) {
+            cmd_list.addr = addr;
+            cmd_list.swapped = std::move(preloaded_sub.front().second);
+            preloaded_sub.pop_front();
+            cmd_list.head = cmd_list.swapped.data();
+            cmd_list.length = size / 4;
+            cmd_list.current_index = 0;
+        } else {
+            preloaded_sub.clear();
+            cmd_list.Reset(addr, head, size);
+        }
         break;
     }
 

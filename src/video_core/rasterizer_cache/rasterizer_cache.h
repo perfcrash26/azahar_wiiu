@@ -7,6 +7,9 @@
 #include <type_traits>
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
+#include "common/wiiu_perf.h"
+#include "video_core/gpu_write_map.h"
+#include "video_core/wiiu_meas.h"
 #include "common/alignment.h"
 #include "common/swap.h"
 #include "common/logging/log.h"
@@ -1275,6 +1278,8 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
 
     const SurfaceInterval flush_interval(addr, addr + size);
     SurfaceRegions flushed_intervals;
+    // meas=1: did this flush find GPU-written data at all (a clean one needs no GPU wait)
+    WiiUMeas::FlushFound(!RangeFromInterval(dirty_regions, flush_interval).empty());
 
     for (const auto& [region, surface_id] : RangeFromInterval(dirty_regions, flush_interval)) {
         if (flush_surface_id && surface_id != flush_surface_id) {
@@ -1356,6 +1361,9 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     });
 
     if (region_owner_id) {
+        // GPU write map backstop (GPU thread): this FCRAM must have been marked when queued
+        VideoCore::GpuWriteMap::CheckDirty(invalid_interval.lower(),
+                                           invalid_interval.upper() - invalid_interval.lower());
         dirty_regions.set({invalid_interval, region_owner_id});
     } else {
         dirty_regions.erase(invalid_interval);

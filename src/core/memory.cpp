@@ -28,6 +28,9 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
+#include "video_core/gpu_thread.h"
+#include "video_core/gpu_write_map.h"
+#include "video_core/wiiu_meas.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
 
@@ -308,7 +311,38 @@ public:
         return MemoryRef{};
     }
 
+    /// Whether a CPU read of [start, start + size) has to wait for the GPU thread
+    bool ReadNeedsGpu(VAddr start, u32 size) const {
+        const VAddr end = start + size;
+        bool needs = false;
+        const auto check = [&](VAddr region_start, VAddr region_end, PAddr paddr_region_start) {
+            if (start >= region_end || end <= region_start)
+                return;
+            const VAddr s = std::max(start, region_start), e = std::min(end, region_end);
+            needs = needs || VideoCore::GpuWriteMap::MayBeWritten(
+                                 paddr_region_start + (s - region_start), e - s);
+        };
+        check(LINEAR_HEAP_VADDR, LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
+        check(NEW_LINEAR_HEAP_VADDR, NEW_LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
+        check(VRAM_VADDR, VRAM_VADDR_END, VRAM_PADDR);
+        if (plugin_fb_address && start < PLUGIN_3GX_FB_VADDR_END && end > PLUGIN_3GX_FB_VADDR)
+            needs = true;
+        return needs;
+    }
+
     void RasterizerFlushVirtualRegion(VAddr start, u32 size, FlushMode mode) {
+        // P3: the rasterizer cache belongs to the GPU thread; wait for it to get here
+        if (VideoCore::GpuThread::Enabled() && !VideoCore::GpuThread::OnGpuThread()) {
+            // A read needs the GPU thread only where the GPU may have written (gpu_write_map.h);
+            // outside the linear heaps and VRAM there is nothing to flush at all
+            if (mode == FlushMode::Flush && !ReadNeedsGpu(start, size)) {
+                WiiUMeas::SkippedSync();
+                return;
+            }
+            VideoCore::GpuThread::RunSync([&] { RasterizerFlushVirtualRegion(start, size, mode); }, 4);
+            return;
+        }
+        WiiUMeas::VirtualSync(static_cast<u32>(mode), size, start >= VRAM_VADDR && start < VRAM_VADDR_END);
         const VAddr end = start + size;
 
         auto CheckRegion = [&](VAddr region_start, VAddr region_end, PAddr paddr_region_start) {

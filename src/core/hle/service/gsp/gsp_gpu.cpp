@@ -21,6 +21,7 @@
 #include "core/hle/result.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
 #include "core/memory.h"
+#include "video_core/gpu_thread.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/pica/pica_core.h"
@@ -954,7 +955,9 @@ Result GSP_GPU::AcquireGpuRight(const Kernel::HLERequestContext& ctx,
                 ErrorLevel::Success};
     }
 
-    gpu.Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
+    VideoCore::GpuThread::RunSync([&] {
+        gpu.Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
+    }, 5);
 
     if (blocking) {
         // TODO: The thread should be put to sleep until acquired.

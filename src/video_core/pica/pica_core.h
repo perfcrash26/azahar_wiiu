@@ -36,6 +36,9 @@ extern u64 not_accelerated, not_accelerated_vertices;
 class DebugContext;
 class ShaderEngine;
 
+/// predictirq check: the GPU thread's PicaCore counts behind its last P3D (written there only)
+inline u64 g_last_irq_counts = 0;
+
 class DelayGenerator {
 private:
     // A GPU is a very complex system, the timings resulting from
@@ -91,7 +94,11 @@ public:
         triangle_count += triangles;
     }
 
+    /// predictirq check: commands << 32 | triangles behind this generator's last delay
+    u64 last_counts = 0;
+
     u64 CalculateAndResetDelay() {
+        last_counts = (static_cast<u64>(command_count) << 32) | static_cast<u32>(triangle_count);
         float result = command_count * nanoseconds_per_command;
 
         result += (1.f - culled_triangle_threshold) * triangle_count * nanoseconds_per_triangle;
@@ -395,6 +402,12 @@ public:
     ImmediateModeState immediate{};
 
     DelayGenerator delay_generator{};
+    /// predictirq: the command list as the emulation thread read it when it was queued (host byte
+    /// order), used instead of guest memory the game may have rewritten since
+    std::vector<u32> preloaded;
+    PAddr preloaded_addr = 0;
+    /// predictirq: the lists it jumps to, in jump order, as read when it was queued
+    std::deque<std::pair<PAddr, std::vector<u32>>> preloaded_sub;
 
 private:
     friend class boost::serialization::access;

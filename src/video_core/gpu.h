@@ -118,6 +118,9 @@ public:
     void ReleaseRenderer();
 
 private:
+    void ExecuteOn(const Service::GSP::Command& command, Kernel::Process& process);
+    void MarkGpuWrites(const Service::GSP::Command& command);
+
     void SubmitCmdList(u32 index);
 
     // Interrupt index must be 0 or 1 to signal the relative PSC interrupt.
@@ -135,6 +138,7 @@ private:
 
 private:
     friend class RightEyeDisabler;
+    friend class IrqPredictor;
     struct Impl;
     std::unique_ptr<Impl> impl;
 
