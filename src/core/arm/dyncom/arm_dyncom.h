@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
+#include <unordered_map>
 #include "common/common_types.h"
 #include "core/arm/arm_interface.h"
 #include "core/arm/skyeye_common/arm_regformat.h"
@@ -63,6 +65,13 @@ private:
 
     Core::System& system;
     std::unique_ptr<ARMul_State> state;
+    // Translated blocks per process: a page table switch swaps caches instead of clearing
+    // (dyncom used to clear on every switch, retranslating ~20k blocks/s in NSMB2)
+    std::shared_ptr<Memory::PageTable> current_page_table;
+    std::map<std::shared_ptr<Memory::PageTable>, std::unordered_map<u32, std::size_t>>
+        saved_caches;
+    u64 saved_generation = 0;
+    std::unique_ptr<ArmJitPPC::Jit> jit;
 };
 
 } // namespace Core

@@ -13,6 +13,11 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_thumb.cpp
     arm/dyncom/arm_dyncom_thumb.h
     arm/dyncom/arm_dyncom_trans.cpp
+    arm/dyncom/jit_ppc/arm_jit.cpp
+    arm/dyncom/jit_ppc/arm_jit.h
+    arm/dyncom/jit_ppc/code_memory.cpp
+    arm/dyncom/jit_ppc/code_memory.h
+    arm/dyncom/jit_ppc/ppc_emitter.h
     arm/dyncom/arm_dyncom_trans.h
     arm/exclusive_monitor.cpp
     arm/exclusive_monitor.h
@@ -551,6 +556,11 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
         arm/dynarmic/arm_tick_counts.h
     )
     target_link_libraries(citra_core PRIVATE dynarmic)
+endif()
+
+# Wii U tier-2 JIT: dynarmic's A32 front end and passes (externals: dynarmic_frontend)
+if (ENABLE_WIIU)
+    target_link_libraries(citra_core PRIVATE dynarmic_frontend)
 endif()
 
 if (CITRA_USE_PRECOMPILED_HEADERS)

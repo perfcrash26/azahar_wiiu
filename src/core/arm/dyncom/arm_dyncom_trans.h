@@ -495,4 +495,26 @@ extern const std::size_t arm_instruction_trans_len;
 
 #define TRANS_CACHE_SIZE (64 * 1024 * 2000)
 extern char trans_cache_buf[TRANS_CACHE_SIZE];
+
+namespace Core {
+struct DynComStats {
+    u64 clear_pagetable = 0, clear_invalidate = 0, clear_full = 0, clear_other = 0;
+    u64 pagetable_same = 0, buffer_full = 0;
+    u64 blocks = 0, insts = 0, entries = 0;
+    u64 exec_us = 0; // host time inside the interpreter loop (JIT regions included)
+    u64 svc_us = 0;  // of which in SVCs
+    u64 svc_num_us[128] = {};   // per SVC number
+    u32 svc_num_calls[128] = {};
+    int clear_reason = 0;
+};
+extern DynComStats dyncom_stats;
+} // namespace Core
+
+// The translation buffer is shared by all cores. Resetting it bumps the generation, and each core
+// drops its instruction_cache when it sees a new generation (before it was left pointing at
+// overwritten blocks when another core cleared).
+extern u64 trans_cache_generation;
+void ResetTranslationBuffer();
+/// Reset when this little room is left, before a block is translated
+constexpr std::size_t TRANS_CACHE_MARGIN = 1024 * 1024;
 extern std::size_t trans_cache_buf_top;

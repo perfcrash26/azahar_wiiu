@@ -2066,6 +2066,8 @@ Result SVC::InvalidateInstructionCacheRange(u32 addr, u32 size) {
 
 Result SVC::InvalidateEntireInstructionCache() {
     for (size_t i = 0; i < system.GetNumCores(); i++) {
+        Core::dyncom_stats.clear_full++;
+        Core::dyncom_stats.clear_reason = 1;
         system.GetCore(i).ClearInstructionCache();
     }
     return ResultSuccess;
