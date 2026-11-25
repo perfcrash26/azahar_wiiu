@@ -38,6 +38,7 @@ if (BSD STREQUAL "OpenBSD")
 endif()
 
 option(ENABLE_LIBRETRO "Build as a LibRetro core" OFF)
+option(ENABLE_WIIU "Build the Wii U frontend" OFF)
 
 # Some submodules like to pick their own default build type if not specified.
 # Make sure we default to Release build type always, unless the generator has custom types.
@@ -196,6 +197,33 @@ endif()
 if (ENABLE_ROOM)
     add_definitions(-DENABLE_ROOM)
 endif()
+# Linux reference build of the Wii U frontend's emulation setup (headless src/citra_ref): same
+# interpreter/software-renderer paths and battery runner, little-endian, for hash comparisons
+option(CITRA_WIIU_REF "Build the headless Linux reference runner (needs ENABLE_WIIU)" OFF)
+if (ENABLE_WIIU)
+    add_definitions(-DCITRA_WIIU_FRONTEND)
+endif()
+# The SDL-free frontend (GX2 output, VPAD/KPAD input, AX audio), chosen at run time with the
+# battery key or content file "nosdl". Only for the console build, not the reference builds.
+option(CITRA_WIIU_GX2_FRONTEND "Wii U: build the SDL-free GX2/VPAD/AX frontend" ON)
+if (ENABLE_WIIU AND NOT CITRA_WIIU_REF AND CITRA_WIIU_GX2_FRONTEND)
+    add_definitions(-DCITRA_WIIU_GX2_FRONTEND)
+endif()
+if (CITRA_WIIU_REF)
+    set(ENABLE_GENERIC ON CACHE BOOL "" FORCE)
+    add_definitions(-DCITRA_FORCE_GENERIC)
+endif()
+# No fused multiply-add anywhere: the console fuses where Cemu and x86 don't, so battery hashes
+# differ (test whether this makes the console match the reference)
+option(CITRA_WIIU_NOFMA "Wii U: build everything with -ffp-contract=off" OFF)
+if (CITRA_WIIU_NOFMA)
+    add_compile_options(-ffp-contract=off)
+endif()
+option(CITRA_WIIU_OPHIST "Wii U: count executed ARM instructions by handler (profiling build)" OFF)
+if (CITRA_WIIU_OPHIST)
+    add_definitions(-DCITRA_WIIU_OPHIST)
+endif()
+
 if (ENABLE_SDL2)
     add_definitions(-DENABLE_SDL2)
 endif()
@@ -294,7 +322,7 @@ function(check_submodules_present)
         endif()
     endforeach()
 endfunction()
-if (EXISTS "${PROJECT_SOURCE_DIR}/.git/objects")
+if (EXISTS "${PROJECT_SOURCE_DIR}/.git/objects" AND NOT ENABLE_WIIU)
     # only check submodules when source is obtained via Git
     check_submodules_present()
 endif()
@@ -563,6 +591,8 @@ endif()
 # SDL2
 if (ENABLE_SDL2 AND USE_SYSTEM_SDL2)
     find_package(SDL2 REQUIRED)
+endif()
+if (ENABLE_SDL2 AND USE_SYSTEM_SDL2 AND NOT TARGET SDL2::SDL2)
     add_library(SDL2 INTERFACE)
     target_link_libraries(SDL2 INTERFACE "${SDL2_LIBRARY}")
     target_include_directories(SDL2 INTERFACE "${SDL2_INCLUDE_DIR}")

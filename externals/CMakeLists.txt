@@ -19,6 +19,17 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${PROJECT_SOURCE_DIR}/CMakeModules)
 include(DownloadExternals)
 include(ExternalProject)
 
+# Wii U: patch submodules for wut (applied once; -N skips patches already applied)
+if (ENABLE_WIIU)
+    file(GLOB WIIU_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/wiiu/*.patch")
+    foreach(patch_file ${WIIU_PATCHES})
+        get_filename_component(patch_name ${patch_file} NAME_WE)
+        execute_process(COMMAND patch -N -s -p1 -r - -i ${patch_file}
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${patch_name}
+                        OUTPUT_QUIET ERROR_QUIET)
+    endforeach()
+endif()
+
 # Boost
 if (USE_SYSTEM_BOOST)
     unset(BOOST_ROOT CACHE)
@@ -43,8 +54,10 @@ else()
         boost_iostreams
         STATIC
         ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/file_descriptor.cpp
-        ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/mapped_file.cpp
     )
+    if (NOT ENABLE_WIIU)
+        target_sources(boost_iostreams PRIVATE ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/mapped_file.cpp)
+    endif()
     target_link_libraries(boost_iostreams PUBLIC boost)
     # Add additional boost libs here; remember to ALIAS them in the root CMakeLists!
 endif()
@@ -64,6 +77,10 @@ if (ENABLE_TESTS)
 endif()
 
 # Crypto++
+if (ENABLE_WIIU)
+    # The PowerPC feature probes need signals and sysconf
+    set(CRYPTOPP_DISABLE_ASM ON CACHE BOOL "" FORCE)
+endif()
 if(USE_SYSTEM_CRYPTOPP)
     find_package(cryptopp REQUIRED)
     add_library(cryptopp INTERFACE)
@@ -72,6 +89,10 @@ else()
     set(CRYPTOPP_BUILD_TESTING OFF CACHE BOOL "")
     set(CRYPTOPP_INSTALL OFF CACHE BOOL "")
     add_subdirectory(cryptopp EXCLUDE_FROM_ALL)
+    if (ENABLE_WIIU)
+        # elf2rpl can't handle PIC relocations
+        set_target_properties(cryptopp PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+    endif()
 endif()
 
 # dds-ktx
@@ -130,6 +151,26 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
         set(DYNARMIC_USE_PRECOMPILED_HEADERS ${CITRA_USE_PRECOMPILED_HEADERS} CACHE BOOL "")
         add_subdirectory(dynarmic EXCLUDE_FROM_ALL)
     endif()
+endif()
+
+# Wii U tier-2 JIT spike: dynarmic's A32 front end, IR and passes only (no backend: dynarmic has
+# none for 32-bit PowerPC). Translates blocks to IR on the console to measure compile cost.
+if (ENABLE_WIIU)
+    set(DYN ${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/src/dynarmic)
+    file(GLOB_RECURSE DYNFRONT_SRC
+        ${DYN}/frontend/A32/*.cpp ${DYN}/frontend/imm.cpp
+        ${DYN}/ir/*.cpp
+        ${DYN}/common/fp/*.cpp ${DYN}/common/math_util.cpp ${DYN}/common/memory_pool.cpp
+        ${DYN}/common/u128.cpp ${DYN}/common/crypto/*.cpp)
+    list(FILTER DYNFRONT_SRC EXCLUDE REGEX "/ir/opt/a64_|/disassembler/")
+    add_library(dynarmic_frontend STATIC ${DYNFRONT_SRC}
+        ${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/externals/mcl/src/assert.cpp)
+    target_include_directories(dynarmic_frontend PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/externals/mcl/include)
+    target_compile_features(dynarmic_frontend PUBLIC cxx_std_20)
+    target_link_libraries(dynarmic_frontend PUBLIC fmt boost)
+    target_disable_warnings(dynarmic_frontend)
 endif()
 
 # getopt
@@ -227,6 +268,11 @@ else()
     set(ZSTD_LEGACY_SUPPORT OFF)
     set(ZSTD_BUILD_PROGRAMS OFF)
     set(ZSTD_BUILD_SHARED OFF)
+    if (ENABLE_WIIU)
+        # -Wa,--noexecstack emits a NOTE-type .note.GNU-stack that elf2rpl can't place
+        set(C_FLAG_WA_NOEXECSTACK OFF CACHE INTERNAL "")
+        set(CXX_FLAG_WA_NOEXECSTACK OFF CACHE INTERNAL "")
+    endif()
     add_subdirectory(zstd/build/cmake EXCLUDE_FROM_ALL)
 
     target_include_directories(libzstd_static INTERFACE
@@ -317,7 +363,10 @@ else()
 endif()
 
 # OpenSSL
-if (USE_SYSTEM_OPENSSL)
+if (ENABLE_WIIU)
+    # No OpenSSL on Wii U: HTTPS is disabled and RAND_bytes comes from citra_wiiu/compat
+    set(OPENSSL_LIBRARIES "")
+elseif (USE_SYSTEM_OPENSSL)
     find_package(OpenSSL 1.1)
     set(OPENSSL_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)
 else()
@@ -524,4 +573,9 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|armv8")
 else()
     target_compile_definitions(xxhash PRIVATE XXH_VECTOR=XXH_SCALAR)
     message(STATUS "Disabling SIMD for xxHash")
+endif()
+
+# tsl::robin_map, normally bundled with dynarmic
+if (NOT TARGET tsl::robin_map)
+    add_subdirectory(robin-map EXCLUDE_FROM_ALL)
 endif()

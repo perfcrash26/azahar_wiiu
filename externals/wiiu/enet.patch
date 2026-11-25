@@ -1,0 +1,119 @@
+diff --git a/unix.c b/unix.c
+index 6669216..6eb0316 100644
+--- a/unix.c
++++ b/unix.c
+@@ -287,6 +287,9 @@ enet_socket_get_address (ENetSocket socket, ENetAddress * address)
+ int 
+ enet_socket_listen (ENetSocket socket, int backlog)
+ {
++#ifndef SOMAXCONN
++#define SOMAXCONN 8
++#endif
+     return listen (socket, backlog < 0 ? SOMAXCONN : backlog);
+ }
+ 
+@@ -331,7 +334,9 @@ enet_socket_set_option (ENetSocket socket, ENetSocketOption option, int value)
+             struct timeval timeVal;
+             timeVal.tv_sec = value / 1000;
+             timeVal.tv_usec = (value % 1000) * 1000;
++#ifdef SO_RCVTIMEO
+             result = setsockopt (socket, SOL_SOCKET, SO_RCVTIMEO, (char *) & timeVal, sizeof (struct timeval));
++#endif
+             break;
+         }
+ 
+@@ -340,7 +345,9 @@ enet_socket_set_option (ENetSocket socket, ENetSocketOption option, int value)
+             struct timeval timeVal;
+             timeVal.tv_sec = value / 1000;
+             timeVal.tv_usec = (value % 1000) * 1000;
++#ifdef SO_SNDTIMEO
+             result = setsockopt (socket, SOL_SOCKET, SO_SNDTIMEO, (char *) & timeVal, sizeof (struct timeval));
++#endif
+             break;
+         }
+ 
+@@ -436,6 +443,76 @@ enet_socket_destroy (ENetSocket socket)
+       close (socket);
+ }
+ 
++#ifdef __WIIU__
++/* wut has no sendmsg/recvmsg: gather into one datagram */
++int
++enet_socket_send (ENetSocket socket,
++                  const ENetAddress * address,
++                  const ENetBuffer * buffers,
++                  size_t bufferCount)
++{
++    enet_uint8 data [ENET_PROTOCOL_MAXIMUM_MTU];
++    struct sockaddr_in sin;
++    size_t length = 0, i;
++    int sentLength;
++
++    for (i = 0; i < bufferCount; ++ i)
++    {
++        if (length + buffers [i].dataLength > sizeof (data))
++          return -1;
++        memcpy (data + length, buffers [i].data, buffers [i].dataLength);
++        length += buffers [i].dataLength;
++    }
++
++    memset (& sin, 0, sizeof (struct sockaddr_in));
++    if (address != NULL)
++    {
++        sin.sin_family = AF_INET;
++        sin.sin_port = ENET_HOST_TO_NET_16 (address -> port);
++        sin.sin_addr.s_addr = address -> host;
++    }
++
++    sentLength = sendto (socket, data, length, 0, address != NULL ? (struct sockaddr *) & sin : NULL,
++                         address != NULL ? sizeof (struct sockaddr_in) : 0);
++    if (sentLength == -1)
++    {
++       if (errno == EWOULDBLOCK)
++         return 0;
++       return -1;
++    }
++    return sentLength;
++}
++
++int
++enet_socket_receive (ENetSocket socket,
++                     ENetAddress * address,
++                     ENetBuffer * buffers,
++                     size_t bufferCount)
++{
++    struct sockaddr_in sin;
++    socklen_t sinLength = sizeof (struct sockaddr_in);
++    int recvLength;
++
++    if (bufferCount != 1)
++      return -1;
++
++    recvLength = recvfrom (socket, buffers [0].data, buffers [0].dataLength, 0,
++                           (struct sockaddr *) & sin, & sinLength);
++    if (recvLength == -1)
++    {
++       if (errno == EWOULDBLOCK)
++         return 0;
++       return -1;
++    }
++
++    if (address != NULL)
++    {
++        address -> host = (enet_uint32) sin.sin_addr.s_addr;
++        address -> port = ENET_NET_TO_HOST_16 (sin.sin_port);
++    }
++    return recvLength;
++}
++#else
+ int
+ enet_socket_send (ENetSocket socket,
+                   const ENetAddress * address,
+@@ -520,6 +597,7 @@ enet_socket_receive (ENetSocket socket,
+ 
+     return recvLength;
+ }
++#endif
+ 
+ int
+ enet_socketset_select (ENetSocket maxSocket, ENetSocketSet * readSet, ENetSocketSet * writeSet, enet_uint32 timeout)
