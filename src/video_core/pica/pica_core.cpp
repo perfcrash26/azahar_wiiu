@@ -21,6 +21,8 @@
 
 namespace Pica {
 
+u64 not_accelerated = 0, not_accelerated_vertices = 0;
+
 MICROPROFILE_DEFINE(GPU_Drawing, "GPU", "Drawing", MP_RGB(50, 50, 240));
 
 using namespace DebugUtils;
@@ -1085,6 +1087,17 @@ void PicaCore::DrawArrays(bool is_indexed) {
     // Add vertices to the delay generator.
     delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
                                 regs.internal.pipeline.triangle_topology);
+
+    WiiUMeas::Draw((skip_draws || ffwd) && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No);
+    // Frameskip: nothing of this frame is shown (geometry shader draws keep their state)
+    if ((skip_draws || ffwd) && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No) {
+        return;
+    }
+
+    if (!accelerate_draw) {
+        not_accelerated++;
+        not_accelerated_vertices += regs.internal.pipeline.num_vertices;
+    }
 
     // Attempt to use hardware vertex shaders if possible.
     if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {

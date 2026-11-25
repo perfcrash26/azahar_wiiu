@@ -46,6 +46,10 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     pica/packed_attribute.h
     pica/vertex_loader.cpp
     pica/vertex_loader.h
+    pica/vertex_workers.cpp
+    pica/vertex_workers.h
+    pica/wiiu_shader_dump.cpp
+    pica/wiiu_shader_dump.h
     rasterizer_cache/framebuffer_base.h
     rasterizer_cache/pixel_format.cpp
     rasterizer_cache/pixel_format.h
@@ -118,6 +122,33 @@ if (ENABLE_SOFTWARE_RENDERER)
         renderer_software/sw_texturing.h
     )
 endif()
+if (ENABLE_WIIU AND NOT CITRA_WIIU_REF)
+    target_sources(video_core PRIVATE
+        renderer_gx2/gx2_lut.cpp
+        renderer_gx2/gx2_lut.h
+        renderer_gx2/gx2_pipeline.cpp
+        renderer_gx2/gx2_rasterizer.cpp
+        renderer_gx2/gx2_rasterizer.h
+        renderer_gx2/gx2_async_compile.cpp
+        renderer_gx2/gx2_async_compile.h
+        renderer_gx2/gx2_hw_vertex.cpp
+        renderer_gx2/gx2_shader_cache.cpp
+        renderer_gx2/gx2_shader_cache.h
+        renderer_gx2/gx2_texture_runtime.cpp
+        renderer_gx2/gx2_texture_runtime.h
+        renderer_gx2/gx2_util.cpp
+        renderer_gx2/gx2_util.h
+        renderer_gx2/renderer_gx2.cpp
+        renderer_gx2/renderer_gx2.h
+    )
+    set(CAFEGLSL_ROOT "" CACHE PATH "CafeGLSL Wii U release")
+    if (NOT EXISTS "${CAFEGLSL_ROOT}/lib/libcafeglsl.a")
+        message(FATAL_ERROR "Set CAFEGLSL_ROOT to the CafeGLSL Wii U release")
+    endif()
+    target_include_directories(video_core PRIVATE ${CAFEGLSL_ROOT}/include)
+    target_link_libraries(video_core PRIVATE ${CAFEGLSL_ROOT}/lib/libcafeglsl.a)
+endif()
+
 if (ENABLE_OPENGL)
     target_sources(video_core PRIVATE
         renderer_opengl/frame_dumper_opengl.cpp

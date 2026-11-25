@@ -1,0 +1,675 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+// PICA vertex shaders on the Wii U GPU. Instead of PicaCore
+// loading every vertex and running the PICA shader interpreter on the CPU (13-53% of a game's
+// time on the console), the draw's vertex arrays go to GX2 as they are and Citra's GLSL
+// translation of the PICA shader runs there (CafeGLSL compiles it with the fragment shader).
+// Like the OpenGL backend without its geometry shader, so lit draws (whose quaternions the GS
+// fixes up) stay on the CPU path unless gx2dbg 0x80000 forces them.
+
+#include <cstring>
+#include <optional>
+#include <unordered_map>
+#include <coreinit/time.h>
+#include <nihstro/shader_bytecode.h>
+#include <gx2/draw.h>
+#include <gx2/mem.h>
+#include <gx2/shaders.h>
+#include <fmt/format.h>
+#include "common/alignment.h"
+#include "common/hash.h"
+#include "common/logging/log.h"
+#include "common/wiiu_perf.h"
+#include "core/memory.h"
+#include "video_core/pica/pica_core.h"
+#include "video_core/renderer_gx2/gx2_rasterizer.h"
+#include "video_core/wiiu_meas.h"
+#include "video_core/shader/generator/glsl_shader_gen.h"
+#include "video_core/shader/generator/shader_gen.h"
+#include "video_core/shader/generator/shader_uniforms.h"
+
+namespace GX2 {
+
+namespace {
+
+bool hardware_shaders = false;
+u64 hw_draws = 0, hw_vertices = 0, hw_fallbacks = 0, hw_too_large = 0, hw_gathered = 0;
+// Why draws stay on the CPU (HWVS line)
+u64 cpu_gs = 0, cpu_lighting = 0, cpu_shadow = 0;
+// Vertex shaders CafeGLSL compiles with a control-flow stack of DeepStack or more (MK7's and
+// NSMB2's skinned models: 6) come out garbled on GX2, in Cemu and on the console, so they stay on
+// the CPU unless the battery key hwaddr=1 is set (A/B)
+bool address_programs_on_gpu = false;
+bool dump_vertex_glsl = false;
+bool int_attributes = false;
+bool hw_accurate_mul = true;
+bool uniform_reuse = true;
+bool uniform_delta = true; // unidelta=0: convert all 96 float uniforms per block (A/B)
+bool hardware_lit = true; // lit draws on GX2 too (hwlit=0: on the CPU, as before p17b)
+bool vertices_in_place = false; // vtxinplace=1
+u64 hw_inplace_arrays = 0;
+constexpr u32 DeepStack = 5;
+u64 hw_addr_cpu = 0;
+
+bool UsesAddressRegisters(Pica::ShaderSetup& setup) {
+    static std::unordered_map<u64, bool> cache;
+    const u64 hash = setup.GetProgramCodeHash();
+    if (const auto it = cache.find(hash); it != cache.end())
+        return it->second;
+    bool uses = false;
+    for (const u32 word : setup.GetProgramCode()) {
+        const nihstro::Instruction instr{word};
+        const auto op = instr.opcode.Value().EffectiveOpCode();
+        if (op == nihstro::OpCode::Id::MOVA || op == nihstro::OpCode::Id::LOOP) {
+            uses = true;
+            break;
+        }
+    }
+    cache.emplace(hash, uses);
+    return uses;
+}
+
+using Pica::PipelineRegs;
+
+GX2AttribFormat AttribFormat(PipelineRegs::VertexAttributeFormat format, u32 elements) {
+    using F = PipelineRegs::VertexAttributeFormat;
+    u32 type;
+    u32 flags = GX2_ATTRIB_FLAG_SCALED; // integers convert to float without normalizing
+    switch (format) {
+    case F::BYTE:
+    case F::UBYTE:
+        type = elements == 1   ? GX2_ATTRIB_TYPE_8
+               : elements == 2 ? GX2_ATTRIB_TYPE_8_8
+                               : GX2_ATTRIB_TYPE_8_8_8_8;
+        if (format == F::BYTE)
+            flags |= GX2_ATTRIB_FLAG_SIGNED;
+        break;
+    case F::SHORT:
+        type = elements == 1   ? GX2_ATTRIB_TYPE_16
+               : elements == 2 ? GX2_ATTRIB_TYPE_16_16
+                               : GX2_ATTRIB_TYPE_16_16_16_16;
+        flags |= GX2_ATTRIB_FLAG_SIGNED;
+        break;
+    case F::FLOAT:
+    default:
+        type = elements == 1   ? GX2_ATTRIB_TYPE_32_FLOAT
+               : elements == 2 ? GX2_ATTRIB_TYPE_32_32_FLOAT
+               : elements == 3 ? GX2_ATTRIB_TYPE_32_32_32_FLOAT
+                               : GX2_ATTRIB_TYPE_32_32_32_32_FLOAT;
+        break;
+    }
+    return static_cast<GX2AttribFormat>(flags | type);
+}
+
+// 8/16-bit integers as integers (int_attributes): the shader converts them to float
+GX2AttribFormat AttribFormatInt(PipelineRegs::VertexAttributeFormat format, u32 elements) {
+    using F = PipelineRegs::VertexAttributeFormat;
+    const bool byte = format == F::BYTE || format == F::UBYTE;
+    const u32 type = byte ? (elements == 1   ? GX2_ATTRIB_TYPE_8
+                             : elements == 2 ? GX2_ATTRIB_TYPE_8_8
+                                             : GX2_ATTRIB_TYPE_8_8_8_8)
+                          : (elements == 1   ? GX2_ATTRIB_TYPE_16
+                             : elements == 2 ? GX2_ATTRIB_TYPE_16_16
+                                             : GX2_ATTRIB_TYPE_16_16_16_16);
+    u32 flags = GX2_ATTRIB_FLAG_INTEGER;
+    if (format != F::UBYTE)
+        flags |= GX2_ATTRIB_FLAG_SIGNED;
+    return static_cast<GX2AttribFormat>(flags | type);
+}
+
+// Emulated memory is little-endian like the GPU, so no swap (GX2's DEFAULT swaps the
+// big-endian data the CPU writes)
+constexpr GX2EndianSwapMode GuestSwap = GX2_ENDIAN_SWAP_NONE;
+
+// Destination selects: unused components read as 0, w as 1 (PICA's default fill)
+constexpr u32 AttribMasks[] = {0, 0x00040405, 0x00010405, 0x00010205, 0x00010203};
+// Integer fetches: missing components 0 (the shader sets w = 1, AttribLoadFlags::OneW)
+constexpr u32 AttribMasksInt[] = {0, 0x00040404, 0x00010404, 0x00010204, 0x00010203};
+
+GX2PrimitiveMode PrimitiveMode(PipelineRegs::TriangleTopology topology) {
+    switch (topology) {
+    case PipelineRegs::TriangleTopology::Strip:
+        return GX2_PRIMITIVE_MODE_TRIANGLE_STRIP;
+    case PipelineRegs::TriangleTopology::Fan:
+        return GX2_PRIMITIVE_MODE_TRIANGLE_FAN;
+    default:
+        return GX2_PRIMITIVE_MODE_TRIANGLES;
+    }
+}
+
+} // namespace
+
+void SetHardwareVertexShaders(bool on) {
+    RasterizerGX2::SetHardwareShaders(on);
+}
+
+void SetVerticesInPlace(bool on) {
+    vertices_in_place = on;
+}
+
+void SetHardwareLit(bool on) {
+    hardware_lit = on;
+}
+
+void SetUniformReuse(bool on) {
+    uniform_reuse = on;
+}
+
+void SetUniformDelta(bool on) {
+    uniform_delta = on;
+}
+
+void SetHwAccurateMul(bool on) {
+    hw_accurate_mul = on;
+}
+
+void SetIntAttributes(bool on) {
+    int_attributes = on;
+}
+
+void SetDumpVertexGlsl(bool on) {
+    dump_vertex_glsl = on;
+}
+
+std::string glsl_variant;
+
+void SetGlslVariant(const std::string& name) {
+    glsl_variant = name;
+    if (!name.empty())
+        LOG_INFO(Render, "GLSL overrides from glsl/{}/", name);
+}
+
+void SetAddressProgramsOnGpu(bool on) {
+    address_programs_on_gpu = on;
+    LOG_INFO(Render, "GX2 hw VS for address-register programs {}", on ? "on" : "off");
+}
+
+void RasterizerGX2::SetHardwareShaders(bool on) {
+    hardware_shaders = on;
+    LOG_INFO(Render, "GX2 hardware vertex shaders {}", on ? "on" : "off");
+}
+
+bool RasterizerGX2::AccelerateDrawBatch(bool is_indexed) {
+    if (!hardware_shaders || regs.pipeline.use_gs != PipelineRegs::UseGS::No) {
+        cpu_gs++;
+        return false;
+    }
+    if (!regs.lighting.disable && !hardware_lit && !(DebugMask() & 0x80000)) {
+        cpu_lighting++;
+        return false;
+    }
+    if (regs.framebuffer.IsShadowRendering()) {
+        cpu_shadow++;
+        return false;
+    }
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Gx2Submit);
+    if (!DrawHardwareVertices(is_indexed)) {
+        hw_fallbacks++;
+        return false;
+    }
+    return true;
+}
+
+s32 RasterizerGX2::Pipeline::RegLocation(u32 reg) const {
+    s8& cached = reg_locations[reg & 15];
+    if (cached == -2) {
+        cached = static_cast<s8>(
+            AttribLocation(program.vertex, fmt::format("vs_in_typed_reg{}", reg).c_str()));
+    }
+    return cached;
+}
+
+bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
+    using namespace Pica::Shader::Generator;
+    auto& setup = pica.vs_setup;
+    std::optional<WiiUPerf::Scope> pipe_scope;
+    pipe_scope.emplace(WiiUPerf::Sub::Gx2Pipe);
+    const auto& regs = pica.regs.internal;
+    const auto& attributes = regs.pipeline.vertex_attributes;
+    // As ShaderUnit::LoadInput: attributes 0..max_input_attribute_index each feed one register (a
+    // later attribute overwrites an earlier one on the same register), and a default attribute
+    // wins over loader data (VertexLoader::LoadVertex). source_attr[reg] = the attribute that ends
+    // up in reg, -1 if none.
+    std::array<s32, 16> source_attr;
+    source_attr.fill(-1);
+    for (u32 attr = 0; attr <= regs.vs.max_input_attribute_index; ++attr) {
+        source_attr[regs.vs.GetRegisterForAttribute(attr)] = static_cast<s32>(attr);
+    }
+    const PicaVSConfig config{pica.regs.internal, setup};
+    ExtraVSConfig extra{};
+    extra.use_clip_planes = false;
+    extra.use_geometry_shader = false;
+    extra.sanitize_mul = accurate_mul && hw_accurate_mul; // hwmul=0: plain (A/B)
+    extra.separable_shader = false;
+    extra.load_flags.fill(AttribLoadFlags::Float);
+    if (int_attributes) {
+        // 8/16-bit inputs fetched as integers and converted in the shader (GX2's scaled fetch
+        // came out normalized: MK7's vertex colours, x/255 in the shader, were black)
+        for (u32 reg = 0; reg < 16; ++reg) {
+            const s32 a = source_attr[reg];
+            if (a < 0 || attributes.IsDefaultAttribute(a) || attributes.GetNumElements(a) == 0)
+                continue;
+            const auto format = attributes.GetFormat(a);
+            if (format == PipelineRegs::VertexAttributeFormat::FLOAT)
+                continue;
+            extra.load_flags[reg] = format == PipelineRegs::VertexAttributeFormat::UBYTE
+                                        ? AttribLoadFlags::Uint
+                                        : AttribLoadFlags::Sint;
+            if (attributes.GetNumElements(a) < 4)
+                extra.load_flags[reg] |= AttribLoadFlags::OneW;
+        }
+    }
+    const HwVertexShader hw{
+        Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))),
+        [&] {
+            std::string source = GLSL::GenerateVertexShader(setup, config, extra);
+            if ((dump_vertex_glsl || !glsl_variant.empty()) && !source.empty()) {
+                // Debug: a hand-edited replacement for this program, if there is one
+                // (glslvar=<name>: from glsl/<name>/ instead, one variant per battery run)
+                const std::string over = fmt::format(
+                    "fs:/vol/external01/wiiu/citra/glsl/{}override-{:016x}-{:016x}.vert",
+                    glsl_variant.empty() ? std::string{} : glsl_variant + "/",
+                    setup.GetProgramCodeHash(),
+                    Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))));
+                if (std::FILE* f = std::fopen(over.c_str(), "rb")) {
+                    std::string text;
+                    char buf[4096];
+                    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;)
+                        text.append(buf, n);
+                    std::fclose(f);
+                    LOG_INFO(Render, "GLSL override for {:016x} ({} bytes)",
+                             setup.GetProgramCodeHash(), text.size());
+                    source = std::move(text);
+                }
+                // Debug (glsldump=1): the GLSL of each hardware vertex shader, named by program
+                const std::string name = fmt::format("fs:/vol/external01/wiiu/citra/glsl/{:016x}-{:016x}.vert",
+                                                     setup.GetProgramCodeHash(),
+                    Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))));
+                if (!dump_vertex_glsl) {
+                } else if (std::FILE* f = std::fopen(name.c_str(), "wb")) {
+                    std::fwrite(source.data(), 1, source.size(), f);
+                    std::fclose(f);
+                }
+            }
+            return source.empty() ? source : std::string{GLSL_PREAMBLE} + source;
+        }};
+    // No pipeline yet (compiling in the background, or no GLSL): the CPU path draws this one
+    const Pipeline* compiled = GetPipeline(&hw);
+    if (!compiled) {
+        return false;
+    }
+    // Vertex shaders CafeGLSL compiled with a deep control-flow stack (6: MK7's and NSMB2's
+    // skinned models, garbled on GX2 in Cemu and on the console; the rest is at most 4) stay on
+    // the CPU. hwaddr=1 runs them on GX2 anyway (A/B)
+    if (!address_programs_on_gpu && compiled->program.vertex &&
+        ((compiled->program.vertex->regs.sq_pgm_resources_vs >> 8) & 0xFF) >= DeepStack) {
+        hw_addr_cpu++;
+        return false;
+    }
+    pipe_scope.reset();
+
+    const auto info = AnalyzeVertexArray(is_indexed);
+    if (info.Invalid()) {
+        return true; // nothing to draw
+    }
+    const u32 vertex_count = info.vs_input_index_max - info.vs_input_index_min + 1;
+    const u32 count = regs.pipeline.num_vertices;
+    const bool index_u16 = regs.pipeline.index_array.format != 0;
+    const u8* index_source =
+        is_indexed ? memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                               regs.pipeline.index_array.offset)
+                   : nullptr;
+    // Indexed draws whose indices span much more than they use copy only the used vertices (MK7:
+    // ~23-vertex draws spanning up to 1.5 MB of vertex data; copying the span was 54% of a hwlit
+    // frame on the console, p11). gather = used source vertices in first-use order, compact = the
+    // new index of each index. Tags avoid clearing the 64K-entry tables per draw.
+    static std::vector<u32> gather, compact;
+    static std::array<u32, 65536> remap_tag{}, remap_slot{};
+    static u32 remap_gen = 0;
+    bool use_gather = false;
+    if (is_indexed && count < vertex_count / 2) {
+        if (++remap_gen == 0) {
+            remap_tag.fill(0);
+            remap_gen = 1;
+        }
+        gather.clear();
+        compact.resize(count);
+        for (u32 k = 0; k < count; k++) {
+            const u32 index = index_u16 ? static_cast<u32>(index_source[2 * k] |
+                                                           (index_source[2 * k + 1] << 8))
+                                        : index_source[k];
+            if (remap_tag[index] != remap_gen) {
+                remap_tag[index] = remap_gen;
+                remap_slot[index] = static_cast<u32>(gather.size());
+                gather.push_back(index);
+            }
+            compact[k] = remap_slot[index];
+        }
+        use_gather = gather.size() < vertex_count / 2;
+    }
+    const u32 copied = use_gather ? static_cast<u32>(gather.size()) : vertex_count;
+    const u64 input_size = static_cast<u64>(info.vs_input_size) * copied / vertex_count;
+    // Draws spanning over 1 MB stay on the CPU. (Before the big-endian index fix in
+    // AnalyzeVertexArray, MK7's and NSMB2's skinned models looked like this; their real spans are
+    // small.) Counted, not logged per draw
+    if (input_size > STREAM_BUFFER_SIZE / 8 || info.vs_input_size > STREAM_BUFFER_SIZE / 8) {
+        hw_too_large++;
+        return false;
+    }
+
+    const Pipeline* pipeline = BeginDraw(&hw);
+    if (!pipeline) {
+        return false;
+    }
+    // Diagnostic (skinning garble): GPRs and stack CafeGLSL gave each hardware vertex shader
+    {
+        static std::unordered_map<const void*, bool> seen;
+        const GX2VertexShader* vs = pipeline->program.vertex;
+        if (vs && seen.size() < 200 && seen.emplace(vs, true).second) {
+            const u32 res = vs->regs.sq_pgm_resources_vs;
+            LOG_INFO(Render, "HWVSRES prog={:016x} addr={} gprs={} stack={} size={}",
+                     setup.GetProgramCodeHash(), UsesAddressRegisters(setup), res & 0xFF,
+                     (res >> 8) & 0xFF, vs->size);
+        }
+    }
+    debug_draws++;
+    hw_draws++;
+    hw_vertices += regs.pipeline.num_vertices;
+    hw_gathered += use_gather ? 1 : 0;
+    WiiUPerf::Scope vtx_scope(WiiUPerf::Sub::Gx2Vtx);
+
+    // Vertex arrays: one GX2 attribute buffer per PICA loader, copied from emulated memory
+    const PAddr base_address = attributes.GetPhysicalBaseAddress();
+    std::array<GX2AttribStream, 32> streams{};
+    u32 stream_count = 0;
+    if (dump_vertex_glsl) {
+        // Debug (glsldump=1): how each input register is fed, a few times per program
+        static std::unordered_map<u64, u32> logged;
+        if (logged[setup.GetProgramCodeHash()]++ < 6) {
+            std::string text;
+            for (u32 reg = 0; reg < 16; ++reg) {
+                const s32 a = source_attr[reg];
+                if (a < 0)
+                    continue;
+                text += fmt::format(" r{}=a{}:{}{}x{}", reg, a,
+                                    attributes.IsDefaultAttribute(a) ? "def" : "",
+                                    static_cast<u32>(attributes.GetFormat(a)),
+                                    attributes.GetNumElements(a));
+            }
+            const auto& f7 = setup.uniforms.f[7];
+            LOG_INFO(Render, "HWVSIN prog={:016x} total={} maxin={}{} f7=({},{},{},{})",
+                     setup.GetProgramCodeHash(), attributes.GetNumTotalAttributes(),
+                     regs.vs.max_input_attribute_index.Value(), text, f7.x.ToFloat32(),
+                     f7.y.ToFloat32(), f7.z.ToFloat32(), f7.w.ToFloat32());
+        }
+    }
+    std::optional<WiiUPerf::Scope> copy_scope;
+    copy_scope.emplace(WiiUPerf::Sub::Gx2VtxCopy);
+
+    u64 rep_data = 0; // measrep=1
+    u32 buffer_index = 0;
+    for (const auto& loader : attributes.attribute_loaders) {
+        if (loader.component_count == 0 || loader.byte_count == 0) {
+            continue;
+        }
+        const u32 first_stream = stream_count;
+        u32 offset = 0;
+        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+            const u32 attribute = loader.GetComponent(comp);
+            if (attribute >= 12) {
+                // 12-15: 4, 8, 12 or 16 bytes of padding
+                offset = Common::AlignUp(offset, 4u);
+                offset += (attribute - 11) * 4;
+                continue;
+            }
+            const u32 elements = attributes.GetNumElements(attribute);
+            if (elements == 0) {
+                continue;
+            }
+            offset = Common::AlignUp(offset, attributes.GetElementSizeInBytes(attribute));
+            const u32 reg = regs.vs.GetRegisterForAttribute(attribute);
+            const bool feeds_reg = source_attr[reg] == static_cast<s32>(attribute) &&
+                                   !attributes.IsDefaultAttribute(attribute);
+            const s32 location = feeds_reg ? pipeline->RegLocation(reg) : -1;
+            if (location >= 0 && stream_count < streams.size()) {
+                const auto format = attributes.GetFormat(attribute);
+                GX2AttribStream& stream = streams[stream_count++];
+                stream.location = static_cast<u32>(location);
+                stream.buffer = buffer_index;
+                stream.offset = offset;
+                const bool as_int =
+                    int_attributes && format != PipelineRegs::VertexAttributeFormat::FLOAT;
+                stream.format = as_int ? AttribFormatInt(format, elements)
+                                       : AttribFormat(format, elements);
+                stream.type = GX2_ATTRIB_INDEX_PER_VERTEX;
+                stream.aluDivisor = 0;
+                stream.mask = as_int ? AttribMasksInt[elements] : AttribMasks[elements];
+                stream.endianSwap = GuestSwap;
+            }
+            offset += attributes.GetStride(attribute);
+        }
+
+        const PAddr data_addr =
+            base_address + loader.data_offset + info.vs_input_index_min * loader.byte_count;
+        {
+            WiiUPerf::Scope flush_scope(WiiUPerf::Sub::Gx2VtxFlush);
+            res_cache.FlushRegion(data_addr, loader.byte_count * vertex_count);
+        }
+        const u32 data_size = loader.byte_count * copied;
+        if (WiiUMeas::g_repeat && !use_gather)
+            rep_data = Common::HashCombine(
+                rep_data, Common::ComputeHash64(memory.GetPhysicalPointer(data_addr), data_size));
+        const PAddr array_addr = data_addr;
+        const u32 array_size = data_size;
+        u8* in_place =
+            vertices_in_place && !use_gather ? memory.GetPhysicalPointer(array_addr) : nullptr;
+        if (in_place) {
+            // vtxinplace=1 (A/B): GX2 reads the guest array where it is (FCRAM/VRAM are MEM2,
+            // GPU-visible); the base goes down to the buffer alignment and the streams move up
+            const u32 delta =
+                reinterpret_cast<uintptr_t>(in_place) & (GX2_VERTEX_BUFFER_ALIGNMENT - 1);
+            for (u32 s = first_stream; s < stream_count; s++)
+                streams[s].offset += delta;
+            u8* base = in_place - delta;
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, base, array_size + delta + 16);
+            GX2SetAttribBuffer(buffer_index, array_size + delta + 16, loader.byte_count, base);
+            hw_inplace_arrays++;
+            buffer_index++;
+            continue;
+        }
+        // +16: a 3-element 8/16-bit attribute is fetched as 4 elements
+        u8* data = stream.Allocate(data_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
+        ZeroLines(data, data_size);
+        if (use_gather) {
+            const u8* source = memory.GetPhysicalPointer(base_address + loader.data_offset);
+            const u32 size = loader.byte_count;
+            for (u32 j = 0; j < copied; j++)
+                std::memcpy(data + j * size, source + gather[j] * size, size);
+        } else {
+            std::memcpy(data, memory.GetPhysicalPointer(data_addr), data_size);
+        }
+        StreamBuffer::Commit(data, data_size + 16, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+        WiiUMeas::VertexBytes(data_size);
+        GX2SetAttribBuffer(buffer_index, data_size + 16, loader.byte_count, data);
+        buffer_index++;
+    }
+
+    copy_scope.reset();
+
+    std::optional<WiiUPerf::Scope> fetch_scope;
+    fetch_scope.emplace(WiiUPerf::Sub::Gx2VtxFetch);
+    // Default (constant) attributes for the inputs no loader fills: one per-instance float4 each
+    constexpr u32 default_buffer = 15;
+    std::array<float, 64> defaults{};
+    u32 default_count = 0;
+    for (u32 i = 0; i < 16; ++i) {
+        if (!attributes.IsDefaultAttribute(i)) {
+            continue;
+        }
+        const u32 reg = regs.vs.GetRegisterForAttribute(i);
+        if (source_attr[reg] != static_cast<s32>(i)) {
+            continue;
+        }
+        const s32 location = pipeline->RegLocation(reg);
+        if (location < 0 || stream_count >= streams.size()) {
+            continue;
+        }
+        const auto& value = pica.input_default_attributes[i];
+        defaults[default_count * 4 + 0] = value.x.ToFloat32();
+        defaults[default_count * 4 + 1] = value.y.ToFloat32();
+        defaults[default_count * 4 + 2] = value.z.ToFloat32();
+        defaults[default_count * 4 + 3] = value.w.ToFloat32();
+        GX2AttribStream& stream = streams[stream_count++];
+        stream.location = static_cast<u32>(location);
+        stream.buffer = default_buffer;
+        stream.offset = default_count * 16;
+        stream.format = GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32;
+        // defvtx=1: per-vertex with stride 0 instead (A/B)
+        stream.type = GX2_ATTRIB_INDEX_PER_INSTANCE;
+        stream.aluDivisor = 1;
+        stream.mask = AttribMasks[4];
+        stream.endianSwap = GX2_ENDIAN_SWAP_DEFAULT;
+        default_count++;
+    }
+    if (default_count) {
+        // defvtx=1: one copy per vertex (Cemu's GL backend crashes on stride 0)
+        const u32 one = default_count * 16;
+        const u32 copies = 1;
+        const u32 size = one * copies;
+        u8* data = stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT);
+        for (u32 c = 0; c < copies; c++)
+            std::memcpy(data + c * one, defaults.data(), one);
+        StreamBuffer::Commit(data, size, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+        GX2SetAttribBuffer(default_buffer, size, 16, data);
+    }
+
+    // The fetch shader for this layout (cached: layouts repeat)
+    const u64 layout_hash =
+        Common::ComputeHash64(streams.data(), stream_count * sizeof(GX2AttribStream));
+    auto fetch_it = fetch_shaders.find(layout_hash);
+    if (fetch_it == fetch_shaders.end()) {
+        FetchShader fetch;
+        const u32 size = GX2CalcFetchShaderSizeEx(stream_count, GX2_FETCH_SHADER_TESSELLATION_NONE,
+                                                  GX2_TESSELLATION_MODE_DISCRETE);
+        fetch.program = AllocGPU(size, GX2_SHADER_PROGRAM_ALIGNMENT);
+        GX2InitFetchShaderEx(&fetch.shader, static_cast<u8*>(fetch.program), stream_count,
+                             streams.data(), GX2_FETCH_SHADER_TESSELLATION_NONE,
+                             GX2_TESSELLATION_MODE_DISCRETE);
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, fetch.program, size);
+        fetch_it = fetch_shaders.emplace(layout_hash, fetch).first;
+    }
+    SetFetchShaderCached(&fetch_it->second.shader);
+    fetch_scope.reset();
+
+    // PICA uniforms (bools, integers, 96 float4s), little-endian words for GX2
+    if (pipeline->vs_pica_block >= 0) {
+        WiiUPerf::Scope uni_scope(WiiUPerf::Sub::Gx2VtxUni);
+        // Unchanged since the last block (ShaderSetup::uniforms_dirty): reuse it without
+        // converting the 96 float4s again (unireuse=0 turns it off, A/B)
+        u8* block = uniform_reuse && !setup.uniforms_dirty ? pica_block_cache.Reuse(stream) : nullptr;
+        if (!block) {
+            // Only the float uniforms written with a new value since the last block are converted
+            // (unidelta=0: all 96)
+            auto& uniforms = pica_shadow;
+            if (!uniform_delta || pica_shadow_owner != &setup) {
+                uniforms.SetFromRegs(setup);
+                pica_shadow_owner = uniform_delta ? &setup : nullptr;
+            } else {
+                uniforms.b = 0;
+                for (u32 j = 0; j < setup.uniforms.b.size(); j++)
+                    uniforms.b |= setup.uniforms.b[j] << j;
+                for (u32 j = 0; j < setup.uniforms.i.size(); j++) {
+                    const auto& value = setup.uniforms.i[j];
+                    uniforms.i[j] = Common::MakeVec<u32>(value.x, value.y, value.z, value.w);
+                }
+                for (u32 w = 0; w < 2; w++) {
+                    for (u64 bits = setup.f_dirty[w]; bits; bits &= bits - 1) {
+                        const u32 j = w * 64 + std::countr_zero(bits);
+                        if (j >= setup.uniforms.f.size())
+                            break;
+                        const auto& value = setup.uniforms.f[j];
+                        uniforms.f[j] = Common::MakeVec<f32>(value.x.ToFloat32(), value.y.ToFloat32(),
+                                                             value.z.ToFloat32(), value.w.ToFloat32());
+                    }
+                }
+            }
+            setup.f_dirty = {0, 0};
+            block = pica_block_cache.Get(stream, &uniforms, sizeof(uniforms),
+                                         GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
+            setup.uniforms_dirty = false;
+        }
+        GX2SetVertexUniformBlock(pipeline->vs_pica_block, sizeof(VSPicaUniformData), block);
+    }
+
+    const GX2PrimitiveMode mode = PrimitiveMode(regs.pipeline.triangle_topology);
+    if (hw_debug_invalidate)
+        stream.InvalidateAll();
+    if (is_indexed) {
+        // Indices rebased to the first copied vertex (or the gathered ones' new numbers); 16-bit
+        // unless the copied vertices need 32
+        std::optional<WiiUPerf::Scope> idx_scope;
+        idx_scope.emplace(WiiUPerf::Sub::Gx2VtxIdx);
+        const u8* source = index_source;
+        const u32 min = info.vs_input_index_min;
+        const bool wide = copied > 0xFFFF;
+        const u32 size = count * (wide ? 4 : 2);
+        u8* indices = stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT);
+        for (u32 k = 0; k < count; k++) {
+            const u32 index =
+                use_gather ? compact[k]
+                           : (index_u16 ? static_cast<u32>(source[2 * k] | (source[2 * k + 1] << 8))
+                                        : source[k]) -
+                                 min;
+            if (wide)
+                reinterpret_cast<u32*>(indices)[k] = index;
+            else
+                reinterpret_cast<u16*>(indices)[k] = static_cast<u16>(index);
+        }
+        StreamBuffer::Commit(indices, size, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+        WiiUMeas::IndexBytes(size);
+        idx_scope.reset();
+        WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
+        GX2DrawIndexedEx(mode, count, wide ? GX2_INDEX_TYPE_U32 : GX2_INDEX_TYPE_U16, indices, 0,
+                         1);
+    } else {
+        WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
+        GX2DrawEx(mode, count, 0, 1);
+    }
+    runtime.MarkBusy();
+    if (WiiUMeas::g_repeat) {
+        // Fixed-function registers without the write ports (LUT, fixed attribute, uniform and
+        // program uploads) and the command-buffer registers
+        static constexpr std::pair<u32, u32> ranges[] = {{0x40, 0xAF}, {0xC0, 0xE6}, {0x100, 0x1C5},
+                                                         {0x200, 0x232}, {0x23E, 0x2C0}};
+        u64 state = 0;
+        for (const auto& [lo, hi] : ranges)
+            state = Common::HashCombine(state, Common::ComputeHash64(&regs.reg_array[lo], (hi - lo) * 4));
+        const u64 uni = Common::HashCombine(state, Common::ComputeHash64(&setup.uniforms, sizeof(setup.uniforms)));
+        u64 full = Common::HashCombine(uni, rep_data);
+        if (index_source)
+            full = Common::HashCombine(full, Common::ComputeHash64(index_source, count * (index_u16 ? 2 : 1)));
+        WiiUMeas::DrawRepeat(state, uni, full);
+    }
+    if (hw_debug_sync)
+        runtime.WaitIdle();
+
+    static OSTime last = OSGetSystemTime();
+    if (OSTicksToMilliseconds(OSGetSystemTime() - last) >= 2000) {
+        LOG_INFO(Render,
+                 "HWVS draws={} vertices={} fallbacks={} (too large {}, deep stack {}) gathered={} "
+                 "fetch shaders={} in-place arrays={}; CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}",
+                 hw_draws, hw_vertices, hw_fallbacks, hw_too_large, hw_addr_cpu, hw_gathered,
+                 fetch_shaders.size(), hw_inplace_arrays, Pica::not_accelerated, Pica::not_accelerated_vertices,
+                 cpu_gs, cpu_lighting, cpu_shadow);
+        hw_draws = hw_vertices = hw_fallbacks = hw_too_large = hw_gathered = hw_addr_cpu = 0;
+        Pica::not_accelerated = Pica::not_accelerated_vertices = 0;
+        cpu_gs = cpu_lighting = cpu_shadow = 0;
+        hw_inplace_arrays = 0;
+        last = OSGetSystemTime();
+    }
+    return true;
+}
+
+} // namespace GX2

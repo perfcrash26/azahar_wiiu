@@ -23,6 +23,9 @@ enum class GraphicsAPI {
     Software = 0,
     OpenGL = 1,
     Vulkan = 2,
+#ifdef __WIIU__
+    GX2 = 3,
+#endif
 };
 
 enum class InitClock : u32 {
@@ -525,7 +528,11 @@ struct Values {
 // TODO: Add a null renderer backend for this, perhaps.
 #error "At least one renderer must be enabled."
 #endif
+#ifdef __WIIU__
+        GraphicsAPI::Software, GraphicsAPI::GX2, Keys::graphics_api};
+#else
         GraphicsAPI::Software, GraphicsAPI::Vulkan, Keys::graphics_api};
+#endif
     // clang-format on
     SwitchableSetting<u32> physical_device{0, Keys::physical_device};
     Setting<bool> use_gles{false, Keys::use_gles};

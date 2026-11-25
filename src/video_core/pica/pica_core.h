@@ -30,6 +30,9 @@ class RasterizerInterface;
 
 namespace Pica {
 
+// Debug (GX2 HWVS line): draws the PICA side kept off the hardware vertex path, and their vertices
+extern u64 not_accelerated, not_accelerated_vertices;
+
 class DebugContext;
 class ShaderEngine;
 

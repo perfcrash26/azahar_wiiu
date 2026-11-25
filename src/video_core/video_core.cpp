@@ -10,6 +10,9 @@
 #endif
 #ifdef ENABLE_SOFTWARE_RENDERER
 #include "video_core/renderer_software/renderer_software.h"
+#ifdef __WIIU__
+#include "video_core/renderer_gx2/renderer_gx2.h"
+#endif
 #endif
 #ifdef ENABLE_VULKAN
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
@@ -27,6 +30,10 @@ std::unique_ptr<RendererBase> CreateRenderer(Frontend::EmuWindow& emu_window,
                                              Pica::PicaCore& pica, Core::System& system) {
     const auto graphics_api = Settings::GetWorkingGraphicsAPI();
     switch (graphics_api) {
+#ifdef __WIIU__
+    case Settings::GraphicsAPI::GX2:
+        return std::make_unique<GX2::RendererGX2>(system, pica, emu_window);
+#endif
 #ifdef ENABLE_SOFTWARE_RENDERER
     case Settings::GraphicsAPI::Software:
         return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);

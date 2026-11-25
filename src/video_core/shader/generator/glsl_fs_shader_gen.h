@@ -23,6 +23,9 @@ private:
     /// Emits code to emulate the scissor rectangle
     void WriteScissor();
 
+    /// Returns the statement that samples a 2D texture unit with its LOD bias
+    std::string SampleTexture2D(u32 unit, std::string_view coord) const;
+
     /// Writes the code to emulate fragment lighting
     void WriteLighting();
 

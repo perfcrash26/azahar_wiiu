@@ -119,6 +119,18 @@ void RasterizerSoftware::AddTriangle(const Pica::OutputVertex& v0, const Pica::O
     boost::container::static_vector<Vertex, MAX_VERTICES> buffer_a = {v0, v1, v2};
     boost::container::static_vector<Vertex, MAX_VERTICES> buffer_b;
 
+    // How often lit triangles need the quaternion fix-up, which GX2 hardware vertex shaders can't do
+    // (no geometry shader): the cost of drawing lit draws on the GPU without it
+    if (!regs.lighting.disable) {
+        static u64 lit = 0, flipped = 0;
+        lit++;
+        if (Common::Dot(buffer_a[1].quat, buffer_a[0].quat) < f24::Zero() ||
+            Common::Dot(buffer_a[2].quat, buffer_a[0].quat) < f24::Zero())
+            flipped++;
+        if ((lit & 0xffff) == 0)
+            LOG_INFO(Render, "QUATSTAT lit_triangles={} needing_fixup={} ({:.3f}%)", lit, flipped,
+                     100.0 * flipped / lit);
+    }
     FlipQuaternionIfOpposite(buffer_a[1].quat, buffer_a[0].quat);
     FlipQuaternionIfOpposite(buffer_a[2].quat, buffer_a[0].quat);
 

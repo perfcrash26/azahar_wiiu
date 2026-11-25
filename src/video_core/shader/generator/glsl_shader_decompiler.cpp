@@ -15,6 +15,26 @@
 
 namespace Pica::Shader::Generator::GLSL {
 
+namespace {
+// Forward-only jumps as guarded blocks instead of while(true){switch(jmp_to)} (GX2: CafeGLSL
+// miscompiles the deep control flow that makes)
+bool flat_jumps = false;
+bool clamped_offsets = false;
+bool single_select_mul = false;
+} // namespace
+
+void SetFlatJumps(bool on) {
+    flat_jumps = on;
+}
+
+void SetClampedOffsets(bool on) {
+    clamped_offsets = on;
+}
+
+void SetSingleSelectMul(bool on) {
+    single_select_mul = on;
+}
+
 using nihstro::DestRegister;
 using nihstro::Instruction;
 using nihstro::OpCode;
@@ -678,8 +698,11 @@ private:
 
                 shader.AddLine("if ({}) {{", condition);
                 ++shader.scope;
-                shader.AddLine("{{ jmp_to = {}u; break; }}",
-                               instr.flow_control.dest_offset.Value());
+                if (flat_subroutine)
+                    shader.AddLine("jmp_to = {}u;", instr.flow_control.dest_offset.Value());
+                else
+                    shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                   instr.flow_control.dest_offset.Value());
 
                 --shader.scope;
                 shader.AddLine("}}");
@@ -770,8 +793,10 @@ private:
                 shader.AddLine("address_registers.z = int({}.y);", int_uniform);
 
                 const std::string loop_var = fmt::format("loop{}", offset);
+                // int counter (the count is 0..255): an unsigned compare becomes PRED_SETGT_UINT,
+                // which Cemu's shader decompiler rejects (see get_offset_register)
                 shader.AddLine(
-                    "for (uint {} = 0u; {} <= {}.x; address_registers.z += int({}.z), ++{}) {{",
+                    "for (int {} = 0; {} <= int({}.x); address_registers.z += int({}.z), ++{}) {{",
                     loop_var, loop_var, int_uniform, int_uniform, loop_var);
                 ++shader.scope;
 
@@ -828,19 +853,37 @@ private:
             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
             ++shader.scope;
             shader.AddLine("vec4 product = lhs * rhs;");
-            shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
-                           "isnan(lhs)), isnan(product));");
+            if (single_select_mul) {
+                // Same result (NaN only from 0 * inf: 0) as one select: CafeGLSL miscompiles the
+                // nested mix when it merges two identical calls out of an if/else (MK7's road)
+                shader.AddLine("bvec4 fix = bvec4(uvec4(isnan(product)) & ~uvec4(isnan(lhs)) & "
+                               "~uvec4(isnan(rhs)));");
+                shader.AddLine("return mix(product, vec4(0.0), fix);");
+            } else {
+                shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
+                               "isnan(lhs)), isnan(product));");
+            }
             --shader.scope;
             shader.AddLine("}}\n");
         }
 
         shader.AddLine("vec4 get_offset_register(int base_index, int offset) {{");
         ++shader.scope;
+        if (clamped_offsets) {
+            // offreg=1 (GX2 A/B): a clamped direct index; out-of-range indices differ (PICA
+            // wraps, and gives 1.0 past 95)
+            shader.AddLine("return uniforms.f[clamp(base_index + offset, 0, 95)];");
+            --shader.scope;
+            shader.AddLine("}}\n");
+        } else {
         shader.AddLine("int fixed_offset = offset >= -128 && offset <= 127 ? offset : 0;");
-        shader.AddLine("uint index = uint((base_index + fixed_offset) & 0x7F);");
-        shader.AddLine("return index < 96u ? uniforms.f[index] : vec4(1.0);");
+        // Signed compare (index is 0..127 either way): CafeGLSL turns the unsigned one into
+        // PRED_SETGT_UINT, which Cemu's shader decompiler rejects (the whole draw is lost there)
+        shader.AddLine("int index = (base_index + fixed_offset) & 0x7F;");
+        shader.AddLine("return index < 96 ? uniforms.f[index] : vec4(1.0);");
         --shader.scope;
         shader.AddLine("}}\n");
+        }
 
         // Add declarations for registers
         shader.AddLine("bvec2 conditional_code = bvec2(false);");
@@ -870,10 +913,35 @@ private:
             shader.AddLine("bool {}() {{", subroutine.GetName());
             ++shader.scope;
 
+            std::set<u32> flat_labels;
             if (labels.empty()) {
                 if (CompileRange(subroutine.begin, subroutine.end) != PROGRAM_END) {
                     shader.AddLine("return false;");
                 }
+            } else if (flat_jumps && FlatLabels(subroutine, flat_labels)) {
+                // Every jump is forward and at this subroutine's top level: a block runs while
+                // jmp_to has not passed its start (jmp_to only grows), no loop or switch
+                flat_subroutine = true;
+                shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
+                for (auto it = flat_labels.begin(); it != flat_labels.end(); ++it) {
+                    const u32 label = *it;
+                    const auto next_it = std::next(it);
+                    const u32 next_label = next_it == flat_labels.end() ? subroutine.end : *next_it;
+                    if (label == next_label)
+                        continue;
+                    const bool guarded = label != subroutine.begin;
+                    if (guarded) {
+                        shader.AddLine("if (jmp_to <= {}u) {{", label);
+                        ++shader.scope;
+                    }
+                    CompileRange(label, next_label);
+                    if (guarded) {
+                        --shader.scope;
+                        shader.AddLine("}}");
+                    }
+                }
+                flat_subroutine = false;
+                shader.AddLine("return false;");
             } else {
                 labels.insert(subroutine.begin);
                 shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
@@ -917,6 +985,53 @@ private:
     }
 
 private:
+    /**
+     * Block starts for a flat subroutine: its start, every jump target and the instruction after
+     * every jump. False (keep the jump table) if a jump goes backwards, leaves the subroutine, or a
+     * jump or target sits inside a nested IF/LOOP body.
+     */
+    bool FlatLabels(const Subroutine& subroutine, std::set<u32>& out) const {
+        std::set<u32> top_level;
+        std::set<u32> starts{subroutine.begin};
+        for (u32 offset = subroutine.begin; offset < subroutine.end;) {
+            top_level.insert(offset);
+            const Instruction instr = {program_code[offset]};
+            switch (instr.opcode.Value()) {
+            case OpCode::Id::JMPC:
+            case OpCode::Id::JMPU: {
+                const u32 dest = instr.flow_control.dest_offset;
+                if (dest <= offset || dest > subroutine.end)
+                    return false;
+                starts.insert(offset + 1);
+                ++offset;
+                break;
+            }
+            case OpCode::Id::IFU:
+            case OpCode::Id::IFC:
+                offset = instr.flow_control.dest_offset + instr.flow_control.num_instructions;
+                break;
+            case OpCode::Id::LOOP:
+                offset = instr.flow_control.dest_offset + 1;
+                break;
+            default:
+                ++offset;
+                break;
+            }
+        }
+        for (u32 label : subroutine.labels) {
+            if (label != subroutine.end && !top_level.contains(label))
+                return false;
+            starts.insert(label);
+        }
+        for (u32 start : starts) {
+            if (start != subroutine.end && !top_level.contains(start))
+                return false;
+        }
+        out = std::move(starts);
+        return true;
+    }
+
+    bool flat_subroutine = false;
     const std::set<Subroutine>& subroutines;
     const ProgramCode& program_code;
     const SwizzleData& swizzle_data;

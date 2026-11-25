@@ -36,6 +36,10 @@ std::string_view GetGraphicsAPIName(GraphicsAPI api) {
         return "OpenGL";
     case GraphicsAPI::Vulkan:
         return "Vulkan";
+#ifdef __WIIU__
+    case GraphicsAPI::GX2:
+        return "GX2";
+#endif
     default:
         return "Invalid";
     }

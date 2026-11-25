@@ -17,4 +17,11 @@ std::string DecompileProgram(const Pica::ProgramCode& program_code,
                              const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
                              bool sanitize_mul);
 
+/// GX2: forward-only jumps as guarded blocks instead of the while/switch jump table
+void SetFlatJumps(bool on);
+/// GX2: relative uniform reads as a clamped direct index (A/B)
+void SetClampedOffsets(bool on);
+/// GX2: sanitize_mul as one select (same result; avoids a CafeGLSL miscompile)
+void SetSingleSelectMul(bool on);
+
 } // namespace Pica::Shader::Generator::GLSL

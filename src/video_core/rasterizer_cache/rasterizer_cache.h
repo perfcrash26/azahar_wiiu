@@ -8,6 +8,7 @@
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
 #include "common/alignment.h"
+#include "common/swap.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
@@ -370,7 +371,9 @@ bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
     SurfaceId fill_surface_id = slot_surfaces.insert(runtime, params);
     Surface& fill_surface = slot_surfaces[fill_surface_id];
 
-    std::memcpy(&fill_surface.fill_data[0], &config.value_32bit, sizeof(u32));
+    // The fill pattern is the 3DS's little-endian bytes, also on big-endian hosts
+    const u32_le fill_value = config.value_32bit;
+    std::memcpy(&fill_surface.fill_data[0], &fill_value, sizeof(u32));
     if (config.fill_32bit) {
         fill_surface.fill_size = 4;
     } else if (config.fill_24bit) {
