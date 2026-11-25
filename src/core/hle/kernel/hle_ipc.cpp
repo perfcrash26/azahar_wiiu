@@ -30,6 +30,16 @@ SERIALIZE_EXPORT_IMPL(Kernel::HLERequestContext::ThreadCallback)
 
 namespace Kernel {
 
+void HLERequestContext::LogAsync(const char* kind, s64 sleep_for) const {
+    static const bool on = std::getenv("CITRA_LOG_ASYNC") != nullptr;
+    if (!on)
+        return;
+    LOG_INFO(Kernel, "ASYNC {} {} cmd={:04x} thread={} sleep={}", kind,
+             session ? session->GetName() : "?", CommandID(), thread ? thread->thread_id : 0,
+             sleep_for);
+}
+
+
 class HLERequestContext::ThreadCallback : public Kernel::WakeupCallback {
 
 public:

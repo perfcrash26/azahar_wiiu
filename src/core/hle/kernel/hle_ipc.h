@@ -299,11 +299,15 @@ public:
      * @param really_async If set to false, it will call both async_section and result_function
      * from the emulator thread.
      */
+    /// CITRA_LOG_ASYNC (debugging): logs each async HLE request
+    void LogAsync(const char* kind, s64 sleep_for) const;
+
     template <typename AsyncFunctor, typename ResultFunctor>
     void RunAsync(AsyncFunctor async_section, ResultFunctor result_function,
                   bool really_async = true) {
 
         if (!Settings::values.deterministic_async_operations && really_async) {
+            LogAsync("async", -1);
             kernel.ReportAsyncState(true);
             this->SleepClientThread(
                 "RunAsync", std::chrono::nanoseconds(-1),
@@ -316,6 +320,7 @@ public:
 
         } else {
             s64 sleep_for = async_section(*this);
+            LogAsync(really_async ? "det" : "sync", sleep_for);
             if (sleep_for > 0) {
                 kernel.ReportAsyncState(true);
                 auto parallel_wakeup = std::make_shared<AsyncWakeUpCallback<ResultFunctor>>(

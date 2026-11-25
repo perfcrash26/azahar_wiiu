@@ -1252,6 +1252,10 @@ u8 Module::GetStateCode() {
 }
 
 std::pair<u32, u64> Module::GenerateConsoleUniqueId() const {
+#ifdef CITRA_WIIU_FRONTEND
+    if (wiiu_entropy_fixed)
+        return {0x1234, 0x0000000123456789ULL | (u64{0x1234} << 48)};
+#endif
     CryptoPP::AutoSeededRandomPool rng;
     const u32 random_number = rng.GenerateWord32(0, 0xFFFF);
 

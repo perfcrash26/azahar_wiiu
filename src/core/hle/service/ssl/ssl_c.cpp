@@ -75,6 +75,19 @@ void InstallInterfaces(Core::System& system) {
 }
 
 void GenerateRandomData(std::vector<u8>& out) {
+#ifdef CITRA_WIIU_FRONTEND
+    if (wiiu_entropy_fixed) {
+        // Same splitmix64 sequence on every host, so battery runs repeat exactly
+        static u64 state = 0x5EED5EED5EED5EEDULL;
+        for (u8& b : out) {
+            u64 z = (state += 0x9E3779B97F4A7C15ULL);
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            b = static_cast<u8>(z ^ (z >> 31));
+        }
+        return;
+    }
+#endif
     // Fill the output buffer with random data.
     RAND_bytes(out.data(), static_cast<int>(out.size()));
 }
