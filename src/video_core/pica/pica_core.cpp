@@ -14,6 +14,8 @@
 #include "video_core/pica/pica_core.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/pica/vertex_loader.h"
+#include "video_core/pica/vertex_workers.h"
+#include "video_core/pica/wiiu_shader_dump.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 
@@ -1041,6 +1043,7 @@ void PicaCore::DrawImmediate() {
     geometry_pipeline.SubmitVertex(output);
 
     // Flush the immediate triangle.
+    WiiUShaderDump::OnDraw(regs.internal);
     rasterizer->DrawTriangles();
     immediate.current_attribute = 0;
 
@@ -1092,6 +1095,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
     LoadVertices(is_indexed);
 
     // Draw emitted triangles.
+    WiiUShaderDump::OnDraw(regs.internal);
     rasterizer->DrawTriangles();
 
     if (debug_context) {
@@ -1133,6 +1137,63 @@ void PicaCore::LoadVertices(bool is_indexed) {
     geometry_pipeline.Reconfigure();
     geometry_pipeline.Setup(shader_engine.get());
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
+
+    // Parallel vertex shading: the vertex cache decides which vertices run the shader (it depends
+    // only on the indices), the shader runs on the helper cores too, then the outputs go to the
+    // geometry pipeline in order
+    if (VertexWorkers::Count() > 1 && pipeline.num_vertices >= 64 && !debug_context &&
+        pipeline.use_gs == PipelineRegs::UseGS::No) {
+        struct Work {
+            u32 index, vertex;
+        };
+        static std::vector<Work> work;
+        static std::vector<u32> slot_of;
+        static std::vector<AttributeBuffer> outputs;
+        work.clear();
+        slot_of.resize(pipeline.num_vertices);
+        std::array<u32, VERTEX_CACHE_SIZE> cache_slot;
+        for (u32 index = 0; index < pipeline.num_vertices; ++index) {
+            const u32 vertex =
+                is_indexed ? (index_u16 ? static_cast<u16>(index_address_16[index])
+                                        : index_address_8[index])
+                           : (index + pipeline.vertex_offset);
+            bool hit = false;
+            if (is_indexed) {
+                for (u32 i = 0; i < VERTEX_CACHE_SIZE; ++i) {
+                    if (vertex_cache_valid[i] && vertex == vertex_cache_ids[i]) {
+                        slot_of[index] = cache_slot[i];
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit)
+                continue;
+            slot_of[index] = static_cast<u32>(work.size());
+            if (is_indexed) {
+                cache_slot[vertex_cache_pos] = static_cast<u32>(work.size());
+                vertex_cache_valid[vertex_cache_pos] = true;
+                vertex_cache_ids[vertex_cache_pos] = static_cast<u16>(vertex);
+                vertex_cache_pos = (vertex_cache_pos + 1) % VERTEX_CACHE_SIZE;
+            }
+            work.push_back({index, vertex});
+        }
+        outputs.resize(work.size());
+        VertexWorkers::Run(static_cast<u32>(work.size()), [&](u32, u32 begin, u32 end) {
+            ShaderUnit unit;
+            for (u32 i = begin; i < end; ++i) {
+                AttributeBuffer input;
+                loader.LoadVertex(base_address, work[i].index, work[i].vertex, input,
+                                  input_default_attributes);
+                unit.LoadInput(regs.internal.vs, input);
+                shader_engine->Run(vs_setup, unit);
+                unit.WriteOutput(regs.internal.vs, outputs[i]);
+            }
+        });
+        for (u32 index = 0; index < pipeline.num_vertices; ++index)
+            geometry_pipeline.SubmitVertex(outputs[slot_of[index]]);
+        return;
+    }
 
     for (u32 index = 0; index < pipeline.num_vertices; ++index) {
         // Indexed rendering doesn't use the start offset
@@ -1259,8 +1320,10 @@ void PicaCore::CommandList::serialize(Archive& ar, const u32 file_version) {
     ar & length;
     ar & current_index;
     if (Archive::is_loading::value) {
+        const u32 saved_index = current_index;
         const u8* ptr = Core::System::GetInstance().Memory().GetPhysicalPointer(addr);
-        head = reinterpret_cast<const u32*>(ptr);
+        Reset(addr, ptr, length * sizeof(u32));
+        current_index = saved_index;
     }
 }
 

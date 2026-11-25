@@ -3,7 +3,10 @@
 // Refer to the license.txt file included.
 
 #pragma once
+#include <deque>
 
+#include <bit>
+#include <vector>
 #include "common/common_types.h"
 #include "common/swap.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
