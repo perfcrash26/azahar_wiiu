@@ -1,0 +1,129 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+// Wii U performance instrumentation.
+// Everything compiles to nothing off Wii U. Cost on Wii U: two OSGetSystemTime() calls and
+// two adds per scoped timer, a few loads per frame.
+//
+//   WiiUPerf::Scope s(WiiUPerf::Sub::Cpu);   // time a block into a subsystem bucket
+//   WiiUPerf::NoteThread("audio");            // record which core this thread runs on
+//
+// The frontend calls Init() once, FrameEnd() once per emulated frame and Report() to print.
+
+#pragma once
+
+#include <cstdint>
+
+#ifdef CITRA_WIIU_FRONTEND
+// Battery runs (Wii U frontend and the Linux reference): fixed entropy so runs repeat exactly
+extern bool wiiu_entropy_fixed;
+#endif
+
+namespace WiiUPerf {
+
+// Subsystems (phase 3). Buckets can nest; each counts its own inclusive time, so the
+// report lists which ones are nested.
+enum class Sub : int {
+    Cpu,         // ARM interpreter (Core::ARM_Interface::Run), includes SVCs made from it
+    Svc,         // kernel SVC handling (incl. HLE service calls), nested in Cpu
+    Service,     // HLE service IPC dispatch, nested in Svc
+    Gpu,         // PICA command list processing (incl. vertex shading and rasterising)
+    Raster,      // software rasteriser, nested in Gpu
+    VertexShader,// PICA vertex shader interpreter, nested in Gpu
+    Transfer,    // display transfer / texture copy / fill (GPU blits)
+    Dsp,         // HLE DSP audio frame
+    Present,     // frontend present: texture uploads + SDL present
+    PresentWait, // SDL_RenderPresent only (waits for the GPU / vsync), nested in Present
+    Gx2Compile,  // GX2 renderer: CafeGLSL shader compiles
+    Gx2Submit,   // GX2 renderer: building and submitting a draw (DrawTriangles)
+    Gx2Wait,     // GX2 renderer: CPU waits for the GPU (GX2DrawDone)
+    Readback,    // GX2 renderer: GPU surfaces brought back to emulated memory (incl. screens)
+    Gx2Upload,   // texture decode + upload (rasterizer cache UploadSurface), nested in Gx2Submit
+    GpuWait,     // emulation thread blocked on the GPU thread (sync calls, idle, swap throttle)
+    Gx2Fb,       // draw setup: framebuffer surfaces (rasterizer cache), nested in Gx2Submit
+    Gx2Tex,      // draw setup: texture surfaces + samplers, nested in Gx2Submit
+    Gx2Pipe,     // draw setup: pipeline lookup (FS config + hash), nested in Gx2Submit
+    Gx2Vtx,      // hw vertex draws: vertex/index/uniform copies + fetch shader, nested in Gx2Submit
+    Gx2Draw,     // the GX2 state + draw calls of a draw, nested in Gx2Submit
+    Gx2VtxCopy,  // hw vertex draws: vertex array copies (+ cache flush checks), nested in Gx2Vtx
+    Gx2VtxIdx,   // hw vertex draws: index rebasing + copy, nested in Gx2Vtx
+    Gx2VtxUni,   // hw vertex draws: PICA uniform block build/reuse, nested in Gx2Vtx
+    Gx2VtxLut,   // hw vertex draws: LUT texture updates (incl. their GPU waits), nested in Gx2Submit
+    Gx2VtxFlush, // hw vertex draws: rasterizer-cache flush checks of the arrays, nested in Gx2VtxCopy
+    Gx2VtxFetch, // hw vertex draws: default attributes + fetch-shader lookup, nested in Gx2Vtx
+    GpuRegs,     // PICA register writes needing special handling (uploads, triggers), nested in Gpu
+    GpuUni,      // PICA vertex shader float uniform uploads, nested in GpuRegs
+    Count
+};
+
+#ifdef __WIIU__
+
+void Init();
+// Before Init(): turn the idle spinners (per-core busy %) or the PC sampler off, to measure
+// what they cost, and the emulated frame at which they start (0 = at Init)
+void SetOptions(bool spinners, bool sampler, std::uint32_t start_frame);
+// Before exit or relaunch: cancel the sampler alarm and stop the spinners (the watchdog keeps
+// running until StopWatchdog, so a hang on the way out still reports its phase)
+void Shutdown();
+void StopWatchdog();
+// Exit/startup phase name for the watchdog lines, and a direct UDP marker line
+void SetPhase(const char* phase);
+// Call once per emulated frame from the emulation thread
+void FrameEnd();
+// Print the PERF block (counters since the last report are reset). final = exit summary.
+void Report(std::uint32_t frame, bool final);
+void NoteThread(const char* name);
+/// Called on the emulation thread when it isn't the thread that called Init (GPU thread on):
+/// the Init thread's buckets are then reported as the GPU thread's, and the sampler watches
+/// the emulation core
+void SetEmuThread();
+// Phase 4: 1 kHz PC sampler on the emulation core (host PC, guest ARM PC, active bucket).
+// Tables go to `path` at the final report, the top entries also to the log.
+void SetProfilePath(const char* path);
+void SetGuestPc(const std::uint32_t* pc);
+
+std::uint64_t Now();
+
+// Inclusive time per bucket from any thread; on the emulation thread the scopes also form a
+// stack, so each bucket gets its exclusive ("self") time as well.
+class Scope {
+public:
+    explicit Scope(Sub sub);
+    ~Scope();
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+    Sub Bucket() const {
+        return sub;
+    }
+
+private:
+    Sub sub;
+    std::uint64_t start;
+    std::uint64_t children = 0;
+    Scope* parent = nullptr;
+    bool on_emu = false;
+    bool on_gpu = false;
+};
+
+#else
+
+inline void Init() {}
+inline void SetOptions(bool, bool, std::uint32_t) {}
+inline void Shutdown() {}
+inline void StopWatchdog() {}
+inline void SetPhase(const char*) {}
+inline void FrameEnd() {}
+inline void Report(std::uint32_t, bool) {}
+inline void NoteThread(const char*) {}
+inline void SetEmuThread() {}
+inline void SetProfilePath(const char*) {}
+inline void SetGuestPc(const std::uint32_t*) {}
+class Scope {
+public:
+    explicit Scope(Sub) {}
+};
+
+#endif
+
+} // namespace WiiUPerf

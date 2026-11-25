@@ -38,6 +38,18 @@ class Process;
 
 namespace VideoCore {
 
+/// P3 sizing: CPU-side calls into the GPU per vblank window (logged every 300 vblanks):
+/// 0 memory flush, 1 invalidate, 2 flush+invalidate, 3 Execute, 4 WriteReg, 5 ReadReg,
+/// 6 buffer swap/colour fill, 7 command lists
+extern std::atomic<u32> p3_calls[8]; // updated on the emulation and GPU threads
+/// Emulated ticks at the vblank being presented (taken on the emulation thread; for the battery
+/// checkpoints, which run on the present path)
+extern std::atomic<u64> present_ticks;
+/// Frontend work that must follow emulated time (battery input scripts, audio snapshots): runs on
+/// the emulation thread at each vblank, where the present (and so PollEvents) runs without the
+/// GPU thread. With the GPU thread PollEvents runs on that thread, as much as two frames late.
+void SetVBlankHook(std::function<void()> hook);
+
 /// Measured on hardware to be 2240568 timer cycles or 4481136 ARM11 cycles
 constexpr u64 FRAME_TICKS = 4481136ull;
 

@@ -1,0 +1,242 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+// Wii U measurement counters (battery key meas=1), for the big-bets plan revision 3:
+// - sync points: CPU accesses that make the rasterizer cache flush/invalidate guest memory
+//   (what a GPU thread would have to wait for), and GSP cache flush/invalidate requests
+// - PICA command lists repeated byte for byte from the previous game frame (display-list replay
+//   potential), and draws per frame
+// Counted on the emulation thread only; logged every 120 game frames (top-screen buffer swaps).
+
+#pragma once
+
+#include <string>
+#include <unordered_set>
+#include "common/common_types.h"
+#include "common/hash.h"
+#include "common/logging/log.h"
+
+namespace WiiUMeas {
+
+inline bool g_on = false;
+// measrep=1 (W4, Cemu, one-core layout only: the sets are not shared safely with a GPU thread):
+// hash every hardware draw's PICA registers + uniforms, and its vertex/index data, against the
+// previous frame's draws (how many draws a per-draw GX2 command cache could replay)
+inline bool g_repeat = false;
+
+struct Counters {
+    u64 frames = 0;
+    u64 vsync_calls[3] = {}, vsync_bytes[3] = {}; // RasterizerFlushVirtualRegion by mode
+    u64 gflush = 0, gflush_bytes = 0;             // GPU::FlushRegion (GSP FlushDataCache etc.)
+    u64 ginval = 0, ginval_bytes = 0;             // GPU::InvalidateRegion
+    u64 lists = 0, list_bytes = 0, list_rep = 0, list_rep_bytes = 0;
+    u64 draws = 0, draws_skipped = 0;
+    u64 waits[5] = {}; // GPU idle waits by site: other, upload, lut, release, download
+    u64 flush_clean = 0, flush_dirty = 0; // rasterizer FlushRegion: found GPU-written data or not
+    u64 vsync_vram = 0;                   // CPU-side syncs in VRAM (the rest are FCRAM)
+    u64 skipped_syncs = 0;                // gx2core2: CPU reads that did not wait for the GPU thread
+    // Per-frame volumes (big-bets Bet 0): uniforms reused vs copied, vertex/index/texture bytes,
+    // pipeline and colour-target changes between draws, Wii U GPU busy time
+    u64 uni_hit = 0, uni_miss = 0, uni_bytes = 0, vtx_bytes = 0, idx_bytes = 0;
+    u64 tex_uploads = 0, tex_bytes = 0, pipe_switch = 0, fb_switch = 0;
+    u64 gpu_busy_us = 0, gpu_frame_us = 0, gpu_frames = 0;
+    // Emulation-thread waits on the GPU thread by site (Bet 0 W2): count and microseconds
+    u64 emu_wait_n[8] = {}, emu_wait_us[8] = {};
+    u64 rep_draws = 0, rep_state = 0, rep_uni = 0, rep_full = 0, rep_state_prev = 0;
+    u64 lut_same = 0, lut_written = 0; // LUT tables re-sent unchanged vs written
+    u64 lut_states = 0, lut_states_seen = 0; // whole light+fog LUT contents after an update, seen before
+    u64 lut_distinct = 0;
+};
+inline Counters g;
+inline std::unordered_set<u64> g_prev, g_cur;
+inline std::unordered_set<u64> g_state_prev, g_state_cur, g_uni_prev, g_uni_cur, g_full_prev, g_full_cur;
+inline u64 g_last_state = 0;
+
+/// state: fixed-function PICA registers (no write ports); uni: + vertex shader uniforms;
+/// full: + vertex/index bytes
+inline void DrawRepeat(u64 state, u64 uni, u64 full) {
+    g.rep_draws++;
+    g.rep_state += g_state_prev.count(state);
+    g.rep_uni += g_uni_prev.count(uni);
+    g_uni_cur.insert(uni);
+    g.rep_full += g_full_prev.count(full);
+    g.rep_state_prev += state == g_last_state;
+    g_last_state = state;
+    g_state_cur.insert(state);
+    g_full_cur.insert(full);
+}
+
+inline void VirtualSync(u32 mode, u32 size, bool vram = false) {
+    if (!g_on || mode > 2)
+        return;
+    if (vram)
+        g.vsync_vram++;
+    g.vsync_calls[mode]++;
+    g.vsync_bytes[mode] += size;
+}
+inline void GpuFlush(u32 size) {
+    if (g_on) {
+        g.gflush++;
+        g.gflush_bytes += size;
+    }
+}
+inline void GpuInvalidate(u32 size) {
+    if (g_on) {
+        g.ginval++;
+        g.ginval_bytes += size;
+    }
+}
+inline void CmdList(const void* data, u32 size) {
+    if (!g_on || !data || !size)
+        return;
+    const u64 h = Common::ComputeHash64(data, size) ^ (static_cast<u64>(size) << 40);
+    g.lists++;
+    g.list_bytes += size;
+    if (g_prev.count(h)) {
+        g.list_rep++;
+        g.list_rep_bytes += size;
+    }
+    g_cur.insert(h);
+}
+inline void FlushFound(bool dirty) {
+    if (g_on)
+        (dirty ? g.flush_dirty : g.flush_clean)++;
+}
+inline void SkippedSync() {
+    if (g_on)
+        g.skipped_syncs++;
+}
+inline void Uniform(bool hit, u32 size) {
+    if (!g_on)
+        return;
+    if (hit) {
+        g.uni_hit++;
+    } else {
+        g.uni_miss++;
+        g.uni_bytes += size;
+    }
+}
+inline void VertexBytes(u32 n) {
+    if (g_on)
+        g.vtx_bytes += n;
+}
+inline void IndexBytes(u32 n) {
+    if (g_on)
+        g.idx_bytes += n;
+}
+inline void TexUpload(u32 n) {
+    if (g_on) {
+        g.tex_uploads++;
+        g.tex_bytes += n;
+    }
+}
+inline void DrawState(bool pipe_changed, bool fb_changed) {
+    if (g_on) {
+        g.pipe_switch += pipe_changed;
+        g.fb_switch += fb_changed;
+    }
+}
+/// Wii U GPU time of one frame's work (bottom-of-pipe end minus top-of-pipe start) and the
+/// GPU time between frame ends
+inline void GpuFrame(u64 busy_us, u64 frame_us) {
+    if (g_on) {
+        g.gpu_busy_us += busy_us;
+        g.gpu_frame_us += frame_us;
+        g.gpu_frames++;
+    }
+}
+/// Sites: 0 idle (SyncForIdle), 1 frame fence, 2 swap throttle, 3 register read (WaitIdle),
+/// 4 RunSync memory flush, 5 RunSync GSP, 6 RunSync rasterizer flush/invalidate/clear
+inline void EmuWait(u32 site, u64 us) {
+    if (g_on && site < 8) {
+        g.emu_wait_n[site]++;
+        g.emu_wait_us[site] += us;
+    }
+}
+/// After a lighting/fog LUT update: the whole contents' key (were these contents in use before?)
+inline void LutState(u64 key) {
+    static std::unordered_set<u64> seen;
+    if (!g_on)
+        return;
+    g.lut_states++;
+    if (!seen.insert(key).second)
+        g.lut_states_seen++;
+    g.lut_distinct = seen.size();
+}
+inline void LutUpdate(bool written) {
+    if (g_on) {
+        g.lut_same += !written;
+        g.lut_written += written;
+    }
+}
+inline void GpuWait(u32 site) {
+    if (g_on && site < 5)
+        g.waits[site]++;
+}
+inline void Draw(bool skipped) {
+    if (g_on) {
+        g.draws++;
+        if (skipped)
+            g.draws_skipped++;
+    }
+}
+/// A game frame ended (top-screen swap to another buffer)
+inline void Frame() {
+    if (!g_on)
+        return;
+    g_prev.swap(g_cur);
+    g_cur.clear();
+    g_state_prev.swap(g_state_cur);
+    g_state_cur.clear();
+    g_full_prev.swap(g_full_cur);
+    g_full_cur.clear();
+    g_uni_prev.swap(g_uni_cur);
+    g_uni_cur.clear();
+    if (++g.frames < 120)
+        return;
+    const double f = static_cast<double>(g.frames);
+    LOG_INFO(HW_GPU,
+             "MEAS per frame: sync flush={:.1f}x/{:.0f}B inval={:.1f}x/{:.0f}B flush+inval={:.1f}x/{:.0f}B; "
+             "gsp flush={:.1f}x/{:.0f}B inval={:.1f}x/{:.0f}B; raster flushes clean={:.1f} dirty={:.1f}; cpu syncs in vram={:.1f} skipped={:.1f}",
+             g.vsync_calls[0] / f, g.vsync_bytes[0] / f, g.vsync_calls[1] / f, g.vsync_bytes[1] / f,
+             g.vsync_calls[2] / f, g.vsync_bytes[2] / f, g.gflush / f, g.gflush_bytes / f,
+             g.ginval / f, g.ginval_bytes / f, g.flush_clean / f, g.flush_dirty / f, g.vsync_vram / f, g.skipped_syncs / f);
+    LOG_INFO(HW_GPU,
+             "MEAS per frame: cmdlists={:.1f} ({:.0f}B) repeated={:.1f} ({:.0f}B, {:.0f}% of bytes); "
+             "draws={:.1f} skipped={:.1f}; gpu waits other={:.1f} upload={:.1f} lut={:.1f} release={:.1f} download={:.1f}",
+             g.lists / f, g.list_bytes / f, g.list_rep / f, g.list_rep_bytes / f,
+             g.list_bytes ? 100.0 * g.list_rep_bytes / g.list_bytes : 0.0, g.draws / f,
+             g.draws_skipped / f, g.waits[0] / f, g.waits[1] / f, g.waits[2] / f, g.waits[3] / f,
+             g.waits[4] / f);
+    LOG_INFO(HW_GPU,
+             "MEAS per frame: uniforms reused={:.1f} copied={:.1f} ({:.0f}B); vertex={:.0f}B index={:.0f}B; "
+             "tex uploads={:.1f} ({:.0f}B); pipeline changes={:.1f} colour-target changes={:.1f}",
+             g.uni_hit / f, g.uni_miss / f, g.uni_bytes / f, g.vtx_bytes / f, g.idx_bytes / f,
+             g.tex_uploads / f, g.tex_bytes / f, g.pipe_switch / f, g.fb_switch / f);
+    {
+        static const char* names[8] = {"idle", "fence", "throttle", "regread", "memsync", "gsp", "rastersync", "other"};
+        std::string text;
+        for (int s = 0; s < 8; s++)
+            if (g.emu_wait_n[s])
+                text += fmt::format(" {}={:.1f}x/{:.2f}ms", names[s], g.emu_wait_n[s] / f,
+                                    g.emu_wait_us[s] / 1000.0 / f);
+        LOG_INFO(HW_GPU, "MEAS emu waits per frame:{}", text.empty() ? " none" : text);
+        LOG_INFO(HW_GPU, "MEAS lut tables per frame: unchanged (skipped)={:.1f} written={:.1f}; light+fog states={:.1f} seen before={:.1f} (distinct so far {})",
+                 g.lut_same / f, g.lut_written / f, g.lut_states / f, g.lut_states_seen / f, g.lut_distinct);
+    }
+    if (g.rep_draws)
+        LOG_INFO(HW_GPU,
+                 "MEAS draw repeats per frame: draws={:.1f}; as in the previous frame: fixed state={:.1f} ({:.0f}%) "
+                 "+uniforms={:.1f} ({:.0f}%) +data={:.1f} ({:.0f}%); fixed state as the draw before={:.1f}",
+                 g.rep_draws / f, g.rep_state / f, 100.0 * g.rep_state / g.rep_draws,
+                 g.rep_uni / f, 100.0 * g.rep_uni / g.rep_draws,
+                 g.rep_full / f, 100.0 * g.rep_full / g.rep_draws, g.rep_state_prev / f);
+    if (g.gpu_frames)
+        LOG_INFO(HW_GPU, "MEAS wiiu gpu latency: first command to last finished={:.2f}ms/f, between frame ends={:.2f}ms/f ({} frames)",
+                 g.gpu_busy_us / 1000.0 / g.gpu_frames, g.gpu_frame_us / 1000.0 / g.gpu_frames,
+                 g.gpu_frames);
+    g = Counters{};
+}
+
+} // namespace WiiUMeas

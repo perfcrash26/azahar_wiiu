@@ -91,6 +91,8 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     swap.h
     texture.cpp
     texture.h
+    wiiu_perf.cpp
+    wiiu_perf.h
     thread.cpp
     thread.h
     thread_queue_list.h

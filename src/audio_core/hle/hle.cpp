@@ -11,6 +11,7 @@
 #include <boost/serialization/vector.hpp>
 #include <boost/serialization/weak_ptr.hpp>
 #include "audio_core/audio_types.h"
+#include "common/wiiu_perf.h"
 #include "audio_core/hle/aac_decoder.h"
 #include "audio_core/hle/common.h"
 #include "audio_core/hle/decoder.h"
@@ -444,6 +445,7 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
 }
 
 bool DspHle::Impl::Tick() {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Dsp);
     bool is_on = GetDspState() == DspState::On;
 
     if (is_on) {

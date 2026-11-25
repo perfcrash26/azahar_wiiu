@@ -9,6 +9,7 @@
 #include "audio_core/sdl2_sink.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/wiiu_perf.h"
 
 namespace AudioCore {
 
@@ -108,6 +109,10 @@ void SDL2Sink::Impl::Callback(void* impl_, u8* buffer, int buffer_size_in_bytes)
     const std::size_t num_frames = buffer_size_in_bytes / (2 * sizeof(s16));
 
     impl->cb(reinterpret_cast<s16*>(buffer), num_frames);
+#ifdef __WIIU__
+    WiiUPerf::NoteThread("audio_cb");
+    WiiUAudioStats(reinterpret_cast<const s16*>(buffer), num_frames, impl->sample_rate);
+#endif
 }
 
 std::vector<std::string> ListSDL2SinkDevices() {

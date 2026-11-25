@@ -324,6 +324,7 @@ public:
             u32 overlap_size = overlap_end - overlap_start;
 
             auto* rasterizer = renderer.Rasterizer();
+            VideoCore::p3_calls[static_cast<int>(mode) < 3 ? static_cast<int>(mode) : 2]++;
             switch (mode) {
             case FlushMode::Flush:
                 rasterizer->FlushRegion(physical_start, overlap_size);

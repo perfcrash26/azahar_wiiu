@@ -6,6 +6,7 @@
 #include <utility>
 #include <boost/serialization/array.hpp>
 #include "audio_core/dsp_interface.h"
+#include "common/wiiu_perf.h"
 #include "audio_core/hle/hle.h"
 #include "audio_core/lle/lle.h"
 #include "common/arch.h"
@@ -101,6 +102,7 @@ static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_
     }
 #endif
     if (tight_loop) {
+        WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Cpu);
         core.Run();
     } else {
         core.Step();

@@ -9,6 +9,8 @@
 #include <boost/container/static_vector.hpp>
 #include <nihstro/shader_bytecode.h>
 #include "common/assert.h"
+#include "common/hash.h"
+#include "common/wiiu_perf.h"
 #include "common/common_types.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
@@ -746,6 +748,7 @@ void InterpreterEngine::SetupBatch(ShaderSetup& setup, unsigned int entry_point)
 MICROPROFILE_DEFINE(GPU_Shader, "GPU", "Shader", MP_RGB(50, 50, 240));
 
 void InterpreterEngine::Run(const ShaderSetup& setup, ShaderUnit& state) const {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::VertexShader);
 
     MICROPROFILE_SCOPE(GPU_Shader);
 

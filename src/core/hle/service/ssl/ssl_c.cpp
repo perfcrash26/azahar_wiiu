@@ -3,6 +3,7 @@
 // Refer to the license.txt file included.
 
 #include <openssl/rand.h>
+#include "common/wiiu_perf.h"
 #include "common/archives.h"
 #include "common/common_types.h"
 #include "core/core.h"

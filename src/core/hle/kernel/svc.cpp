@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fmt/format.h>
 #include "common/archives.h"
+#include "common/wiiu_perf.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/scm_rev.h"
@@ -2439,6 +2440,7 @@ MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));
 
 void SVC::CallSVC(u32 immediate) {
     MICROPROFILE_SCOPE(Kernel_SVC);
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Svc);
     system.perf_stats->BeginSVCProcessing();
 
     // Lock the kernel mutex when we enter the kernel HLE.
