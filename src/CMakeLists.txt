@@ -215,6 +215,12 @@ if (ENABLE_LIBRETRO)
     add_subdirectory(citra_libretro)
 endif()
 
+if (CITRA_WIIU_REF)
+    add_subdirectory(citra_ref)
+elseif (ENABLE_WIIU)
+    add_subdirectory(citra_wiiu)
+endif()
+
 if (ENABLE_ROOM)
     add_subdirectory(citra_room)
 endif()

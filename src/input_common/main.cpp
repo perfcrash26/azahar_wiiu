@@ -17,7 +17,9 @@
 #include "input_common/sdl/sdl.h"
 #include "input_common/sdl/sdl_impl.h"
 #include "input_common/touch_from_button.h"
+#ifdef HAVE_CEMUHOOK_UDP
 #include "input_common/udp/udp.h"
+#endif
 
 namespace InputCommon {
 
@@ -28,7 +30,9 @@ std::shared_ptr<GCAdapter::Adapter> gcadapter;
 #endif
 static std::shared_ptr<Keyboard> keyboard;
 static std::shared_ptr<MotionEmu> motion_emu;
+#ifdef HAVE_CEMUHOOK_UDP
 static std::unique_ptr<CemuhookUDP::State> udp;
+#endif
 static std::unique_ptr<SDL::State> sdl;
 
 void Init() {
@@ -50,7 +54,9 @@ void Init() {
 
     sdl = SDL::Init();
 
+#ifdef HAVE_CEMUHOOK_UDP
     udp = CemuhookUDP::Init();
+#endif
 }
 
 void Shutdown() {
@@ -68,7 +74,9 @@ void Shutdown() {
     Input::UnregisterFactory<Input::TouchDevice>("emu_window");
     Input::UnregisterFactory<Input::TouchDevice>("touch_from_button");
     sdl.reset();
+#ifdef HAVE_CEMUHOOK_UDP
     udp.reset();
+#endif
 }
 
 std::string ButtonToText(const Common::ParamPackage& param) {
@@ -203,10 +211,12 @@ std::string GenerateAnalogParamFromKeys(int key_up, int key_down, int key_left, 
 Common::ParamPackage GetControllerButtonBinds(const Common::ParamPackage& params, int button) {
     const auto native_button{static_cast<Settings::NativeButton::Values>(button)};
     const auto engine{params.Get("engine", "")};
+#ifdef HAVE_SDL2 // not on Wii U (or its Linux reference build)
     if (engine == "sdl") {
         return dynamic_cast<SDL::SDLState*>(sdl.get())->GetSDLControllerButtonBind(params,
                                                                                    native_button);
     }
+#endif
 #ifdef ENABLE_GCADAPTER
     if (engine == "gcpad") {
         return gcbuttons->GetGcTo3DSMappedButton(params.Get("port", 0), native_button);
@@ -218,10 +228,12 @@ Common::ParamPackage GetControllerButtonBinds(const Common::ParamPackage& params
 Common::ParamPackage GetControllerAnalogBinds(const Common::ParamPackage& params, int analog) {
     const auto native_analog{static_cast<Settings::NativeAnalog::Values>(analog)};
     const auto engine{params.Get("engine", "")};
+#ifdef HAVE_SDL2 // not on Wii U (or its Linux reference build)
     if (engine == "sdl") {
         return dynamic_cast<SDL::SDLState*>(sdl.get())->GetSDLControllerAnalogBindByGUID(
             params.Get("guid", "0"), params.Get("port", 0), native_analog);
     }
+#endif
 #ifdef ENABLE_GCADAPTER
     if (engine == "gcpad") {
         return gcanalog->GetGcTo3DSMappedAnalog(params.Get("port", 0), native_analog);
@@ -231,10 +243,12 @@ Common::ParamPackage GetControllerAnalogBinds(const Common::ParamPackage& params
 }
 
 void ReloadInputDevices() {
+#ifdef HAVE_CEMUHOOK_UDP
     if (!udp) {
         return;
     }
     udp->ReloadUDPClient();
+#endif
 }
 
 namespace Polling {
