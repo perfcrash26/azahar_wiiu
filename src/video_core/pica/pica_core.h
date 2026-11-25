@@ -5,6 +5,7 @@
 #pragma once
 
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
 #include "video_core/pica/dirty_regs.h"
 #include "video_core/pica/geometry_pipeline.h"
@@ -114,6 +115,17 @@ public:
     explicit PicaCore(Memory::MemorySystem& memory, std::shared_ptr<DebugContext> debug_context_);
     ~PicaCore();
 
+    /// Wii U frameskip (P5): the renderer sets this for a frame that won't be shown. Its draws
+    /// still count for GPU timing but run no vertex shader and reach no rasterizer.
+    bool skip_draws = false;
+    /// The game frame most recently swapped to the top screen was skipped (show the last drawn one)
+    bool shown_frame_skipped = false;
+    /// Draw 1 of every frameskip + 1 game frames (0 = all); counted at top-screen buffer swaps
+    u32 frameskip = 0;
+    u32 game_frames = 0;
+    /// Battery fast-forward (ffwd=N): no draws at all (set at frame boundaries, in command order)
+    bool ffwd = false;
+
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
     void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
@@ -171,12 +183,21 @@ public:
         const u32* head;
         u32 current_index;
         u32 length;
+        std::vector<u32> swapped;
 
         void Reset(PAddr addr, const u8* head, u32 size) {
             this->addr = addr;
             this->head = reinterpret_cast<const u32*>(head);
             this->length = size / sizeof(u32);
             current_index = 0;
+            if constexpr (std::endian::native == std::endian::big) {
+                // Command lists are little-endian guest memory; process a byteswapped copy
+                swapped.resize(length);
+                for (u32 i = 0; i < length; i++) {
+                    swapped[i] = Common::swap32(this->head[i]);
+                }
+                this->head = swapped.data();
+            }
         }
 
     private:

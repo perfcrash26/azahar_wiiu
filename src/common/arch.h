@@ -8,6 +8,12 @@
 
 #define CITRA_ARCH(NAME) (CITRA_ARCH_##NAME)
 
+#ifdef CITRA_FORCE_GENERIC // Wii U reference build: interpreter only, like the Wii U
+#define CITRA_ARCH_x86_64 0
+#define CITRA_ARCH_arm64 0
+#else
+
 #define CITRA_ARCH_x86_64 BOOST_ARCH_X86_64
 #define CITRA_ARCH_arm64                                                                           \
     (BOOST_ARCH_ARM >= BOOST_VERSION_NUMBER(8, 0, 0) && BOOST_ARCH_WORD_BITS == 64)
+#endif

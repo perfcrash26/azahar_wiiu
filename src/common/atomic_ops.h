@@ -9,6 +9,7 @@
 #include <intrin.h>
 #else
 #include <cstring>
+#include <mutex>
 #endif
 
 namespace Common {
@@ -103,17 +104,6 @@ namespace Common {
     return __sync_bool_compare_and_swap(pointer, expected, value);
 }
 
-[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u64 value, u64 expected) {
-    return __sync_bool_compare_and_swap(pointer, expected, value);
-}
-
-[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u128 value, u128 expected) {
-    unsigned __int128 value_a;
-    unsigned __int128 expected_a;
-    std::memcpy(&value_a, value.data(), sizeof(u128));
-    std::memcpy(&expected_a, expected.data(), sizeof(u128));
-    return __sync_bool_compare_and_swap((unsigned __int128*)pointer, expected_a, value_a);
-}
 
 [[nodiscard]] inline bool AtomicCompareAndSwap(volatile u8* pointer, u8 value, u8 expected,
                                                u8& actual) {
@@ -131,6 +121,68 @@ namespace Common {
                                                u32& actual) {
     actual = __sync_val_compare_and_swap(pointer, expected, value);
     return actual == expected;
+}
+
+#if defined(__WIIU__) || (defined(__powerpc__) && !defined(__powerpc64__))
+// Espresso has no 64-bit or 128-bit compare-and-swap, so serialize the wide ones through a lock
+inline std::mutex& WideAtomicMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u64 value, u64 expected) {
+    std::scoped_lock lock{WideAtomicMutex()};
+    if (*pointer != expected)
+        return false;
+    *pointer = value;
+    return true;
+}
+
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u128 value, u128 expected) {
+    std::scoped_lock lock{WideAtomicMutex()};
+    if (pointer[0] != expected[0] || pointer[1] != expected[1])
+        return false;
+    pointer[0] = value[0];
+    pointer[1] = value[1];
+    return true;
+}
+
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u64 value, u64 expected,
+                                               u64& actual) {
+    std::scoped_lock lock{WideAtomicMutex()};
+    actual = *pointer;
+    if (actual != expected)
+        return false;
+    *pointer = value;
+    return true;
+}
+
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u128 value, u128 expected,
+                                               u128& actual) {
+    std::scoped_lock lock{WideAtomicMutex()};
+    actual = {pointer[0], pointer[1]};
+    if (actual != expected)
+        return false;
+    pointer[0] = value[0];
+    pointer[1] = value[1];
+    return true;
+}
+
+[[nodiscard]] inline u128 AtomicLoad128(volatile u64* pointer) {
+    std::scoped_lock lock{WideAtomicMutex()};
+    return {pointer[0], pointer[1]};
+}
+#else
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u64 value, u64 expected) {
+    return __sync_bool_compare_and_swap(pointer, expected, value);
+}
+
+[[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u128 value, u128 expected) {
+    unsigned __int128 value_a;
+    unsigned __int128 expected_a;
+    std::memcpy(&value_a, value.data(), sizeof(u128));
+    std::memcpy(&expected_a, expected.data(), sizeof(u128));
+    return __sync_bool_compare_and_swap((unsigned __int128*)pointer, expected_a, value_a);
 }
 
 [[nodiscard]] inline bool AtomicCompareAndSwap(volatile u64* pointer, u64 value, u64 expected,
@@ -160,6 +212,7 @@ namespace Common {
     std::memcpy(result.data(), &result_a, sizeof(u128));
     return result;
 }
+#endif // __WIIU__
 
 #endif
 

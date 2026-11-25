@@ -11,6 +11,8 @@
 #include "core/arm/skyeye_common/armstate.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#if defined(__WIIU__)
+#endif
 
 namespace Core {
 

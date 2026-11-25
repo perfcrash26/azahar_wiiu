@@ -213,7 +213,7 @@ void PLG_LDR::SetLoadSettings(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
 
     plgldr_context.use_user_load_parameters = true;
-    u32_le flags = rp.Pop<u32>();
+    u32 flags = rp.Pop<u32>();
     plgldr_context.user_load_parameters.no_flash = (flags & 1) == 1;
     plgldr_context.user_load_parameters.plugin_memory_strategy =
         static_cast<PluginMemoryStrategy>((flags >> 8) & 0xF);

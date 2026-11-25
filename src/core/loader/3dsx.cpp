@@ -47,27 +47,27 @@ static const unsigned int NUM_SEGMENTS = 3;
 // File header
 #pragma pack(1)
 struct THREEDSX_Header {
-    u32 magic;
-    u16 header_size, reloc_hdr_size;
-    u32 format_ver;
-    u32 flags;
+    u32_le magic;
+    u16_le header_size, reloc_hdr_size;
+    u32_le format_ver;
+    u32_le flags;
 
     // Sizes of the code, rodata and data segments +
     // size of the BSS section (uninitialized latter half of the data segment)
-    u32 code_seg_size, rodata_seg_size, data_seg_size, bss_size;
+    u32_le code_seg_size, rodata_seg_size, data_seg_size, bss_size;
     // offset and size of smdh
-    u32 smdh_offset, smdh_size;
+    u32_le smdh_offset, smdh_size;
     // offset to filesystem
-    u32 fs_offset;
+    u32_le fs_offset;
 };
 
 // Relocation header: all fields (even extra unknown fields) are guaranteed to be relocation counts.
 struct THREEDSX_RelocHdr {
     // # of absolute relocations (that is, fix address to post-relocation memory layout)
-    u32 cross_segment_absolute;
+    u32_le cross_segment_absolute;
     // # of cross-segment relative relocations (that is, 32bit signed offsets that need to be
     // patched)
-    u32 cross_segment_relative;
+    u32_le cross_segment_relative;
     // more?
 
     // Relocations are written in this order:
@@ -77,7 +77,7 @@ struct THREEDSX_RelocHdr {
 
 // Relocation entry: from the current pointer, skip X words and patch Y words
 struct THREEDSX_Reloc {
-    u16 skip, patch;
+    u16_le skip, patch;
 };
 #pragma pack()
 
@@ -135,7 +135,7 @@ static THREEDSX_Error Load3DSXFile(Core::System& system, FileUtil::IOFileBase* f
     file->Seek(hdr.header_size, SEEK_SET);
 
     // Read the relocation headers
-    std::vector<u32> relocs(n_reloc_tables * NUM_SEGMENTS);
+    std::vector<u32_le> relocs(n_reloc_tables * NUM_SEGMENTS);
     for (unsigned int current_segment = 0; current_segment < NUM_SEGMENTS; ++current_segment) {
         std::size_t size = n_reloc_tables * sizeof(u32);
         if (file->ReadBytes(&relocs[current_segment * n_reloc_tables], size) != size)
@@ -166,8 +166,8 @@ static THREEDSX_Error Load3DSXFile(Core::System& system, FileUtil::IOFileBase* f
             }
             THREEDSX_Reloc reloc_table[RELOCBUFSIZE];
 
-            u32* pos = (u32*)loadinfo.seg_ptrs[current_segment];
-            const u32* end_pos = pos + (loadinfo.seg_sizes[current_segment] / 4);
+            u32_le* pos = (u32_le*)loadinfo.seg_ptrs[current_segment];
+            const u32_le* end_pos = pos + (loadinfo.seg_sizes[current_segment] / 4);
 
             while (n_relocs) {
                 u32 remaining = std::min(RELOCBUFSIZE, n_relocs);
@@ -263,9 +263,9 @@ AppLoader_THREEDSX::AppLoader_THREEDSX(Core::System& system_, FileUtil::IOFile&&
 }
 
 FileType AppLoader_THREEDSX::IdentifyType(FileUtil::IOFileBase* file) {
-    u32 magic{};
+    u32_le magic{};
 
-    if (file->Seek(0, SEEK_SET) && 1 == file->ReadArray<u32>(&magic, 1)) {
+    if (file->Seek(0, SEEK_SET) && 1 == file->ReadArray<u32_le>(&magic, 1)) {
         if (FileUtil::MakeMagic('3', 'D', 'S', 'X') == magic ||
             (FileUtil::MakeMagic('Z', '3', 'D', 'S') == magic &&
              FileUtil::Z3DSReadIOFile::GetUnderlyingFileMagic(file) ==

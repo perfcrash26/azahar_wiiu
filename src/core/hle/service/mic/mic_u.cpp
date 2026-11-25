@@ -206,7 +206,7 @@ struct MIC_U::Impl {
 
         encoding = rp.PopEnum<Encoding>();
         SampleRate sample_rate = rp.PopEnum<SampleRate>();
-        u32 audio_buffer_offset = rp.PopRaw<u32>();
+        u32 audio_buffer_offset = rp.Pop<u32>();
         u32 audio_buffer_size = rp.Pop<u32>();
         bool audio_buffer_loop = rp.Pop<bool>();
 

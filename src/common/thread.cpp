@@ -24,6 +24,9 @@
 #include <unistd.h>
 #endif
 
+#ifdef __WIIU__
+#include <coreinit/thread.h>
+#endif
 #ifdef __FreeBSD__
 #define cpu_set_t cpuset_t
 #endif
@@ -57,6 +60,10 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
     }
     SetThreadPriority(handle, windows_priority);
 }
+
+#elif defined(__WIIU__)
+
+void SetCurrentThreadPriority(ThreadPriority new_priority) {}
 
 #else
 
@@ -106,6 +113,9 @@ void SetCurrentThreadName(const char* name) {
         errno = e;
         LOG_ERROR(Common, "Failed to set thread name to '{}': {}", truncated, GetLastErrorMsg());
     }
+#elif defined(__WIIU__)
+    // OSSetThreadName keeps the pointer, so the name must outlive the thread
+    OSSetThreadName(OSGetCurrentThread(), strdup(name));
 #else
     pthread_setname_np(pthread_self(), name);
 #endif

@@ -114,7 +114,14 @@ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray
         const u32 size = count * index_size;
         FlushRegion(address, size);
 
-        if (index_u16) {
+        if (index_u16 && std::endian::native == std::endian::big) {
+            // The indices are little-endian guest data; FindMinMax would read them byte-swapped
+            for (u32 i = 0; i < count; ++i) {
+                const u32 index = index_address_8[2 * i] | (index_address_8[2 * i + 1] << 8);
+                vertex_min = std::min(vertex_min, index);
+                vertex_max = std::max(vertex_max, index);
+            }
+        } else if (index_u16) {
             const auto res = Common::FindMinMax({index_address_16, static_cast<size_t>(count)});
             vertex_min = static_cast<u32>(res.first);
             vertex_max = static_cast<u32>(res.second);

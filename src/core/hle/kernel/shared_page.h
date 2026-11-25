@@ -40,9 +40,9 @@ static_assert(sizeof(DateTime) == 0x20, "Datetime size is wrong");
 
 union BatteryState {
     u8 raw;
-    BitField<0, 1, u8> is_adapter_connected;
-    BitField<1, 1, u8> is_charging;
-    BitField<2, 3, u8> charge_level;
+    BitFieldLE<0, 1, u8> is_adapter_connected;
+    BitFieldLE<1, 1, u8> is_charging;
+    BitFieldLE<2, 3, u8> charge_level;
 };
 
 using MacAddress = std::array<u8, 6>;

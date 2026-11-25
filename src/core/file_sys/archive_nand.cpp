@@ -253,7 +253,7 @@ Result NANDArchive::CreateFile(const FileSys::Path& path, u64 size, u32 attribut
     FileUtil::IOFile file(full_path, "wb");
     // Creates a sparse file (or a normal file on filesystems without the concept of sparse files)
     // We do this by seeking to the right size, then writing a single null byte.
-    if (file.Seek(size - 1, SEEK_SET) && file.WriteBytes("", 1) == 1) {
+    if (file.ExtendNewFile(size)) {
         return ResultSuccess;
     }
 

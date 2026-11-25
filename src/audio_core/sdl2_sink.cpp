@@ -78,6 +78,28 @@ void SDL2Sink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
     impl->cb = cb;
 }
 
+#ifdef __WIIU__
+// Wii U frontend: sink level report every ~5 s (starvation shows as peak 0)
+static void WiiUAudioStats(const s16* samples, std::size_t num_frames, unsigned sample_rate) {
+    static u64 frames = 0, calls = 0;
+    static int peak = 0;
+    static double sum_sq = 0;
+    for (std::size_t i = 0; i < num_frames * 2; i++) {
+        peak = std::max(peak, std::abs(static_cast<int>(samples[i])));
+        sum_sq += static_cast<double>(samples[i]) * samples[i];
+    }
+    frames += num_frames;
+    calls++;
+    if (frames >= 5ull * sample_rate) {
+        LOG_INFO(Audio_Sink, "audio: {} frames in {} callbacks, peak {}, rms {:.0f}", frames,
+                 calls, peak, std::sqrt(sum_sq / (frames * 2)));
+        frames = calls = 0;
+        peak = 0;
+        sum_sq = 0;
+    }
+}
+#endif
+
 void SDL2Sink::Impl::Callback(void* impl_, u8* buffer, int buffer_size_in_bytes) {
     Impl* impl = reinterpret_cast<Impl*>(impl_);
     if (!impl || !impl->cb)

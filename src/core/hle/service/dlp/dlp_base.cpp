@@ -30,7 +30,7 @@ std::shared_ptr<NWM::NWM_UDS> DLP_Base::GetUDS() {
 std::u16string DLP_Base::DLPUsernameAsString16(DLP_Username uname) {
     std::u16string strUsername;
     for (auto c : uname) {
-        strUsername.push_back(c);
+        strUsername.push_back(static_cast<char16_t>(static_cast<u16>(c)));
     }
     return strUsername;
 }

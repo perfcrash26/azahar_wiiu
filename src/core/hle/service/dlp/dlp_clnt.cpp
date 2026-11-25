@@ -49,8 +49,8 @@ void DLP_CLNT::GetCupVersion(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
 
     [[maybe_unused]] auto mac_addr = rp.PopRaw<Network::MacAddress>();
-    [[maybe_unused]] u32 tid_low = rp.PopRaw<u32>();
-    [[maybe_unused]] u32 tid_high = rp.PopRaw<u32>();
+    [[maybe_unused]] u32 tid_low = rp.Pop<u32>();
+    [[maybe_unused]] u32 tid_high = rp.Pop<u32>();
 
     LOG_WARNING(Service_DLP, "(STUBBED) called");
 
@@ -69,8 +69,8 @@ void DLP_CLNT::PrepareForSystemDownload(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
 
     mac_addr_update = rp.PopRaw<Network::MacAddress>();
-    [[maybe_unused]] u32 tid_low = rp.PopRaw<u32>();
-    [[maybe_unused]] u32 tid_high = rp.PopRaw<u32>();
+    [[maybe_unused]] u32 tid_low = rp.Pop<u32>();
+    [[maybe_unused]] u32 tid_high = rp.Pop<u32>();
 
     if (ClientNeedsDup()) {
         is_preparing_for_update = true;
@@ -116,8 +116,8 @@ void DLP_CLNT::GetDupAvailability(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
 
     mac_addr_update = rp.PopRaw<Network::MacAddress>();
-    [[maybe_unused]] u32 tid_low = rp.PopRaw<u32>();
-    [[maybe_unused]] u32 tid_high = rp.PopRaw<u32>();
+    [[maybe_unused]] u32 tid_low = rp.Pop<u32>();
+    [[maybe_unused]] u32 tid_high = rp.Pop<u32>();
 
     LOG_WARNING(Service_DLP, "(STUBBED) called");
 

@@ -41,8 +41,8 @@ struct InterruptRelayQueue {
         BitField<0, 1, u8> ignore_pdc;
     };
 
-    u32 missed_PDC0;
-    u32 missed_PDC1;
+    u32_le missed_PDC0;
+    u32_le missed_PDC1;
 
     InterruptId slot[max_slots]; ///< Interrupt ID slots
 };

@@ -353,6 +353,12 @@ bool CreateFullPath(const std::string& fullPath) {
     }
 
     std::size_t position = 0;
+#ifdef __WIIU__
+    // Start below the device root ("fs:/vol/external01/"), which can't be stat'ed or created
+    if (const auto device = fullPath.find(":/vol/"); device != std::string::npos) {
+        position = fullPath.find(DIR_SEP_CHR, fullPath.find(DIR_SEP_CHR, device + 6) + 1);
+    }
+#endif
     while (true) {
         std::size_t prev_pos = position;
         // Find next sub path
@@ -886,6 +892,10 @@ const std::string GetHomeDirectory() {
         if (envvar) {
             home_path = envvar;
         } else {
+#ifdef __WIIU__
+            home_path = "fs:/vol/external01";
+            return home_path;
+#endif
             auto pw = getpwuid(getuid());
             ASSERT_MSG(pw,
                        "$HOME isn’t defined, and the current user can’t be found in /etc/passwd.");
@@ -1496,7 +1506,13 @@ std::size_t IOFile::ReadAtImpl(void* data, std::size_t byte_count, std::size_t o
     DEBUG_ASSERT(data != nullptr);
 
     std::size_t read;
-#ifdef HAVE_LIBRETRO_VFS
+#if defined(__WIIU__)
+    std::scoped_lock lock(m_file_pos_mutex);
+    const auto pos = ftello(m_file);
+    fseeko(m_file, offset, SEEK_SET);
+    read = std::fread(data, 1, byte_count, m_file);
+    fseeko(m_file, pos, SEEK_SET);
+#elif defined(HAVE_LIBRETRO_VFS)
     std::scoped_lock lock(m_file_pos_mutex);
     int64_t pos = filestream_tell(m_file);
     FSEEK(m_file, offset, RETRO_VFS_SEEK_POSITION_START);
@@ -1626,7 +1642,49 @@ int IOFile::GetFd() const {
 #endif // HAVE_LIBRETRO_VFS
 }
 
+bool IOFileBase::ExtendNewFile(u64 size) {
+#ifdef __WIIU__
+    static const std::vector<u8> zeros(64 * 1024);
+    while (size > 0) {
+        const std::size_t n = static_cast<std::size_t>(std::min<u64>(size, zeros.size()));
+        if (WriteBytes(zeros.data(), n) != n)
+            return false;
+        size -= n;
+    }
+    return true;
+#else
+    return Seek(size - 1, SEEK_SET) && WriteBytes("", 1) == 1;
+#endif
+}
+
+#ifdef __WIIU__
+// Battery key noresize=1 (Cemu tests): grow files by writing zeros. Cemu's Linux host FS has no
+// SetEndOfFile (an assert), so ftruncate killed Cemu when SM3DL made its first save
+bool g_resize_by_writing = false;
+#endif
+
 bool IOFile::Resize(u64 size) {
+#ifdef __WIIU__
+    if (g_resize_by_writing && IsOpen()) {
+        const long pos = std::ftell(m_file);
+        std::fseek(m_file, 0, SEEK_END);
+        u64 at = static_cast<u64>(std::ftell(m_file));
+        if (size >= at) {
+            static const char zeros[4096] = {};
+            while (at < size) {
+                const std::size_t n = static_cast<std::size_t>(std::min<u64>(size - at, sizeof(zeros)));
+                if (std::fwrite(zeros, 1, n, m_file) != n) {
+                    m_good = false;
+                    break;
+                }
+                at += n;
+            }
+            std::fseek(m_file, pos, SEEK_SET);
+            return m_good;
+        }
+        std::fseek(m_file, pos, SEEK_SET); // shrinking: ftruncate as usual
+    }
+#endif
     if (!IsOpen() || 0 !=
 #if defined(HAVE_LIBRETRO_VFS)
                          filestream_truncate(m_file, size)

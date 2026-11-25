@@ -16,7 +16,7 @@ bool IsValidSMDH(std::span<const u8> smdh_data) {
         return false;
     }
 
-    u32 magic;
+    u32_le magic;
     std::memcpy(&magic, smdh_data.data(), sizeof(u32));
 
     return FileUtil::MakeMagic('S', 'M', 'D', 'H') == magic;
@@ -61,7 +61,7 @@ std::vector<SMDH::GameRegion> SMDH::GetRegions() const {
     constexpr u32 REGION_COUNT = 7;
     std::vector<GameRegion> result;
     for (u32 region = 0; region < REGION_COUNT; ++region) {
-        if (region_lockout & (1 << region)) {
+        if (static_cast<u32>(region_lockout) & (1u << region)) {
             result.push_back(static_cast<GameRegion>(region));
         }
     }

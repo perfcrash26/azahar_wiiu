@@ -2,11 +2,13 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <bit>
 #include <span>
 #include <vector>
 #include <boost/serialization/base_object.hpp>
 #include <boost/serialization/optional.hpp>
 #include <boost/serialization/shared_ptr.hpp>
+#include "common/swap.h"
 #include "common/archives.h"
 #include "common/bit_field.h"
 #include "common/hacks/hack_manager.h"
@@ -95,7 +97,15 @@ std::pair<bool, FrameBufferInfo*> GSP_GPU::GetFrameBufferInfo(u32 thread_id, u32
             reinterpret_cast<FrameBufferUpdate*>(shared_memory->GetPointer(offset));
 
         if (screen->is_dirty || force_update) {
-            cached_framebuffer_infos[screen_index] = screen->framebuffer_info[screen->index];
+            auto& info = cached_framebuffer_infos[screen_index];
+            info = screen->framebuffer_info[screen->index];
+            if constexpr (std::endian::native == std::endian::big) {
+                // Shared memory is little-endian; the cached copy is host-endian like IPC data
+                for (u32* field : {&info.active_fb, &info.address_left, &info.address_right,
+                                   &info.stride, &info.format, &info.shown_fb, &info.unknown}) {
+                    *field = Common::swap32(*field);
+                }
+            }
             screen->is_dirty.Assign(false);
             is_dirty = true;
         }
@@ -154,7 +164,7 @@ static Result WriteHWRegs(u32 base_address, u32 size_in_bytes, std::span<const u
 
     std::size_t offset = 0;
     while (size_in_bytes > 0) {
-        u32 value;
+        u32_le value;
         std::memcpy(&value, &data[offset], sizeof(u32));
         gpu.WriteReg(REGS_BEGIN + base_address, value);
 
@@ -203,9 +213,11 @@ static Result WriteHWRegsWithMask(u32 base_address, u32 size_in_bytes, std::span
         const u32 reg_address = base_address + REGS_BEGIN;
         u32 reg_value = gpu.ReadReg(reg_address);
 
-        u32 value, mask;
-        std::memcpy(&value, &data[offset], sizeof(u32));
-        std::memcpy(&mask, &masks[offset], sizeof(u32));
+        u32_le value_le, mask_le;
+        std::memcpy(&value_le, &data[offset], sizeof(u32));
+        std::memcpy(&mask_le, &masks[offset], sizeof(u32));
+        const u32 value = value_le;
+        const u32 mask = mask_le;
 
         // Update the current value of the register only for set mask bits
         reg_value = (reg_value & ~mask) | (value & mask);
@@ -300,7 +312,7 @@ void GSP_GPU::ReadHWRegs(Kernel::HLERequestContext& ctx) {
 
     std::vector<u8> buffer(size);
     for (u32 word = 0; word < size / sizeof(u32); ++word) {
-        const u32 data = system.GPU().ReadReg(REGS_BEGIN + reg_addr + word * sizeof(u32));
+        const u32_le data = system.GPU().ReadReg(REGS_BEGIN + reg_addr + word * sizeof(u32));
         std::memcpy(buffer.data() + word * sizeof(u32), &data, sizeof(u32));
     }
 

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -31,6 +32,34 @@ public:
         is_set = false;
     }
 
+#ifdef __WIIU__
+    // wut's timed condition wait arms an OSAlarm before it waits; an alarm that fires before the
+    // wait starts (short timeouts, e.g. the frame limiter's few microseconds) is lost and the
+    // thread waits forever. Poll with OSSleepTicks-backed sleeps instead.
+    template <class Duration>
+    bool WaitFor(const std::chrono::duration<Duration>& time) {
+        return WaitUntil(std::chrono::steady_clock::now() + time);
+    }
+
+    template <class Clock, class Duration>
+    bool WaitUntil(const std::chrono::time_point<Clock, Duration>& time) {
+        for (;;) {
+            {
+                std::scoped_lock lk{mutex};
+                if (is_set) {
+                    is_set = false;
+                    return true;
+                }
+            }
+            const auto now = Clock::now();
+            if (now >= time) {
+                return false;
+            }
+            std::this_thread::sleep_for(
+                std::min<std::chrono::nanoseconds>(time - now, std::chrono::microseconds(500)));
+        }
+    }
+#else
     template <class Duration>
     bool WaitFor(const std::chrono::duration<Duration>& time) {
         std::unique_lock lk{mutex};
@@ -48,6 +77,7 @@ public:
         is_set = false;
         return true;
     }
+#endif
 
     void Reset() {
         std::unique_lock lk{mutex};

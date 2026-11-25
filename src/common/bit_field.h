@@ -108,7 +108,8 @@
  * symptoms.
  */
 #pragma pack(1)
-template <std::size_t Position, std::size_t Bits, typename T, typename EndianTag = LETag>
+// Storage is host-endian by default; use BitFieldLE for fields that overlay guest memory
+template <std::size_t Position, std::size_t Bits, typename T, typename EndianTag = KeepTag>
 struct BitField {
 private:
     // UnderlyingType is T for non-enum types and the underlying type of T if
@@ -198,3 +199,6 @@ private:
 
 template <std::size_t Position, std::size_t Bits, typename T>
 using BitFieldBE = BitField<Position, Bits, T, BETag>;
+
+template <std::size_t Position, std::size_t Bits, typename T>
+using BitFieldLE = BitField<Position, Bits, T, LETag>;

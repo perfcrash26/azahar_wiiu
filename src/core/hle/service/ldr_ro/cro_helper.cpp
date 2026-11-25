@@ -57,7 +57,7 @@ VAddr CROHelper::SegmentTagToAddress(SegmentTag segment_tag) const {
     SegmentEntry entry;
     GetEntry(system.Memory(), segment_tag.segment_index, entry);
 
-    if (segment_tag.offset_into_segment >= entry.size)
+    if (segment_tag.offset_into_segment >= static_cast<u32>(entry.size))
         return 0;
 
     return entry.offset + segment_tag.offset_into_segment;

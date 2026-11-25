@@ -760,6 +760,16 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
     }
 }
 
+// Compare-and-swap on the stored representation, so little-endian wrapper types work too
+template <typename T>
+static bool AtomicCompareAndSwapRaw(volatile T* pointer, const T& value, const T& expected) {
+    using Raw = std::conditional_t<
+        sizeof(T) == 1, u8,
+        std::conditional_t<sizeof(T) == 2, u16, std::conditional_t<sizeof(T) == 4, u32, u64>>>;
+    return Common::AtomicCompareAndSwap(reinterpret_cast<volatile Raw*>(pointer),
+                                        std::bit_cast<Raw>(value), std::bit_cast<Raw>(expected));
+}
+
 template <typename T>
 bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
     u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
@@ -767,7 +777,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
     if (page_pointer) {
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(&page_pointer[vaddr & CITRA_PAGE_MASK]);
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return AtomicCompareAndSwapRaw(volatile_pointer, data, expected);
     }
 
     PageType type = impl->current_page_table->attributes[vaddr >> CITRA_PAGE_BITS];
@@ -786,7 +796,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(it->second.memory.GetPtr() + (vaddr & CITRA_PAGE_MASK));
 
-        bool ret = Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        bool ret = AtomicCompareAndSwapRaw(volatile_pointer, data, expected);
 
 #ifdef ENABLE_GDBSTUB
         if (GDBStub::CheckBreakpoint(vaddr, sizeof(T), GDBStub::BreakpointType::Write)) {
@@ -800,7 +810,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(GetPointerForRasterizerCache(vaddr).GetPtr());
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return AtomicCompareAndSwapRaw(volatile_pointer, data, expected);
     }
     case PageType::RasterizerCachedMemoryWatchpoint: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
@@ -813,7 +823,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         }
 #endif
 
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return AtomicCompareAndSwapRaw(volatile_pointer, data, expected);
     }
     default:
         UNREACHABLE();

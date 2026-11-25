@@ -4,12 +4,14 @@
 
 #pragma once
 
+#include <bit>
 #include <array>
 #include <memory>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include "common/swap.h"
 #include "core/hle/ipc.h"
 #include "core/hle/kernel/hle_ipc.h"
 
@@ -127,8 +129,21 @@ inline void RequestBuilder::Push(s32 value) {
 template <typename T>
 void RequestBuilder::PushRaw(const T& value) {
     static_assert(std::is_trivially_copyable<T>(), "Raw types should be trivially copyable");
-    std::memcpy(cmdbuf + index, &value, sizeof(T));
-    index += (sizeof(T) + 3) / 4; // round up to word length
+    constexpr std::size_t words = (sizeof(T) + 3) / 4; // round up to word length
+    if constexpr (std::endian::native == std::endian::big) {
+        // Command words hold host-order values of little-endian guest words
+        std::array<u32, words> raw;
+        for (std::size_t i = 0; i < words; i++) {
+            raw[i] = Common::swap32(cmdbuf[index + i]);
+        }
+        std::memcpy(raw.data(), &value, sizeof(T));
+        for (std::size_t i = 0; i < words; i++) {
+            cmdbuf[index + i] = Common::swap32(raw[i]);
+        }
+    } else {
+        std::memcpy(cmdbuf + index, &value, sizeof(T));
+    }
+    index += words;
 }
 
 template <>
@@ -138,7 +153,7 @@ inline void RequestBuilder::Push(u8 value) {
 
 template <>
 inline void RequestBuilder::Push(u16 value) {
-    PushRaw(value);
+    PushRaw(u16_le{value});
 }
 
 template <>
@@ -321,8 +336,17 @@ inline u32 RequestParser::Pop() {
 template <typename T>
 void RequestParser::PopRaw(T& value) {
     static_assert(std::is_trivially_copyable<T>(), "Raw types should be trivially copyable");
-    std::memcpy(&value, cmdbuf + index, sizeof(T));
-    index += (sizeof(T) + 3) / 4; // round up to word length
+    constexpr std::size_t words = (sizeof(T) + 3) / 4; // round up to word length
+    if constexpr (std::endian::native == std::endian::big) {
+        std::array<u32, words> raw;
+        for (std::size_t i = 0; i < words; i++) {
+            raw[i] = Common::swap32(cmdbuf[index + i]);
+        }
+        std::memcpy(&value, raw.data(), sizeof(T));
+    } else {
+        std::memcpy(&value, cmdbuf + index, sizeof(T));
+    }
+    index += words;
 }
 
 template <typename T>
@@ -339,7 +363,7 @@ inline u8 RequestParser::Pop() {
 
 template <>
 inline u16 RequestParser::Pop() {
-    return PopRaw<u16>();
+    return PopRaw<u16_le>();
 }
 
 template <>

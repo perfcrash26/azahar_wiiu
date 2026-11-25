@@ -41,18 +41,18 @@ struct SMDH {
     union {
         u32_le raw;
 
-        BitField<0, 1, u32> visible;
-        BitField<1, 1, u32> autoboot;
-        BitField<2, 1, u32> allow_3D;
-        BitField<3, 1, u32> require_eula;
-        BitField<4, 1, u32> autosave;
-        BitField<5, 1, u32> extended_banner;
-        BitField<6, 1, u32> rating_required;
-        BitField<7, 1, u32> uses_savedata;
-        BitField<8, 1, u32> record_usage;
-        BitField<10, 1, u32> disable_save_backup;
-        BitField<12, 1, u32> n3ds_exclusive;
-        BitField<14, 1, u32> parental_restricted;
+        BitFieldLE<0, 1, u32> visible;
+        BitFieldLE<1, 1, u32> autoboot;
+        BitFieldLE<2, 1, u32> allow_3D;
+        BitFieldLE<3, 1, u32> require_eula;
+        BitFieldLE<4, 1, u32> autosave;
+        BitFieldLE<5, 1, u32> extended_banner;
+        BitFieldLE<6, 1, u32> rating_required;
+        BitFieldLE<7, 1, u32> uses_savedata;
+        BitFieldLE<8, 1, u32> record_usage;
+        BitFieldLE<10, 1, u32> disable_save_backup;
+        BitFieldLE<12, 1, u32> n3ds_exclusive;
+        BitFieldLE<14, 1, u32> parental_restricted;
     } flags;
 
     u16_le eula_version;

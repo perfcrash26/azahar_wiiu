@@ -36,27 +36,27 @@ namespace Service::HID {
  */
 struct PadState {
     union {
-        u32 hex{};
+        u32_le hex{};
 
-        BitField<0, 1, u32> a;
-        BitField<1, 1, u32> b;
-        BitField<2, 1, u32> select;
-        BitField<3, 1, u32> start;
-        BitField<4, 1, u32> right;
-        BitField<5, 1, u32> left;
-        BitField<6, 1, u32> up;
-        BitField<7, 1, u32> down;
-        BitField<8, 1, u32> r;
-        BitField<9, 1, u32> l;
-        BitField<10, 1, u32> x;
-        BitField<11, 1, u32> y;
-        BitField<12, 1, u32> debug;
-        BitField<13, 1, u32> gpio14;
+        BitFieldLE<0, 1, u32> a;
+        BitFieldLE<1, 1, u32> b;
+        BitFieldLE<2, 1, u32> select;
+        BitFieldLE<3, 1, u32> start;
+        BitFieldLE<4, 1, u32> right;
+        BitFieldLE<5, 1, u32> left;
+        BitFieldLE<6, 1, u32> up;
+        BitFieldLE<7, 1, u32> down;
+        BitFieldLE<8, 1, u32> r;
+        BitFieldLE<9, 1, u32> l;
+        BitFieldLE<10, 1, u32> x;
+        BitFieldLE<11, 1, u32> y;
+        BitFieldLE<12, 1, u32> debug;
+        BitFieldLE<13, 1, u32> gpio14;
 
-        BitField<28, 1, u32> circle_right;
-        BitField<29, 1, u32> circle_left;
-        BitField<30, 1, u32> circle_up;
-        BitField<31, 1, u32> circle_down;
+        BitFieldLE<28, 1, u32> circle_right;
+        BitFieldLE<29, 1, u32> circle_left;
+        BitFieldLE<30, 1, u32> circle_up;
+        BitFieldLE<31, 1, u32> circle_down;
     };
 };
 
@@ -68,35 +68,35 @@ struct PadDataEntry {
     PadState delta_additions;
     PadState delta_removals;
 
-    s16 circle_pad_x;
-    s16 circle_pad_y;
+    s16_le circle_pad_x;
+    s16_le circle_pad_y;
 };
 
 /**
  * Structure of a single entry of touch state history within HID shared memory
  */
 struct TouchDataEntry {
-    u16 x;                     ///< Y-coordinate of a touchpad press on the lower screen
-    u16 y;                     ///< X-coordinate of a touchpad press on the lower screen
-    BitField<0, 7, u32> valid; ///< Set to 1 when this entry contains actual X/Y data, otherwise 0
+    u16_le x;                     ///< Y-coordinate of a touchpad press on the lower screen
+    u16_le y;                     ///< X-coordinate of a touchpad press on the lower screen
+    BitFieldLE<0, 7, u32> valid; ///< Set to 1 when this entry contains actual X/Y data, otherwise 0
 };
 
 /**
  * Structure of a single entry of accelerometer state history within HID shared memory
  */
 struct AccelerometerDataEntry {
-    s16 x;
-    s16 y;
-    s16 z;
+    s16_le x;
+    s16_le y;
+    s16_le z;
 };
 
 /**
  * Structure of a single entry of gyroscope state history within HID shared memory
  */
 struct GyroscopeDataEntry {
-    s16 x;
-    s16 y;
-    s16 z;
+    s16_le x;
+    s16_le y;
+    s16_le z;
 };
 
 /**
@@ -105,18 +105,18 @@ struct GyroscopeDataEntry {
 struct SharedMem {
     /// Pad data, this is used for buttons and the circle pad
     struct {
-        s64 index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
-        s64 index_reset_ticks_previous; ///< Previous `index_reset_ticks`
-        u32 index;                      ///< Index of the last updated pad state entry
+        s64_le index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
+        s64_le index_reset_ticks_previous; ///< Previous `index_reset_ticks`
+        u32_le index;                      ///< Index of the last updated pad state entry
 
         INSERT_PADDING_WORDS(0x1);
 
-        f32 sliderstate_3d;
+        float_le sliderstate_3d;
 
         PadState current_state; ///< Current state of the pad buttons
 
         // TODO(bunnei): Implement `raw_circle_pad_data` field
-        u32 raw_circle_pad_data; ///< Raw (analog) circle pad data, before being converted
+        u32_le raw_circle_pad_data; ///< Raw (analog) circle pad data, before being converted
 
         INSERT_PADDING_WORDS(0x1);
 
@@ -125,9 +125,9 @@ struct SharedMem {
 
     /// Touchpad data, this is used for touchpad input
     struct {
-        s64 index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
-        s64 index_reset_ticks_previous; ///< Previous `index_reset_ticks`
-        u32 index;                      ///< Index of the last updated touch entry
+        s64_le index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
+        s64_le index_reset_ticks_previous; ///< Previous `index_reset_ticks`
+        u32_le index;                      ///< Index of the last updated touch entry
 
         INSERT_PADDING_WORDS(0x1);
 
@@ -139,9 +139,9 @@ struct SharedMem {
 
     /// Accelerometer data
     struct {
-        s64 index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
-        s64 index_reset_ticks_previous; ///< Previous `index_reset_ticks`
-        u32 index;                      ///< Index of the last updated accelerometer entry
+        s64_le index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
+        s64_le index_reset_ticks_previous; ///< Previous `index_reset_ticks`
+        u32_le index;                      ///< Index of the last updated accelerometer entry
 
         INSERT_PADDING_WORDS(0x1);
 
@@ -153,9 +153,9 @@ struct SharedMem {
 
     /// Gyroscope data
     struct {
-        s64 index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
-        s64 index_reset_ticks_previous; ///< Previous `index_reset_ticks`
-        u32 index;                      ///< Index of the last updated accelerometer entry
+        s64_le index_reset_ticks; ///< CPU tick count for when HID module updated entry index 0
+        s64_le index_reset_ticks_previous; ///< Previous `index_reset_ticks`
+        u32_le index;                      ///< Index of the last updated accelerometer entry
 
         INSERT_PADDING_WORDS(0x1);
 
@@ -172,9 +172,9 @@ struct SharedMem {
 struct GyroscopeCalibrateParam {
     struct {
         // TODO (wwylele): figure out the exact meaning of these params
-        s16 zero_point;
-        s16 positive_unit_point;
-        s16 negative_unit_point;
+        s16_le zero_point;
+        s16_le positive_unit_point;
+        s16_le negative_unit_point;
     } x, y, z;
 };
 

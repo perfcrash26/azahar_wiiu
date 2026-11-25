@@ -18,8 +18,8 @@
 enum NCSDContentIndex { Main = 0, Manual = 1, DLP = 2, New3DSUpdate = 6, Update = 7 };
 
 struct NCSD_Partitions {
-    u32 offset;
-    u32 size;
+    u32_le offset;
+    u32_le size;
 };
 
 struct NCSD_Header {
@@ -66,16 +66,16 @@ struct NCCH_Header {
         Trial = 4,
     };
     union {
-        BitField<0, 1, u8> is_data;
-        BitField<1, 1, u8> is_executable;
-        BitField<2, 3, ContentType> content_type;
+        BitFieldLE<0, 1, u8> is_data;
+        BitFieldLE<1, 1, u8> is_executable;
+        BitFieldLE<2, 3, ContentType> content_type;
     };
     u8 content_unit_size;
     union {
-        BitField<0, 1, u8> fixed_key;
-        BitField<1, 1, u8> no_romfs;
-        BitField<2, 1, u8> no_crypto;
-        BitField<5, 1, u8> seed_crypto;
+        BitFieldLE<0, 1, u8> fixed_key;
+        BitFieldLE<1, 1, u8> no_romfs;
+        BitFieldLE<2, 1, u8> no_crypto;
+        BitFieldLE<5, 1, u8> seed_crypto;
     };
     u32_le plain_region_offset;
     u32_le plain_region_size;
@@ -101,8 +101,8 @@ static_assert(sizeof(NCCH_Header) == 0x200, "NCCH header structure size is wrong
 
 struct ExeFs_SectionHeader {
     char name[8];
-    u32 offset;
-    u32 size;
+    u32_le offset;
+    u32_le size;
 };
 
 struct ExeFs_Header {
@@ -118,20 +118,20 @@ struct ExHeader_SystemInfoFlags {
 };
 
 struct ExHeader_CodeSegmentInfo {
-    u32 address;
-    u32 num_max_pages;
-    u32 code_size;
+    u32_le address;
+    u32_le num_max_pages;
+    u32_le code_size;
 };
 
 struct ExHeader_CodeSetInfo {
     u8 name[8];
     ExHeader_SystemInfoFlags flags;
     ExHeader_CodeSegmentInfo text;
-    u32 stack_size;
+    u32_le stack_size;
     ExHeader_CodeSegmentInfo ro;
     u8 reserved[4];
     ExHeader_CodeSegmentInfo data;
-    u32 bss_size;
+    u32_le bss_size;
 };
 
 struct ExHeader_DependencyList {
@@ -139,7 +139,7 @@ struct ExHeader_DependencyList {
 };
 
 struct ExHeader_SystemInfo {
-    u64 save_data_size;
+    u64_le save_data_size;
     u64_le jump_id;
     u8 reserved_2[0x30];
 };
@@ -149,18 +149,18 @@ struct ExHeader_StorageInfo {
         u64_le ext_save_data_id;
         // When using extended savedata access
         // Prefer the ID specified in the most significant bits
-        BitField<40, 20, u64> extdata_id3;
-        BitField<20, 20, u64> extdata_id4;
-        BitField<0, 20, u64> extdata_id5;
+        BitFieldLE<40, 20, u64> extdata_id3;
+        BitFieldLE<20, 20, u64> extdata_id4;
+        BitFieldLE<0, 20, u64> extdata_id5;
     };
     u8 system_save_data_id[8];
     union {
         u64_le storage_accessible_unique_ids;
         // When using extended savedata access
         // Prefer the ID specified in the most significant bits
-        BitField<40, 20, u64> extdata_id0;
-        BitField<20, 20, u64> extdata_id1;
-        BitField<0, 20, u64> extdata_id2;
+        BitFieldLE<40, 20, u64> extdata_id0;
+        BitFieldLE<20, 20, u64> extdata_id1;
+        BitFieldLE<0, 20, u64> extdata_id2;
     };
     u8 access_info[7];
     u8 other_attributes;
@@ -171,23 +171,23 @@ struct ExHeader_ARM11_SystemLocalCaps {
     u32_le core_version;
     union {
         u8 n3ds_cpu_flags;
-        BitField<0, 1, u8> enable_l2_cache;
-        BitField<1, 1, u8> enable_804MHz_cpu;
+        BitFieldLE<0, 1, u8> enable_l2_cache;
+        BitFieldLE<1, 1, u8> enable_804MHz_cpu;
     };
     u8 n3ds_mode;
     union {
         u8 flags0;
-        BitField<0, 2, u8> ideal_processor;
-        BitField<2, 2, u8> affinity_mask;
-        BitField<4, 4, u8> system_mode;
+        BitFieldLE<0, 2, u8> ideal_processor;
+        BitFieldLE<2, 2, u8> affinity_mask;
+        BitFieldLE<4, 4, u8> system_mode;
     };
     u8 priority;
     union {
-        u16 core1_schedule_flags;
-        BitField<0, 7, u16> max_cpu;
+        u16_le core1_schedule_flags;
+        BitFieldLE<0, 7, u16> max_cpu;
         // Schedule mode flag, 0 -> "single", 1 -> "multi"
-        BitField<7, 1, u16> schedule_mode;
-        BitField<8, 8, u16> unknown;
+        BitFieldLE<7, 1, u16> schedule_mode;
+        BitFieldLE<8, 8, u16> unknown;
     };
     u8 resource_limit_descriptor[0xF][2]; // Always 0 (unused?)
     ExHeader_StorageInfo storage_info;
@@ -314,7 +314,7 @@ public:
      * Get the Program ID of the NCCH container
      * @return ResultStatus result of function
      */
-    Loader::ResultStatus ReadProgramId(u64_le& program_id);
+    Loader::ResultStatus ReadProgramId(u64& program_id);
 
     /**
      * Get the Extdata ID of the NCCH container

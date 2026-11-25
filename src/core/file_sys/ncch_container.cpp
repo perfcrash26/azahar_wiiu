@@ -43,7 +43,7 @@ static std::size_t LZSS_GetDecompressedSize(std::span<const u8> buffer) {
     if (buffer.size() < sizeof(u32)) {
         return buffer.size();
     }
-    u32 offset_size;
+    u32_le offset_size;
     std::memcpy(&offset_size, buffer.data() + buffer.size() - sizeof(u32), sizeof(u32));
     return offset_size + buffer.size();
 }
@@ -63,7 +63,7 @@ static bool LZSS_Decompress(std::span<const u8> compressed, std::span<u8> decomp
 
     const u8* footer = compressed.data() + compressed.size() - 8;
 
-    u32 buffer_top_and_bottom;
+    u32_le buffer_top_and_bottom;
     std::memcpy(&buffer_top_and_bottom, footer, sizeof(u32));
 
     const std::size_t top = (buffer_top_and_bottom >> 24) & 0xFF;
@@ -133,8 +133,8 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(const std:
 std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
     FileUtil::IOFileBase* in_file) {
     auto has_ncch_magic = [](FileUtil::IOFileBase* file) {
-        u32 magic = 0;
-        if (file->ReadAtArray<u32>(&magic, 1, 0x100) == sizeof(magic)) {
+        u32_le magic = 0;
+        if (file->ReadAtArray<u32_le>(&magic, 1, 0x100) == sizeof(magic)) {
             return FileUtil::MakeMagic('N', 'C', 'S', 'D') == magic ||
                    FileUtil::MakeMagic('N', 'C', 'C', 'H') == magic;
         }
@@ -477,7 +477,7 @@ Loader::ResultStatus NCCHContainer::LoadSectionExeFS(const char* name, std::vect
                 is_proto ? section.offset : (section.offset + sizeof(ExeFs_Header));
             exefs_file->Seek(section_offset, SEEK_SET);
 
-            size_t section_size = is_proto ? Common::AlignUp(section.size, 0x10) : section.size;
+            size_t section_size = is_proto ? Common::AlignUp(u32{section.size}, 0x10) : u32{section.size};
 
             if (strcmp(section.name, ".code") == 0 && is_compressed) {
                 // Section is compressed, read compressed .code section...
@@ -690,7 +690,7 @@ Loader::ResultStatus NCCHContainer::ReadOverrideRomFS(std::shared_ptr<RomFSReade
     return Loader::ResultStatus::ErrorNotUsed;
 }
 
-Loader::ResultStatus NCCHContainer::ReadProgramId(u64_le& program_id) {
+Loader::ResultStatus NCCHContainer::ReadProgramId(u64& program_id) {
     Loader::ResultStatus result = LoadHeader();
     if (result != Loader::ResultStatus::Success)
         return result;

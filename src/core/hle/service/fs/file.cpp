@@ -2,8 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
 #include <algorithm>
 #include <boost/serialization/unique_ptr.hpp>
+#include "common/settings.h"
 #include "common/archives.h"
 #include "common/logging/log.h"
 #include "core/core.h"
@@ -405,8 +407,8 @@ void File::OpenLinkFile(Kernel::HLERequestContext& ctx) {
 
 void File::OpenSubFile(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
-    s64 offset = rp.PopRaw<s64>();
-    s64 size = rp.PopRaw<s64>();
+    s64 offset = rp.PopRaw<s64_le>();
+    s64 size = rp.PopRaw<s64_le>();
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
 

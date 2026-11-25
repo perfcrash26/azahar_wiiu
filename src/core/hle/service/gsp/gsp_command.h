@@ -19,63 +19,63 @@ enum class CommandId : u32 {
 };
 
 struct DmaCommand {
-    u32 source_address;
-    u32 dest_address;
-    u32 size;
+    u32_le source_address;
+    u32_le dest_address;
+    u32_le size;
 };
 
 struct SubmitCmdListCommand {
-    u32 address;
-    u32 size;
-    u32 flags;
-    u32 unused[3];
-    u32 do_flush;
+    u32_le address;
+    u32_le size;
+    u32_le flags;
+    u32_le unused[3];
+    u32_le do_flush;
 };
 
 struct MemoryFillCommand {
-    u32 start1;
-    u32 value1;
-    u32 end1;
+    u32_le start1;
+    u32_le value1;
+    u32_le end1;
 
-    u32 start2;
-    u32 value2;
-    u32 end2;
+    u32_le start2;
+    u32_le value2;
+    u32_le end2;
 
-    u16 control1;
-    u16 control2;
+    u16_le control1;
+    u16_le control2;
 };
 
 struct DisplayTransferCommand {
-    u32 in_buffer_address;
-    u32 out_buffer_address;
-    u32 in_buffer_size;
-    u32 out_buffer_size;
-    u32 flags;
+    u32_le in_buffer_address;
+    u32_le out_buffer_address;
+    u32_le in_buffer_size;
+    u32_le out_buffer_size;
+    u32_le flags;
 };
 
 struct TextureCopyCommand {
-    u32 in_buffer_address;
-    u32 out_buffer_address;
-    u32 size;
-    u32 in_width_gap;
-    u32 out_width_gap;
-    u32 flags;
+    u32_le in_buffer_address;
+    u32_le out_buffer_address;
+    u32_le size;
+    u32_le in_width_gap;
+    u32_le out_width_gap;
+    u32_le flags;
 };
 
 struct CacheFlushCommand {
     struct {
-        u32 address;
-        u32 size;
+        u32_le address;
+        u32_le size;
     } regions[3];
 };
 
 /// GSP command
 struct Command {
     union {
-        BitField<0, 8, CommandId> id;
-        BitField<8, 8, u32> unknown1;
-        BitField<16, 8, u32> stop;
-        BitField<24, 8, u32> unknown2;
+        BitFieldLE<0, 8, CommandId> id;
+        BitFieldLE<8, 8, u32> unknown1;
+        BitFieldLE<16, 8, u32> stop;
+        BitFieldLE<24, 8, u32> unknown2;
     };
     union {
         DmaCommand dma_request;
@@ -94,26 +94,26 @@ struct CommandBuffer {
     static constexpr u32 STATUS_STOPPED = 0x1;
     static constexpr u32 STATUS_CMD_FAILED = 0x80;
     union {
-        u32 hex;
+        u32_le hex;
 
         // Current command index. This index is updated by GSP module after loading the command
         // data, right before the command is processed. When this index is updated by GSP module,
         // the total commands field is decreased by one as well.
-        BitField<0, 8, u32> index;
+        BitFieldLE<0, 8, u32> index;
 
         // Total commands to process, must not be value 0 when GSP module handles commands. This
         // must be <=15 when writing a command to shared memory. This is incremented by the
         // application when writing a command to shared memory, after increasing this value
         // TriggerCmdReqQueue is only used if this field is value 1.
-        BitField<8, 8, u32> number_commands;
+        BitFieldLE<8, 8, u32> number_commands;
 
         // When any of the following flags are set to 1, the GSP module stops processing the
         // commands in the command buffer.
-        BitField<16, 8, u32> status;
-        BitField<24, 8, u32> should_stop;
+        BitFieldLE<16, 8, u32> status;
+        BitFieldLE<24, 8, u32> should_stop;
     };
 
-    u32 unk[7];
+    u32_le unk[7];
 
     Command commands[0xF];
 };

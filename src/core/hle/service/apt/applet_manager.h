@@ -229,7 +229,7 @@ private:
     friend class boost::serialization::access;
 };
 
-enum class DisplayBufferMode : u32_le {
+enum class DisplayBufferMode : u32 {
     R8G8B8A8 = 0,
     R8G8B8 = 1,
     R5G6B5 = 2,

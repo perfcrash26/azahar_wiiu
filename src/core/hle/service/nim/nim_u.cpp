@@ -62,13 +62,13 @@ static_assert(sizeof(TitleDownloadProgress) == 0x18,
               "TitleDownloadProgress structure size is wrong");
 
 struct TitleDownloadConfig {
-    u64 title_id;
-    u32 title_version;
-    u32 unknown_1;
+    u64_le title_id;
+    u32_le title_version;
+    u32_le unknown_1;
     u8 age_rating;
     u8 media_type;
     INSERT_PADDING_BYTES(2);
-    u32 unknown_2;
+    u32_le unknown_2;
 };
 
 static_assert(sizeof(TitleDownloadConfig) == 0x18, "TitleDownloadConfig structure size is wrong");

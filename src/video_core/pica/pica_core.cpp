@@ -1109,7 +1109,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
         // for the vertex attributes. Return early if that is the case.
         return;
     }
-    const u16* index_address_16 = reinterpret_cast<const u16*>(index_address_8);
+    const u16_le* index_address_16 = reinterpret_cast<const u16_le*>(index_address_8);
     const bool index_u16 = index_info.format != 0;
 
     // Simple circular-replacement vertex cache
@@ -1132,7 +1132,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
     for (u32 index = 0; index < pipeline.num_vertices; ++index) {
         // Indexed rendering doesn't use the start offset
         const u32 vertex = is_indexed
-                               ? (index_u16 ? index_address_16[index] : index_address_8[index])
+                               ? (index_u16 ? static_cast<u16>(index_address_16[index]) : index_address_8[index])
                                : (index + pipeline.vertex_offset);
 
         bool vertex_cache_hit = false;

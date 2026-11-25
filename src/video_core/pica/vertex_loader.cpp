@@ -90,10 +90,10 @@ void VertexLoader::LoadVertex(PAddr base_address, u32 index, u32 vertex, Attribu
             LoadAttribute<u8>(source_addr, i, input);
             break;
         case PipelineRegs::VertexAttributeFormat::SHORT:
-            LoadAttribute<s16>(source_addr, i, input);
+            LoadAttribute<s16_le>(source_addr, i, input);
             break;
         case PipelineRegs::VertexAttributeFormat::FLOAT:
-            LoadAttribute<f32>(source_addr, i, input);
+            LoadAttribute<float_le>(source_addr, i, input);
             break;
         }
 
