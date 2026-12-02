@@ -19,6 +19,8 @@ void SetActive(bool on);
 /// gx2core2 split: the main thread (core 1) owns ProcUI; this module, on the GX2 thread, then
 /// leaves ProcUI alone (no init, callbacks or message pumping); HOME goes through the handshake below
 void SetExternalProcUI(bool on);
+/// relblank=1: TV/DRC output off before the foreground (scan buffers) is released (A/B)
+extern bool g_release_blank;
 
 /// gx2core2 HOME handshake. The main thread (it pumps ProcUI) calls HomeRelease() on
 /// RELEASE_FOREGROUND: the GX2 thread, at its next ProcessMessages, waits for its GPU work and

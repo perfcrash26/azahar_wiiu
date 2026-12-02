@@ -23,6 +23,8 @@
 #include "common/wiiu_perf.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
+#include "audio_core/hle/hle.h"
+#include "citra_wiiu/d0_count.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/thread.h"
 #include "video_core/gpu.h"
@@ -381,6 +383,7 @@ void EmuWindow_WiiU::UpdatePlayWindow() {
     if (play_from && emulated_frames == play_from) {
         play_ticks = GX2Output::Ticks();
         play_start_frame = emulated_frames;
+        D0::PlayStart(emulated_frames);
     }
     // fps_steady: the play window after its first steady= seconds (default 10: JIT and shader
     // compiles are mostly done by then)
@@ -585,6 +588,7 @@ void EmuWindow_WiiU::StepInput(u32 frame, bool finger) {
 // hash was read while the DSP ran on.
 void EmuWindow_WiiU::OnVBlank() {
     input_frames++;
+    AudioCore::DspSync(); // dspasync: the frame in flight belongs to this vblank's hash
     Battery::SnapAudio(input_frames);
     if (audio_from && input_frames == audio_from)
         ResetAudioHash();

@@ -36,6 +36,8 @@
 
 namespace GX2Output {
 
+bool g_release_blank = false;
+
 namespace {
 
 constexpr u32 TV_WIDTH = 1280, TV_HEIGHT = 720;
@@ -155,6 +157,12 @@ void ReleaseForeground() {
     if (!in_foreground)
         return;
     GX2DrawDone();
+    if (g_release_blank) {
+        // relblank=1 (A/B, exit-screen line): stop scanning out of the scan buffers before their
+        // foreground memory goes back (Swap enables the outputs again after the next acquire)
+        GX2SetTVEnable(FALSE);
+        GX2SetDRCEnable(FALSE);
+    }
     MEMFreeByStateToFrmHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_FG), FRAME_HEAP_TAG);
     MEMFreeByStateToFrmHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1), FRAME_HEAP_TAG);
     tv_scan = drc_scan = nullptr;

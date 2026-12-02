@@ -56,6 +56,9 @@ Wii U-only CMake options:
 **Which game starts** (outside a battery run), in this order:
 1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.
 2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/citra/`.
+3. Otherwise the game picker: the games in `sd:/wiiu/citra/games/` on the TV and GamePad.
+   Up/Down (D-pad or left stick) chooses, L/R or Left/Right pages, A or + starts. The game
+   picked last (`last_game.txt`) is selected at the next launch.
 
 **Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/citra/` (or the WUHB content):
 the same `key=value` syntax as battery keys (below), one per line or `;`-separated; `#` starts a
@@ -64,7 +67,7 @@ comment line. Every key has the console-proven default, so the file is only for 
     jit=0
     vsthreads=0
 
-The other files there hold content: `game.txt`, `input.txt` (input script), `log_filter.txt`,
+The other files there hold content: `game.txt`, `last_game.txt`, `input.txt` (input script), `log_filter.txt`,
 `autoexit.txt`.
 
 ## Battery runs
@@ -92,7 +95,11 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | GX2 per-draw work | `lutcache`, `lutsame`, `statecache`, `pipememo`, `vtxinplace`, `unidelta`, `unireuse` (all default 1) |
 | GPU vertex shaders | `flatjmp` and `intattr` (default 1), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `hwaddr`, `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/citra/glsl/`), `glslvar` |
 | `gx2dbg=<mask>` | debug and A/B bits (see `gx2_util.h`, `gx2_rasterizer.h`, `gx2_hw_vertex.cpp`); e.g. `33554432` (0x2000000) turns the bind cache off |
-| CPU and cores | `jit` (default 1), `jitdiag` (JIT bisect modes), `jitvldst`, `jitvcdp`, `jitvmov`, `jitvfast` (VFP in the JIT, default 1), `tier2`, `t2opt`, `vsthreads` (default 2), `vstgpucore`, `fastvs` (default 1), `gputhread`, `gx2core2` (default 1), `predictirq` (default 1), `flushskip` (default 1) |
+| CPU and cores | `jit` (default 1), `jitdiag` (JIT bisect modes), `jitvldst`, `jitvcdp`, `jitvmov`, `jitvfast` (VFP in the JIT, default 1), `jitvcmp` (native VCMP, default 1), `jitvmla` (native VMLA with a zero operand, default 1), `jitvcvt` (native int<->float VCVT, default 1), `tier2`, `t2opt`, `vsthreads` (default 2), `vstgpucore`, `fastvs` (default 1), `gputhread`, `gx2core2` (default 1), `predictirq` (default 1), `predzero` (dcbz the predictor's list copies, default 1), `strzero` (dcbz the uniform and index streams, default 1), `pipedirty` (pipeline memo dirty flag, default 1), `jitmap` (sampler attributes JIT time: JITSAMP lines, default 0), `jitldm` (one page check per LDM/STM/VLDM/VSTM, default 1), `jitcold` (memory slow paths out of line, default 1), `jitldcount` (JITLDST counts of single loads/stores by base, default 0), `jitdump=<hex pc>,...` (JITDUMP of regions covering them), `fmprobe=<frame>` (fastmem feasibility probe, FMPROBE lines), `flushskip` (default 1) |
+| visual fixes | `hwnest` (default 1: vertex shaders with nested indexed uniform reads, the text and sprite shaders, run on the CPU; the console GPU drops glyphs otherwise), `rtflush` (default 1: colour-buffer flush before a rendered surface is sampled; the NSMB2 wipe strip) |
+| memos | `fbmemo`, `invmemo`, `texmemo`, `vsmemo` (default 1: repeat framebuffer lookups, invalidations, texture-unit lookups, vertex-shader key hashes skipped), `fetchmemo` (default 0) |
+| experimental | `fastmem` (default 0: guest-memory window for JIT loads and stores, console only; Cemu falls back), `fmlayout` (default 0: 128 KB-aligned code and stack placement, needed for fastmem's coverage; affects new save states), `fmdebug` (fastmem fault diagnostics), `d6` (default 0: PICA decode on core 0), `jitsb`, `dspasync`, `relblank` (all default 0), `vtxguard` (default 1), `swapdepth` (default 2) |
+| measurement | `jitcount`, `jitmap`, `jitdump`, `fmcount`, `fmprobe=<frame>`, `d0`, `upmeas`, `xferlog=<first>,<last>`, `wipelog`, `scissorlog` |
 | timing | `framelimit=<percent>` (Citra's limiter, default 100; 0 = off), `limitlag=<ms>` (how far behind it may fall and catch up) |
 | Cemu tests | `cemuexit` (skip the menu/relaunch at exit), `noresize` (grow files by writing zeros: Cemu's Linux host FS cannot resize) |
 | profiling | `spinners` and `sampler` (default 1), `instr_from=N` (sampler start frame), `steady=N`, `meas` (per-frame counters), `measrep` (draw repeats, Cemu), `fptest` (JIT FP exactness), `gpuscissor` (1-pixel scissor: Wii U GPU cost) |

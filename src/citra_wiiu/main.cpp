@@ -17,7 +17,9 @@
 #include <coreinit/dynload.h>
 #include <coreinit/codegen.h>
 #include <coreinit/core.h>
+#include <coreinit/cache.h>
 #include <coreinit/foreground.h>
+#include <coreinit/memorymap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <proc_ui/procui.h>
@@ -26,9 +28,11 @@
 #include <sys/stat.h>
 #include "citra_wiiu/battery.h"
 #include "citra_wiiu/emu_window_wiiu.h"
+#include "citra_wiiu/fastmem_tools.h"
 #include "citra_wiiu/gx2_output.h"
 #include "citra_wiiu/input_script.h"
 #include "citra_wiiu/input_wiiu.h"
+#include "citra_wiiu/picker.h"
 #include "citra_wiiu/udplog.h"
 #include "common/file_util.h"
 #include "common/logging/backend.h"
@@ -36,23 +40,39 @@
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
+#include "audio_core/hle/hle.h"
+#include "citra_wiiu/d0_count.h"
 #include "common/wiiu_perf.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "video_core/pica/vertex_workers.h"
+#include "video_core/rasterizer_cache/surface_base.h"
 #include "core/core.h"
+#include "common/feature_keys.h"
+#include "core/hle/kernel/process.h"
+#include "core/wiiu_fastmem.h"
+#include "core/memory.h"
 #include "video_core/renderer_gx2/gx2_shader_cache.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
 #include "video_core/renderer_gx2/gx2_util.h"
 #include "video_core/renderer_gx2/renderer_gx2.h"
+namespace GX2 {
+extern bool g_tex_memo; // gx2_rasterizer.h (texmemo)
+extern bool g_vs_memo;  // gx2_rasterizer.h (vsmemo)
+extern bool g_fetch_memo; // gx2_rasterizer.h (fetchmemo)
+} // namespace GX2
 #include "core/frontend/applets/default_applets.h"
 #include "core/frontend/image_interface.h"
 #include "core/hle/service/service.h"
 #include "input_common/main.h"
+#include "video_core/gpu_irq_predictor.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/gpu_write_map.h"
 #include "video_core/shader/shader_interpreter.h"
 #include "video_core/shader/generator/glsl_shader_decompiler.h"
+#include "video_core/gpu.h"
+#include "video_core/renderer_gx2/gx2_keys.h"
+#include "video_core/shader/generator/glsl_fs_shader_gen.h"
 
 // User data (sysdata, saves, config, log) lives in sd:/wiiu/citra/
 #define WIIU_SD "fs:/vol/external01/"
@@ -188,22 +208,32 @@ static const std::map<std::string, std::string>& PlaySettings() {
     return values;
 }
 
+
+static bool g_fastmem_key = false;
+
+// The feature switches: a battery run's battery.cfg entry, else settings.txt
+class FrontendKeys final : public Common::FeatureKeys {
+public:
+    std::string Get(const char* key, const char* def = "") const override {
+        if (Battery::Active())
+            return Battery::Get(key, def);
+        const auto& values = PlaySettings();
+        const auto it = values.find(key);
+        return it == values.end() ? def : it->second;
+    }
+};
+static const FrontendKeys g_keys;
+
 static std::string Key(const char* key, const char* def = "") {
-    if (Battery::Active())
-        return Battery::Get(key, def);
-    const auto& values = PlaySettings();
-    const auto it = values.find(key);
-    return it == values.end() ? def : it->second;
+    return g_keys.Get(key, def);
 }
 
 static bool KeyOn(const char* key, bool def) {
-    const std::string value = Key(key, def ? "1" : "0");
-    return value != "0" && value != "false" && value != "no" && !value.empty();
+    return g_keys.On(key, def);
 }
 
 static u32 KeyNum(const char* key, u32 def) {
-    const std::string value = Key(key);
-    return value.empty() ? def : static_cast<u32>(std::strtoul(value.c_str(), nullptr, 0));
+    return g_keys.Num(key, def);
 }
 
 // P3: the emulation thread (ARM, HLE, kernel, timing) on core 2; GX2, SDL and the PICA work stay
@@ -268,6 +298,13 @@ static std::string FindApplication(int argc, char** argv) {
         if (FileUtil::Exists(path))
             return path;
     }
+    // Otherwise the game picker: sd:/wiiu/citra/games/, the last game picked selected
+    if (GX2Output::Active()) {
+        const std::string game = Picker::Choose(WIIU_HOME "games/", ReadLine(WIIU_HOME "last_game.txt"));
+        if (!game.empty())
+            FileUtil::WriteStringToFile(true, WIIU_HOME "last_game.txt", game + "\n");
+        return game;
+    }
     return {};
 }
 
@@ -276,36 +313,8 @@ static void ApplyDefaultSettings() {
     // GX2 renderer (renderer=software for the reference renderer)
     const bool gx2 = Key("renderer", "gx2") == "gx2";
     values.graphics_api = gx2 ? Settings::GraphicsAPI::GX2 : Settings::GraphicsAPI::Software;
-    // gx2dbg=<mask> (battery): renderer debug switches, see GX2::DebugMask
-    if (!Key("gx2dbg").empty())
-        GX2::SetDebugMask(std::atoi(Key("gx2dbg").c_str()));
-    // P2: PICA vertex shaders on GX2, lit draws too: the default since p17b (MK7 x2.6, the four
-    // games like the CPU path); hwvs=0 / hwlit=0 turn them off
-    GX2::SetHardwareVertexShaders(gx2 && KeyOn("hwvs", true));
-    GX2::SetHardwareLit(KeyOn("hwlit", true));
-    GX2::SetDirectVertices(KeyOn("vtxdirect", true));
-    GX2::SetZeroLines(KeyOn("vtxzero", true));
-    GX2::SetHwDebug(KeyOn("hwsync", false),
-                    KeyOn("hwinval", false),
-                    KeyOn("zclip", true));    GX2::SetAddressProgramsOnGpu(KeyOn("hwaddr", false));
-    Pica::Shader::Generator::GLSL::SetFlatJumps(KeyOn("flatjmp", true));
-    GX2::SetDumpVertexGlsl(KeyOn("glsldump", false));
-    GX2::SetGlslVariant(Key("glslvar"));
-    GX2::SetIntAttributes(KeyOn("intattr", true));
-    GX2::SetHwAccurateMul(KeyOn("hwmul", false));
-    GX2::SetUniformReuse(KeyOn("unireuse", true));
-    GX2::SetUniformDelta(KeyOn("unidelta", true));
-    GX2::SetTinyScissor(KeyOn("gpuscissor", false));
-    GX2::SetLutSkipSame(KeyOn("lutsame", true));
-    GX2::SetStateCache(KeyOn("statecache", true));
-    GX2::SetPipelineMemo(KeyOn("pipememo", true));
-    GX2::SetLutCache(KeyOn("lutcache", true));
-    GX2::SetVerticesInPlace(KeyOn("vtxinplace", true));
-    Pica::Shader::Generator::GLSL::SetClampedOffsets(KeyOn("offreg", false));
-    Pica::Shader::Generator::GLSL::SetSingleSelectMul(KeyOn("mulsel", true));
-    // Async shader compiles (draws wait instead of the game stalling 50-340 ms per new shader):
-    // on for play, off in batteries (deterministic frames)
-    GX2::AsyncCompile::SetEnabled(gx2 && KeyOn("gx2async", !Battery::Active()));
+    GX2::ApplyKeys(g_keys, gx2, Battery::Active());
+    GX2Output::g_release_blank = KeyOn("relblank", false);
     // framelimit=<percent>: Citra's frame limiter (100 by default; 0 = off). It sleeps
     // whenever emulated time gets ahead, though the console runs MK7 well below full speed
     if (!Key("framelimit").empty())
@@ -532,19 +541,6 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
             LOG_INFO(Frontend, "GX2 GPU present on (angle {}, flip {})", gpu_present_angle,
                      gpu_present_flip);
     }
-    // P5 frameskip (GX2): frameskip=N draws one of every N + 1 frames
-    {
-        const u32 frames = KeyNum("frameskip", 0);
-        GX2::RendererGX2::SetFrameskip(frames);
-        if (frames)
-            LOG_INFO(Frontend, "Frameskip: 1 of {} frames drawn", frames + 1);
-    }
-    // gx2core2: CPU reads skip the GPU-thread wait where the GPU never writes (battery key
-    // flushskip=0 turns that off; video_core/gpu_write_map.h)
-    VideoCore::GpuWriteMap::enabled = KeyOn("flushskip", true);
-    // Decoded shader interpreter (default on): fastvs=0 turns it off
-    Pica::Shader::g_decoded_interpreter = KeyOn("fastvs", true);
-    LOG_INFO(Frontend, "Decoded shader interpreter {}", Pica::Shader::g_decoded_interpreter ? "on" : "off");
     // Parallel vertex shading on the cores without the PICA work (vsthreads=N, default 2).
     // vstgpucore=N overrides the PICA core the helpers avoid (A/B runs)
     {
@@ -573,6 +569,8 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
     std::string status = "OK";
     u32 load_ms = 0;
     {
+        // The game (may show the game picker, so before the window draws anything)
+        const std::string path = FindApplication(argc, argv);
         // "tv_both" shows both screens on the TV (playing without the GamePad)
         EmuWindow_WiiU window(system, KeyOn("tv_both", false));
         const std::string script = Battery::Active()
@@ -591,24 +589,11 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         // console that is core 1, so the emulation thread goes there and the GPU thread is on when
         // this thread is elsewhere (the split puts it on core 2)
         bool gputhread = KeyOn("gputhread", false);
-        ArmJitPPC::g_enabled = KeyOn("jit", true);
-        // Float JIT keys, on by default since p27 (console MK7 hashes identical, +14-19%);
-        // a battery key =0 turns one off
-        ArmJitPPC::g_vfp_ldst = KeyOn("jitvldst", true);
-        ArmJitPPC::g_vfp_cdp = KeyOn("jitvcdp", true);
-        ArmJitPPC::g_vfp_move = KeyOn("jitvmov", true);
-        ArmJitPPC::g_vfp_fast = KeyOn("jitvfast", true);
-        // tier2=1: tier-2 regions (dynarmic front end + PowerPC IR backend) where supported
-        ArmJitPPC::g_tier2 = KeyOn("tier2", false);
-        // meas=1: sync-point and command-list counters (video_core/wiiu_meas.h); fptest=1: native
-        // FP vs dyncom bit-exactness test at JIT start (ArmJitPPC::g_fptest)
-        WiiUMeas::g_on = KeyOn("meas", false);
+        ArmJitPPC::ApplyKeys(g_keys);
+        g_fastmem_key = KeyOn("fastmem", false); // C4: guest memory window (console; Cemu: off)
+        Kernel::g_fm_layout = KeyOn("fmlayout", false); // C4: 128 KB-aligned code/stack placement
+        D0::Enable(KeyOn("d0", false)); // D0: GX2 call + PICA register write counts
         WiiUMeas::g_repeat = WiiUMeas::g_on && Battery::Flag("measrep", false);
-        ArmJitPPC::g_fptest = KeyOn("fptest", false);
-        if (!Key("t2opt").empty())
-            ArmJitPPC::g_tier2_opt = KeyNum("t2opt", 0);
-        // Console JIT bisect: battery key jitdiag=N (ArmJitPPC::Diag* bits)
-        ArmJitPPC::g_diag = KeyNum("jitdiag", 0);
         ArmJitPPC::g_trace = udplog_raw;
         if (ArmJitPPC::g_enabled) {
             const u32 codegen_core = OSGetCodegenCore();
@@ -622,17 +607,20 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         if (split)
             LOG_INFO(Frontend, "gx2core2: SDL/GX2/GPU work on core {}, ProcUI on core 1, emulation on core {}",
                      OSGetCoreId(), EmuThread::core);
-        VideoCore::GpuThread::Enable(gputhread);
-        // predictirq=1: interrupts predicted on the emulation thread (no wait for the GPU thread)
-        VideoCore::GpuThread::SetPredict(gputhread && (KeyOn("predictirq", true)));
-        const std::string path = FindApplication(argc, argv);
+        VideoCore::GpuThread::ApplyKeys(g_keys, gputhread);
+        // dspasync=1: audio frames computed on core 0, exact (the guest waits on any DSP access)
+        AudioCore::g_dsp_async = KeyOn("dspasync", false);
         if (path.empty()) {
-            LOG_CRITICAL(Frontend, "No application found: put its path in {}game.txt", WIIU_HOME);
+            LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", WIIU_HOME);
             ret = 1;
             status = "LOADFAIL";
         } else {
             LOG_INFO(Frontend, "Loading {}", path);
             const auto result = system.Load(window, path);
+            if (result == Core::System::ResultStatus::Success && g_fastmem_key &&
+                Fastmem::Start(system.Memory().GetFCRAMPointer(0), Memory::FCRAM_N3DS_SIZE,
+                               KeyOn("fmdebug", false)))
+                Fastmem::Rebuild(system.Memory().GetCurrentPageTable().get());
             if (result != Core::System::ResultStatus::Success) {
                 LOG_CRITICAL(Frontend, "Failed to load {}: {} {}", path, static_cast<int>(result),
                              system.GetStatusDetails());
@@ -643,6 +631,8 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 static const std::string profile_path =
                     (battery ? Battery::RunDir() : std::string(WIIU_HOME)) + "profile.txt";
                 WiiUPerf::SetProfilePath(profile_path.c_str());
+                // bucket timing: on in batteries (measurements), off for players (p60: MK7 +2.6%)
+                WiiUPerf::g_scopes = KeyOn("scopes", battery);
                 WiiUPerf::SetOptions(
                     KeyOn("spinners", true),
                     KeyOn("sampler", true),
@@ -686,6 +676,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     }
                     if (ok) {
                         window.SetFrame(frame);
+                        Fastmem::Rebuild(system.Memory().GetCurrentPageTable().get(), true);
                         EmuWindow_WiiU::ResetAudioHash(); // audio_from=<frame> in the straight runs
                     }
                     LOG_INFO(Frontend, "STATE loaded {} at frame {}: {} ({} ms)", file, frame, ok,
@@ -731,16 +722,32 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 };
                 const u32 start_ms = GX2Output::Ticks();
                 load_ms = start_ms;
+                u32 fmprobe_frame = static_cast<u32>(std::strtoul(Key("fmprobe").c_str(), nullptr, 10));
+                u32 fmcount_frame = 0;
                 const auto run_loop = [&] {
+                if (Fastmem::g_base && Fastmem::g_debug)
+                    Fastmem::SelfTest("emulation thread"); // fmdebug: the JIT's core too
                 while (window.IsOpen() && status != "STATEFAIL") {
                     if (!VideoCore::GpuThread::Enabled())
                         save_state();
+                    else if (window.save_requested && !save_file.empty())
+                        // With the GPU thread (JIT): save on it, the emulation thread waiting
+                        // and the queue drained (rasterizer flushes run on their own thread)
+                        VideoCore::GpuThread::RunSync([&] { save_state(); }, 3);
                     if (autoexit_ms && GX2Output::Ticks() - start_ms >= autoexit_ms) {
                         LOG_INFO(Frontend, "Auto-exit");
                         // With a frame target, running out of time means it wasn't reached
                         if (stop_frame)
                             status = "TIMEOUT";
                         break;
+                    }
+                    if (ArmJitPPC::g_fmcount && window.EmulatedFrames() != fmcount_frame) {
+                        fmcount_frame = window.EmulatedFrames();
+                        FastmemTools::FastmemCountFrame(system);
+                    }
+                    if (fmprobe_frame && window.EmulatedFrames() >= fmprobe_frame) {
+                        fmprobe_frame = 0;
+                        FastmemTools::FastmemProbe(system);
                     }
                     const auto run_status = system.RunLoop();
                     if (run_status == Core::System::ResultStatus::ShutdownRequested)
@@ -766,6 +773,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         WiiUPerf::Shutdown(); // sampler alarm and spinners off before anything is torn down
         if (const u32 frames = window.EmulatedFrames(); frames > 0) {
             WiiUPerf::Report(frames, true);
+            D0::Report(frames);
 #ifdef CITRA_WIIU_OPHIST
             WiiUOphistReport();
 #endif
