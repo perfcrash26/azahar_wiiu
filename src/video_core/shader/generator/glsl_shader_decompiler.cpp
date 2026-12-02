@@ -16,8 +16,8 @@
 namespace Pica::Shader::Generator::GLSL {
 
 namespace {
-// Forward-only jumps as guarded blocks instead of while(true){switch(jmp_to)} (GX2: CafeGLSL
-// miscompiles the deep control flow that makes)
+// Forward-only jumps as guarded blocks instead of while(true){switch(jmp_to)} (flatjmp=1, A/B
+// only: on the console CafeGLSL miscompiled NSMB2's skinned quaternion code in this form)
 bool flat_jumps = false;
 bool clamped_offsets = false;
 bool single_select_mul = false;

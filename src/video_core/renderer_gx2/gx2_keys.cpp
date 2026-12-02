@@ -30,9 +30,12 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     SetZeroLines(k.On("vtxzero", true));
     SetStreamZero(k.On("strzero", true));
     SetHwDebug(k.On("hwsync", false), k.On("hwinval", false), k.On("zclip", true));
-    GX2::SetAddressProgramsOnGpu(k.On("hwaddr", false));
+    // p107-p109: deep-stack (address-register) programs render right on the console GPU with
+    // flatjmp off, at the same speed (NSMB2 47.1, MK7 34.5 fps); flatjmp=1 miscompiled NSMB2's
+    // skinned quaternion code (intro Koopalings missing)
+    GX2::SetAddressProgramsOnGpu(k.On("hwaddr", true));
     SetNestedIndexOnCpu(k.On("hwnest", true)); // p79/p80: fixes the console missing glyphs
-    Pica::Shader::Generator::GLSL::SetFlatJumps(k.On("flatjmp", true));
+    Pica::Shader::Generator::GLSL::SetFlatJumps(k.On("flatjmp", false));
     SetAddressProgramsOnCpu(k.On("addrcpu", false));
     SetFetch8888(k.On("fetch8888", false));
     SetCpuVertexShaders(k.Get("cpuvs"));

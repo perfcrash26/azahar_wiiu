@@ -58,9 +58,9 @@ u64 hw_draws = 0, hw_vertices = 0, hw_fallbacks = 0, hw_too_large = 0, hw_gather
 // Why draws stay on the CPU (HWVS line)
 u64 cpu_gs = 0, cpu_lighting = 0, cpu_shadow = 0;
 // Vertex shaders CafeGLSL compiles with a control-flow stack of DeepStack or more (MK7's and
-// NSMB2's skinned models: 6) come out garbled on GX2, in Cemu and on the console, so they stay on
-// the CPU unless the battery key hwaddr=1 is set (A/B)
-bool address_programs_on_gpu = false;
+// NSMB2's skinned models: 6) once came out garbled on GX2; since p108 they render right on the
+// console and in Cemu, so they run on GX2 by default (hwaddr=0 keeps them on the CPU, A/B)
+bool address_programs_on_gpu = true;
 bool address_programs_cpu = false; // addrcpu=1
 std::vector<u64> cpu_vs_hashes;    // cpuvs=
 bool dump_vertex_glsl = false;
@@ -459,9 +459,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         return false;
     }
     // addrcpu=1 (A/B): every program with address-register (MOVA/LOOP) uniform reads draws on the
-    // CPU. NSMB2's skinned program compiles with stack depth 2 since flatjmp, so the DeepStack rule
-    // below no longer catches it; its two-bone blends (the intro's Koopalings) are wrong on the
-    // console GPU
+    // CPU (the intro Koopalings were wrong on the console GPU while flatjmp was on; see hwaddr)
     if (address_programs_cpu && UsesAddressRegisters(setup)) {
         hw_addr_cpu++;
         return false;
@@ -472,8 +470,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         return false;
     }
     // Vertex shaders CafeGLSL compiled with a deep control-flow stack (6: MK7's and NSMB2's
-    // skinned models, garbled on GX2 in Cemu and on the console; the rest is at most 4) stay on
-    // the CPU. hwaddr=1 runs them on GX2 anyway (A/B)
+    // skinned models; the rest is at most 4) stay on the CPU only with hwaddr=0 (A/B)
     if (!address_programs_on_gpu && compiled->program.vertex &&
         ((compiled->program.vertex->regs.sq_pgm_resources_vs >> 8) & 0xFF) >= DeepStack) {
         hw_addr_cpu++;
