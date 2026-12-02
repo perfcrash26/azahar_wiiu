@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <sys/stat.h>
 #include "common/logging/log.h"
+#include "common/wiiu_home.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/pica/wiiu_shader_dump.h"
 #include "video_core/renderer_gx2/gx2_util.h"
@@ -17,7 +18,9 @@
 namespace Pica::WiiUShaderDump {
 
 namespace {
-constexpr const char* DumpDir = "fs:/vol/external01/citra/shaders/";
+std::string DumpDir() {
+    return Common::WiiUHome("shaders/");
+}
 
 bool WriteFile(const std::string& path, const void* data, std::size_t size) {
     FILE* file = std::fopen(path.c_str(), "wb");
@@ -33,10 +36,10 @@ bool WriteFile(const std::string& path, const void* data, std::size_t size) {
 void OnDraw(const RegsInternal& regs) {
     static const bool enabled = [] {
         struct stat st;
-        const bool exists = stat(DumpDir, &st) == 0 && S_ISDIR(st.st_mode);
+        const bool exists = stat(DumpDir().c_str(), &st) == 0 && S_ISDIR(st.st_mode);
         if (exists) {
             const std::string vs = Shader::Generator::GLSL::GenerateTrivialVertexShader(false, false);
-            WriteFile(std::string(DumpDir) + "trivial.vert", vs.data(), vs.size());
+            WriteFile(DumpDir() + "trivial.vert", vs.data(), vs.size());
         }
         return exists;
     }();
@@ -56,8 +59,8 @@ void OnDraw(const RegsInternal& regs) {
     char name[64];
     std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash));
     // the raw config lets a host-side tool regenerate the shader with a different profile
-    WriteFile(std::string(DumpDir) + name + ".frag", source.data(), source.size());
-    WriteFile(std::string(DumpDir) + name + ".fsconfig", &config, sizeof(config));
+    WriteFile(DumpDir() + name + ".frag", source.data(), source.size());
+    WriteFile(DumpDir() + name + ".fsconfig", &config, sizeof(config));
     LOG_INFO(HW_GPU, "WIIU_SHADER_DUMP {} ({} states)", name, seen.size());
 }
 

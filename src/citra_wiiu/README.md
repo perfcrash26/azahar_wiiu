@@ -48,19 +48,21 @@ Wii U-only CMake options:
 | path | contents |
 |---|---|
 | `sd:/wiiu/apps/citra/*.wuhb` | the app(s) |
-| `sd:/wiiu/citra/` | user data: sysdata, saves, config, `log.txt` |
-| `sd:/wiiu/citra/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
-| `sd:/wiiu/citra/states/` | save states used by battery runs |
-| `sd:/wiiu/citra/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
+| `sd:/wiiu/azahar/` | user data: sysdata, saves, config, `log.txt` |
+| `sd:/wiiu/azahar/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
+| `sd:/wiiu/azahar/states/` | save states used by battery runs |
+| `sd:/wiiu/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
+
+Cards set up before the rename keep working: when `sd:/wiiu/azahar/` doesn't exist but `sd:/wiiu/citra/` does, the app uses the old folder, and paths into either folder (`wiiu/citra/...` or `wiiu/azahar/...` in `game=`, `loadstate=`, `statefile=`, `game.txt`) go to the one in use. To move, rename the folder on the card.
 
 **Which game starts** (outside a battery run), in this order:
 1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.
-2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/citra/`.
-3. Otherwise the game picker: the games in `sd:/wiiu/citra/games/` on the TV and GamePad.
+2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/azahar/`.
+3. Otherwise the game picker: the games in `sd:/wiiu/azahar/games/` on the TV and GamePad.
    Up/Down (D-pad or left stick) chooses, L/R or Left/Right pages, A or + starts. The game
    picked last (`last_game.txt`) is selected at the next launch.
 
-**Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/citra/` (or the WUHB content):
+**Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/azahar/` (or the WUHB content):
 the same `key=value` syntax as battery keys (below), one per line or `;`-separated; `#` starts a
 comment line. Every key has the console-proven default, so the file is only for changes, e.g.
 
@@ -74,11 +76,11 @@ The other files there hold content: `game.txt`, `last_game.txt`, `input.txt` (in
 
 A battery app runs a list of test runs unattended, one run per launch, and relaunches itself until the list is done. Then it returns to the Wii U Menu.
 
-**battery.cfg** (in the WUHB content, or in `sd:/wiiu/citra/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
+**battery.cfg** (in the WUHB content, or in `sd:/wiiu/azahar/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
 
     battery=p12
     deterministic=1
-    run=mk7-vst;game=wiiu/citra/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/citra/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
+    run=mk7-vst;game=wiiu/azahar/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/azahar/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
 
 `src/citra_wiiu/battery.h` documents the format and the state files.
 
@@ -93,7 +95,7 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | determinism | `deterministic` (default 1: fixed clock, ticks, entropy; scripted input only), `fresh` (default 1: empty user directory per run), `fsdelay` (RomFS delay in %, default 100) |
 | renderer | `renderer` (`gx2` default, or `software`), `gx2present`, `hwvs` and `hwlit`, `vtxdirect`, `gx2async` (default 0 in batteries, 1 in play), `shadercache`, `frameskip=N`, `sdl` |
 | GX2 per-draw work | `lutcache`, `lutsame`, `statecache`, `pipememo`, `vtxinplace`, `unidelta`, `unireuse` (all default 1) |
-| GPU vertex shaders | `flatjmp` and `intattr` (default 1), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `hwaddr`, `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/citra/glsl/`), `glslvar` |
+| GPU vertex shaders | `flatjmp` and `intattr` (default 1), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `hwaddr`, `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/azahar/glsl/`), `glslvar` |
 | `gx2dbg=<mask>` | debug and A/B bits (see `gx2_util.h`, `gx2_rasterizer.h`, `gx2_hw_vertex.cpp`); e.g. `33554432` (0x2000000) turns the bind cache off |
 | CPU and cores | `jit` (default 1), `jitdiag` (JIT bisect modes), `jitvldst`, `jitvcdp`, `jitvmov`, `jitvfast` (VFP in the JIT, default 1), `jitvcmp` (native VCMP, default 1), `jitvmla` (native VMLA with a zero operand, default 1), `jitvcvt` (native int<->float VCVT, default 1), `tier2`, `t2opt`, `vsthreads` (default 2), `vstgpucore`, `fastvs` (default 1), `gputhread`, `gx2core2` (default 1), `predictirq` (default 1), `predzero` (dcbz the predictor's list copies, default 1), `strzero` (dcbz the uniform and index streams, default 1), `pipedirty` (pipeline memo dirty flag, default 1), `jitmap` (sampler attributes JIT time: JITSAMP lines, default 0), `jitldm` (one page check per LDM/STM/VLDM/VSTM, default 1), `jitcold` (memory slow paths out of line, default 1), `jitldcount` (JITLDST counts of single loads/stores by base, default 0), `jitdump=<hex pc>,...` (JITDUMP of regions covering them), `fmprobe=<frame>` (fastmem feasibility probe, FMPROBE lines), `flushskip` (default 1) |
 | visual fixes | `hwnest` (default 1: vertex shaders with nested indexed uniform reads, the text and sprite shaders, run on the CPU; the console GPU drops glyphs otherwise), `rtflush` (default 1: colour-buffer flush before a rendered surface is sampled; the NSMB2 wipe strip) |
@@ -105,11 +107,11 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | profiling | `spinners` and `sampler` (default 1), `instr_from=N` (sampler start frame), `steady=N`, `meas` (per-frame counters), `measrep` (draw repeats, Cemu), `fptest` (JIT FP exactness), `gpuscissor` (1-pixel scissor: Wii U GPU cost) |
 | output | `tv_both`, `noaudio` |
 
-`sd:/wiiu/citra/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
+`sd:/wiiu/azahar/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
 
 ## Log lines
 
-Everything logged goes to `sd:/wiiu/citra/log.txt` and, as UDP broadcast on port 4405, to the workspace UDP log, with each line tagged `[citra]`. The lines worth reading:
+Everything logged goes to `sd:/wiiu/azahar/log.txt` and, as UDP broadcast on port 4405, to the workspace UDP log, with each line tagged `[citra]`. The lines worth reading:
 
 | line | meaning |
 |---|---|

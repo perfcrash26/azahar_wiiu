@@ -1,6 +1,6 @@
 // Mirrors every OSReport line to UDP broadcast port 4405 (what udplogserver and
 // WHBLogUdp use), so logs are visible on real hardware without a logging plugin,
-// and, with UDPLOG_SD, appends it to UDPLOG_FILE on the SD card, which still
+// and, with UDPLOG_SD, appends it to log.txt in the app's SD folder, which still
 // has the lines from before the network is up or after it goes down.
 // Link with -Wl,--wrap=OSReport (udplog_enable() in CMakeLists.txt) and call
 // udplog_init() early in main(). Collect with tools/udplisten.py (or udplogserver).
@@ -20,14 +20,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "common/wiiu_home.h"
+
 #define UDPLOG_PORT 4405
 // every line starts with this, so logs from different apps sharing the
 // listener (out/hw/udplog.txt) can be told apart
 #ifndef UDPLOG_TAG
 #define UDPLOG_TAG "citra"
-#endif
-#ifndef UDPLOG_FILE
-#define UDPLOG_FILE "fs:/vol/external01/wiiu/citra/log.txt"
 #endif
 
 void __real_OSReport(const char *fmt, ...);
@@ -99,7 +98,9 @@ ring_drain(FILE *f)
 static int
 writer_main(int argc, const char **argv)
 {
-   FILE *f = fopen(UDPLOG_FILE, "a"); // fails harmlessly where there's no SD card
+   char path[96];
+   snprintf(path, sizeof(path), "%slog.txt", WiiUHomeDir());
+   FILE *f = fopen(path, "a"); // fails harmlessly where there's no SD card
    if (f) {
       fputs("---- new session ----\n", f);
    }

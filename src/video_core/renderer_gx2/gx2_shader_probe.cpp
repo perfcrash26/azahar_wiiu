@@ -9,6 +9,7 @@
 #include <coreinit/time.h>
 #include <sys/stat.h>
 #include "common/logging/log.h"
+#include "common/wiiu_home.h"
 #include "video_core/renderer_gx2/gx2_shader_probe.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
@@ -18,13 +19,12 @@ namespace GX2 {
 
 namespace {
 
-constexpr const char* PROBE_DIR = "fs:/vol/external01/citra/shaders";
 
 bool Enabled() {
     static const bool enabled = [] {
         struct stat st;
         return stat("fs:/vol/content/shaderprobe", &st) == 0 ||
-               stat("fs:/vol/external01/citra/shaderprobe", &st) == 0;
+               stat(Common::WiiUHome("shaderprobe").c_str(), &st) == 0;
     }();
     return enabled;
 }
@@ -70,19 +70,18 @@ void ShaderProbe(const Pica::RegsInternal& regs) {
         return;
     }
     if (seen.size() == 1) {
-        mkdir("fs:/vol/external01/citra", 0777);
-        mkdir(PROBE_DIR, 0777);
-        summary = std::fopen("fs:/vol/external01/citra/shaders/summary.txt", "a");
+        mkdir(Common::WiiUHome("shaders").c_str(), 0777);
+        summary = std::fopen(Common::WiiUHome("shaders/summary.txt").c_str(), "a");
         InitGLSLCompiler();
         vertex_source = "#version 430 core\n" +
                         Pica::Shader::Generator::GLSL::GenerateTrivialVertexShader(false, false);
-        WriteFile(std::string{PROBE_DIR} + "/trivial.vert", vertex_source);
+        WriteFile(Common::WiiUHome("shaders/trivial.vert"), vertex_source);
     }
 
     const std::string fragment_source =
         "#version 430 core\n" +
         Pica::Shader::Generator::GLSL::GenerateFragmentShader(config, {}, WiiUProfile());
-    const std::string base = fmt::format("{}/{:016x}", PROBE_DIR, hash);
+    const std::string base = fmt::format("{}shaders/{:016x}", WiiUHomeDir(), hash);
     WriteFile(base + ".frag", fragment_source);
 
     static char log[8192];

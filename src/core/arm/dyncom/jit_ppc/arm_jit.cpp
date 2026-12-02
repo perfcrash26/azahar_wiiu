@@ -22,6 +22,7 @@
 #include "core/wiiu_fastmem.h"
 #include "core/arm/dyncom/jit_ppc/code_memory.h"
 #include "common/wiiu_perf.h"
+#include "common/wiiu_home.h"
 #include "core/arm/dyncom/jit_ppc/ppc_emitter.h"
 #include "core/arm/skyeye_common/armstate.h"
 #include <optional>
@@ -3435,7 +3436,7 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         LOG_INFO(Core_ARM11, "JITDUMP {:08x} n={} arm={} ppc={}", slot.pc, n, arm, words);
         // The log truncates long lines: the whole dump also goes to a file (body offset noted)
 #if defined(__WIIU__)
-        static FILE* dump_file = std::fopen("fs:/vol/external01/wiiu/citra/jitdump.txt", "a");
+        static FILE* dump_file = std::fopen(Common::WiiUHome("jitdump.txt").c_str(), "a");
 #else
         static FILE* dump_file = std::fopen("jitdump.txt", "a");
 #endif

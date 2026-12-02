@@ -22,6 +22,7 @@
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/wiiu_perf.h"
+#include "common/wiiu_home.h"
 #include "core/memory.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
@@ -363,7 +364,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                 // Debug: a hand-edited replacement for this program, if there is one
                 // (glslvar=<name>: from glsl/<name>/ instead, one variant per battery run)
                 const std::string over = fmt::format(
-                    "fs:/vol/external01/wiiu/citra/glsl/{}override-{:016x}-{:016x}.vert",
+                    "{}glsl/{}override-{:016x}-{:016x}.vert", WiiUHomeDir(),
                     glsl_variant.empty() ? std::string{} : glsl_variant + "/",
                     setup.GetProgramCodeHash(),
                     Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))));
@@ -378,7 +379,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                     source = std::move(text);
                 }
                 // Debug (glsldump=1): the GLSL of each hardware vertex shader, named by program
-                const std::string name = fmt::format("fs:/vol/external01/wiiu/citra/glsl/{:016x}-{:016x}.vert",
+                const std::string name = fmt::format("{}glsl/{:016x}-{:016x}.vert", WiiUHomeDir(),
                                                      setup.GetProgramCodeHash(),
                     Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))));
                 if (!dump_vertex_glsl) {

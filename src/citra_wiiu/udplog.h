@@ -1,5 +1,5 @@
 #pragma once
-// OSReport -> UDP broadcast :4405 (tag "citra") and sd:/wiiu/citra/log.txt.
+// OSReport -> UDP broadcast :4405 (tag "citra") and log.txt in the app's SD folder.
 // Link with -Wl,--wrap=OSReport and call udplog_init() early in main().
 #ifdef __cplusplus
 extern "C" {

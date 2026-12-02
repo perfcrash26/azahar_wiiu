@@ -163,7 +163,7 @@ void SetHardwareVertexShaders(bool on);
 void SetAddressProgramsOnGpu(bool on);
 /// hwnest: vertex shaders with nested indexed uniform reads (text) on the CPU
 void SetNestedIndexOnCpu(bool on);
-// glsldump: write each hardware vertex shader's GLSL to sd:/wiiu/citra/glsl/ (debug)
+// glsldump: write each hardware vertex shader's GLSL to <SD folder>/glsl/ (debug)
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD
 void SetGlslVariant(const std::string& name);

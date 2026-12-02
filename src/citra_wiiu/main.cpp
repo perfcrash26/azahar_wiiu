@@ -39,6 +39,7 @@
 #include "common/logging/filter.h"
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
+#include "common/wiiu_home.h"
 #include "common/settings.h"
 #include "audio_core/hle/hle.h"
 #include "citra_wiiu/d0_count.h"
@@ -74,9 +75,9 @@ extern bool g_fetch_memo; // gx2_rasterizer.h (fetchmemo)
 #include "video_core/renderer_gx2/gx2_keys.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 
-// User data (sysdata, saves, config, log) lives in sd:/wiiu/citra/
-#define WIIU_SD "fs:/vol/external01/"
-#define WIIU_HOME WIIU_SD "wiiu/citra/"
+// User data (sysdata, saves, config, log) lives in sd:/wiiu/azahar/ (or the older sd:/wiiu/citra/,
+// see common/wiiu_home.h)
+#define WIIU_HOME Common::WiiUHome
 #define WIIU_CONTENT "fs:/vol/content/"
 
 #ifdef CITRA_WIIU_OPHIST
@@ -140,7 +141,7 @@ static std::string ReadLine(const std::string& path) {
 // Once per card: run-time addresses of coreinit's functions (names from coreinit-names.txt in
 // the WUHB content), so profiler PCs in OS code can be named
 static void DumpCoreinitExports() {
-    const std::string out_path = WIIU_HOME "coreinit-exports.txt";
+    const std::string out_path = WIIU_HOME("coreinit-exports.txt");
     std::string names;
     if (FileUtil::Exists(out_path) ||
         FileUtil::ReadFileToString(true, WIIU_CONTENT "coreinit-names.txt", names) == 0)
@@ -171,16 +172,16 @@ static void DumpCoreinitExports() {
     LOG_INFO(Frontend, "coreinit exports: {} written to {}", found, out_path);
 }
 
-// A setting file can come with the WUHB (content) or sit in sd:/wiiu/citra/ (SD wins)
+// A setting file can come with the WUHB (content) or sit in the SD folder (SD wins)
 static std::string SettingFile(const char* name) {
-    for (const std::string dir : {WIIU_HOME, WIIU_CONTENT}) {
+    for (const std::string dir : {WIIU_HOME(), std::string(WIIU_CONTENT)}) {
         if (FileUtil::Exists(dir + name))
             return dir + name;
     }
     return {};
 }
 
-// One option set. A battery run reads its keys; a normal launch reads settings.txt (sd:/wiiu/citra/
+// One option set. A battery run reads its keys; a normal launch reads settings.txt (SD folder
 // wins over the content) with the same key=value syntax, one per line or ';'-separated. The
 // defaults are the console-proven settings, so a normal launch runs like the battery kits.
 static const std::map<std::string, std::string>& PlaySettings() {
@@ -270,39 +271,31 @@ void Run(std::function<void()> loop) {
 }
 } // namespace EmuThread
 
-static std::string SdPath(std::string path) {
-    if (!path.empty() && path.rfind("fs:/", 0) != 0)
-        path = WIIU_SD + path;
-    return path;
-}
-
 static std::string FindApplication(int argc, char** argv) {
     if (argc > 1)
         return argv[1];
     if (Battery::Active()) {
         if (const std::string app = Battery::Get("app"); !app.empty())
             return WIIU_CONTENT + app;
-        return SdPath(Battery::Get("game"));
+        return Common::WiiUSdPath(Battery::Get("game"));
     }
     // game.txt names the game: an absolute fs:/ path, or a path relative to the SD root
-    // (e.g. "wiiu/citra/games/game.cci")
+    // (e.g. "wiiu/azahar/games/game.cci")
     if (const std::string file = SettingFile("game.txt"); !file.empty()) {
-        std::string game = ReadLine(file);
-        if (!game.empty() && game.rfind("fs:/", 0) != 0)
-            game = WIIU_SD + game;
+        const std::string game = Common::WiiUSdPath(ReadLine(file));
         if (!game.empty())
             return game;
     }
-    for (const char* path : {WIIU_CONTENT "boot.3dsx", WIIU_HOME "boot.3dsx", WIIU_HOME "boot.cci",
-                             WIIU_HOME "boot.cxi", WIIU_HOME "boot.3ds"}) {
+    for (const std::string path : {std::string(WIIU_CONTENT "boot.3dsx"), WIIU_HOME("boot.3dsx"),
+                                   WIIU_HOME("boot.cci"), WIIU_HOME("boot.cxi"), WIIU_HOME("boot.3ds")}) {
         if (FileUtil::Exists(path))
             return path;
     }
-    // Otherwise the game picker: sd:/wiiu/citra/games/, the last game picked selected
+    // Otherwise the game picker: <SD folder>/games/, the last game picked selected
     if (GX2Output::Active()) {
-        const std::string game = Picker::Choose(WIIU_HOME "games/", ReadLine(WIIU_HOME "last_game.txt"));
+        const std::string game = Picker::Choose(WIIU_HOME("games/"), ReadLine(WIIU_HOME("last_game.txt")));
         if (!game.empty())
-            FileUtil::WriteStringToFile(true, WIIU_HOME "last_game.txt", game + "\n");
+            FileUtil::WriteStringToFile(true, WIIU_HOME("last_game.txt"), game + "\n");
         return game;
     }
     return {};
@@ -407,12 +400,10 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
 
-    // CreateFullPath can't walk up to the "fs:/" device root, so make the folder here
-    mkdir(WIIU_SD "wiiu", 0777);
-    mkdir(WIIU_HOME, 0777);
+    // CreateFullPath can't walk up to the "fs:/" device root: WiiUHomeDir makes the folder
     // Battery (battery.cfg): this launch runs one entry of the list, in its own user directory
-    const bool battery = Battery::Select(WIIU_HOME, WIIU_CONTENT);
-    FileUtil::SetUserPath(battery ? Battery::RunDir() : std::string(WIIU_HOME));
+    const bool battery = Battery::Select(WIIU_HOME(), WIIU_CONTENT);
+    FileUtil::SetUserPath(battery ? Battery::RunDir() : WIIU_HOME());
     Common::Log::Initialize();
     Common::Log::SetColorConsoleBackendEnabled(true); // the only console backend
     Common::Log::Start();
@@ -552,11 +543,11 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
     }
     // Compiled GX2 shaders, shared by all runs (battery key shadercache=0 turns it off)
     if (KeyOn("shadercache", true))
-        GX2::ShaderCache::SetPath(WIIU_HOME "shadercache.bin");
+        GX2::ShaderCache::SetPath(WIIU_HOME("shadercache.bin"));
     LOG_INFO(Frontend, "Renderer: {}", static_cast<int>(Settings::values.graphics_api.GetValue()) == 3 ? "GX2" : "software");
-    // audio_dump=1 writes the DSP output to sd:/wiiu/citra/audio.raw (s16 stereo, BE)
+    // audio_dump=1 writes the DSP output to <SD folder>/audio.raw (s16 stereo, BE)
     if (KeyOn("audio_dump", false))
-        AudioCore::wiiu_audio_dump_path = WIIU_HOME "audio.raw";
+        AudioCore::wiiu_audio_dump_path = WIIU_HOME("audio.raw");
     InputCommon::Init();
     InputWiiU::Init();
     InputWiiU::SetScriptOnly(Battery::Active() && Battery::Flag("deterministic", true));
@@ -611,7 +602,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         // dspasync=1: audio frames computed on core 0, exact (the guest waits on any DSP access)
         AudioCore::g_dsp_async = KeyOn("dspasync", false);
         if (path.empty()) {
-            LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", WIIU_HOME);
+            LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", WIIU_HOME());
             ret = 1;
             status = "LOADFAIL";
         } else {
@@ -629,7 +620,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
             } else {
                 system.RegisterCoreLoopThreadId();
                 static const std::string profile_path =
-                    (battery ? Battery::RunDir() : std::string(WIIU_HOME)) + "profile.txt";
+                    (battery ? Battery::RunDir() : WIIU_HOME()) + "profile.txt";
                 WiiUPerf::SetProfilePath(profile_path.c_str());
                 // bucket timing: on in batteries (measurements), off for players (p60: MK7 +2.6%)
                 WiiUPerf::g_scopes = KeyOn("scopes", battery);
@@ -655,7 +646,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 if (battery && Battery::Flag("stateanyrev", true))
                     setenv("CITRA_STATE_ANYREV", "1", 1);
                 if (battery && !Battery::Get("loadstate").empty()) {
-                    const std::string file = SdPath(Battery::Get("loadstate"));
+                    const std::string file = Common::WiiUSdPath(Battery::Get("loadstate"));
                     const u32 t0 = GX2Output::Ticks();
                     bool ok = false;
                     u32 frame = 0;
@@ -692,7 +683,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 std::string save_file;
                 if (battery && !Battery::Get("savestate").empty()) {
                     window.save_at = static_cast<u32>(std::atoi(Battery::Get("savestate").c_str()));
-                    save_file = SdPath(Battery::Get("statefile"));
+                    save_file = Common::WiiUSdPath(Battery::Get("statefile"));
                 }
                 const auto save_state = [&] {
                     if (!window.save_requested || save_file.empty())

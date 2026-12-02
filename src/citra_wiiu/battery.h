@@ -10,21 +10,21 @@
 
 // Battery: one app runs a list of test runs unattended, one run per launch (fresh process each
 // time), and relaunches itself until the list is done. battery.cfg (bundled in the WUHB, or in
-// sd:/wiiu/citra/) holds "key=value" lines for every run plus one "run=" line per run:
+// the app's SD folder, sd:/wiiu/azahar/ or the older sd:/wiiu/citra/) holds "key=value" lines for every run plus one "run=" line per run:
 //
 //   battery=p1                                   battery id: names the state files
 //   deterministic=1                              fixed clock, ticks and entropy (default 1)
 //   run=hello;app=hello.3dsx;seconds=30;hash=60,120
-//   run=nsmb2;game=wiiu/citra/games/nsmb2.cci;input=nsmb2-boot.txt;seconds=300;hash=300,600
+//   run=nsmb2;game=wiiu/azahar/games/nsmb2.cci;input=nsmb2-boot.txt;seconds=300;hash=300,600
 //
 // Run keys: app (a .3dsx in the WUHB content), game (path relative to the SD root), input
 // (input script in the content), seconds (wall-clock cap), frames (stop at that emulated frame),
 // hash (frames at which to print video/audio hashes), tv_both, noaudio, fresh (default 1: an
 // empty user directory per run, so saves don't carry over and hashes repeat).
 //
-// State in sd:/wiiu/citra/battery/<id>/: next.txt (number of the next run, written before the
+// State in <SD folder>/battery/<id>/: next.txt (number of the next run, written before the
 // run starts so a crash or hang moves on), pending.txt (run in progress: a crash leaves it),
-// last.txt (previous result). "sd:/wiiu/citra/battery-norelaunch" returns to the menu after
+// last.txt (previous result). "<SD folder>/battery-norelaunch" returns to the menu after
 // each run instead of relaunching (Cemu harness).
 namespace Core {
 class System;

@@ -12,6 +12,7 @@
 #include <coreinit/time.h>
 #include "common/hash.h"
 #include "common/logging/log.h"
+#include "common/wiiu_home.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
 #include "video_core/renderer_gx2/gx2_rasterizer.h"
@@ -201,20 +202,20 @@ const RasterizerGX2::Pipeline* RasterizerGX2::GetPipeline(const HwVertexShader* 
             fragment_source.replace(pos, 21, (DebugMask() & 16) ? "" : "gl_FragDepth = 0.5;");
         }
     }
-    // A "shaderdump" file (content or sd:/wiiu/citra/) writes each new pipeline's sources to
-    // sd:/wiiu/citra/shaders/<hash>.{vert,frag}, to compile them on the PC
+    // A "shaderdump" file (content or the SD folder) writes each new pipeline's sources to
+    // <SD folder>/shaders/<hash>.{vert,frag}, to compile them on the PC
     static const bool dump = [] {
-        for (const char* path : {"fs:/vol/content/shaderdump", "fs:/vol/external01/wiiu/citra/shaderdump"})
-            if (FILE* f = std::fopen(path, "r")) {
+        for (const std::string path : {std::string("fs:/vol/content/shaderdump"), Common::WiiUHome("shaderdump")})
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
                 std::fclose(f);
-                mkdir("fs:/vol/external01/wiiu/citra/shaders", 0777);
+                mkdir(Common::WiiUHome("shaders").c_str(), 0777);
                 return true;
             }
         return false;
     }();
     if (dump) {
         for (const auto& [ext, text] : std::initializer_list<std::pair<const char*, const std::string*>>{{"vert", &vs_source}, {"frag", &fragment_source}}) {
-            const std::string path = fmt::format("fs:/vol/external01/wiiu/citra/shaders/{:016x}.{}", hash, ext);
+            const std::string path = fmt::format("{}shaders/{:016x}.{}", WiiUHomeDir(), hash, ext);
             if (FILE* f = std::fopen(path.c_str(), "w")) {
                 std::fwrite(text->data(), 1, text->size(), f);
                 std::fclose(f);
