@@ -157,6 +157,11 @@ bool UsesNestedIndexing(Pica::ShaderSetup& setup) {
 
 using Pica::PipelineRegs;
 
+// fetch8888=1 (A/B): 2-element byte attributes fetched as 8_8_8_8 (the extra two components
+// masked off). NSMB2's two-bone skinning (bone index / weight pairs, UINT_8_8) drew wrong on the
+// console GPU while single bytes (UINT_8) and colours (8_8_8_8) were right; Cemu draws all of them
+bool fetch_8_8_as_8888 = false;
+
 GX2AttribFormat AttribFormat(PipelineRegs::VertexAttributeFormat format, u32 elements) {
     using F = PipelineRegs::VertexAttributeFormat;
     u32 type;
@@ -164,9 +169,9 @@ GX2AttribFormat AttribFormat(PipelineRegs::VertexAttributeFormat format, u32 ele
     switch (format) {
     case F::BYTE:
     case F::UBYTE:
-        type = elements == 1   ? GX2_ATTRIB_TYPE_8
-               : elements == 2 ? GX2_ATTRIB_TYPE_8_8
-                               : GX2_ATTRIB_TYPE_8_8_8_8;
+        type = elements == 1                         ? GX2_ATTRIB_TYPE_8
+               : elements == 2 && !fetch_8_8_as_8888 ? GX2_ATTRIB_TYPE_8_8
+                                                     : GX2_ATTRIB_TYPE_8_8_8_8;
         if (format == F::BYTE)
             flags |= GX2_ATTRIB_FLAG_SIGNED;
         break;
@@ -191,9 +196,9 @@ GX2AttribFormat AttribFormat(PipelineRegs::VertexAttributeFormat format, u32 ele
 GX2AttribFormat AttribFormatInt(PipelineRegs::VertexAttributeFormat format, u32 elements) {
     using F = PipelineRegs::VertexAttributeFormat;
     const bool byte = format == F::BYTE || format == F::UBYTE;
-    const u32 type = byte ? (elements == 1   ? GX2_ATTRIB_TYPE_8
-                             : elements == 2 ? GX2_ATTRIB_TYPE_8_8
-                                             : GX2_ATTRIB_TYPE_8_8_8_8)
+    const u32 type = byte ? (elements == 1                         ? GX2_ATTRIB_TYPE_8
+                             : elements == 2 && !fetch_8_8_as_8888 ? GX2_ATTRIB_TYPE_8_8
+                                                                   : GX2_ATTRIB_TYPE_8_8_8_8)
                           : (elements == 1   ? GX2_ATTRIB_TYPE_16
                              : elements == 2 ? GX2_ATTRIB_TYPE_16_16
                                              : GX2_ATTRIB_TYPE_16_16_16_16);
@@ -259,6 +264,11 @@ void SetHwAccurateMul(bool on) {
 
 void SetIntAttributes(bool on) {
     int_attributes = on;
+}
+
+void SetFetch8888(bool on) {
+    fetch_8_8_as_8888 = on;
+    LOG_INFO(Render, "GX2 2-byte attributes fetched as 8_8_8_8 {}", on ? "on" : "off");
 }
 
 void SetAddressProgramsOnCpu(bool on) {

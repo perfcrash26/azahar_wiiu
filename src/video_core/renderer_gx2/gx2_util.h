@@ -166,6 +166,8 @@ void SetNestedIndexOnCpu(bool on);
 // glsldump: write each hardware vertex shader's GLSL to <SD folder>/glsl/ (debug)
 /// addrcpu: every program with address-register uniform reads draws on the CPU
 void SetAddressProgramsOnCpu(bool on);
+/// fetch8888: 2-element byte attributes fetched as 8_8_8_8 (extra components masked off)
+void SetFetch8888(bool on);
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD
 void SetGlslVariant(const std::string& name);
