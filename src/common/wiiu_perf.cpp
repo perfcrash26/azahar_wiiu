@@ -31,6 +31,11 @@ int main(int argc, char** argv);
 
 namespace WiiUPerf {
 
+volatile bool g_wd_on = false;
+volatile std::uint32_t g_wd_vals[8];
+volatile std::uint32_t g_wd_vals2[8];
+
+
 namespace {
 
 constexpr int NumCores = 3;
@@ -38,7 +43,7 @@ constexpr int NumSubs = static_cast<int>(Sub::Count);
 constexpr const char* SubNames[NumSubs] = {"cpu",  "svc",      "service", "gpu",     "raster",
                                            "vsh",  "transfer", "dsp",     "present", "present_wait",
                                            "gx2_compile", "gx2_submit", "gx2_wait", "readback", "gx2_upload", "gpu_wait",
-                                           "gx2_fb", "gx2_tex", "gx2_pipe", "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni"};
+                                           "gx2_fb", "gx2_tex", "gx2_pipe", "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "gx2_commit"};
 
 // ---- per-core idle: a priority-31 spinner per core only runs when nothing else does; the
 // time between its loop iterations that stays below `gap` counts as idle. Started once and never
@@ -73,8 +78,15 @@ std::uint64_t last_frame = 0;
 
 // ---- subsystem buckets ----
 // 32-bit (native lwarx/stwcx.), emptied every report window (10 s = 0.6e9 ticks fits)
-std::array<std::atomic<std::uint32_t>, NumSubs> sub_ticks{};
+std::array<std::atomic<std::uint32_t>, NumSubs> sub_ticks{}; // threads other than emu/GPU
 std::array<std::atomic<std::uint32_t>, NumSubs> sub_calls{};
+// The emulation and GPU threads' inclusive times: one writer each, so a plain load + store (no
+// lwarx/stwcx. loop: the GPU thread runs ~10 scopes per draw, p53 GPUPROF had the atomics at ~6%)
+std::array<std::atomic<std::uint32_t>, NumSubs> emu_sub_ticks{}, emu_sub_calls{};
+std::array<std::atomic<std::uint32_t>, NumSubs> gpu_sub_ticks{}, gpu_sub_calls{};
+inline void Bump(std::atomic<std::uint32_t>& a, std::uint32_t v) {
+    a.store(a.load(std::memory_order_relaxed) + v, std::memory_order_relaxed);
+}
 // Exclusive times per thread: written by that thread, read and emptied by Report (any thread)
 std::array<std::atomic<std::uint32_t>, NumSubs> self_ticks{}; // emulation thread
 OSThread* emu_thread = nullptr;
@@ -121,6 +133,154 @@ struct Table {
     }
 };
 Table host_table, guest_table;
+// D0: a second sampler on the GPU thread's core (started from a GPU-thread bucket, so the alarm
+// fires there): host PCs of whatever runs on that core, logged as GPUPROF lines
+Table gpu_host_table;
+// D0 (2026-11-28): the same samples keyed by host PC and the GPU thread's active bucket at the
+// time ((pc >> 2) | bucket << 26), written as Q lines to profile.txt: splits each self bucket
+// (gx2_submit, gpu_regs, ...) by function after symbolizing
+Table gpu_bucket_table;
+// D0b: for GPU-core samples in OS code (below 0x02000000: coreinit, gx2.rpl, ...), the first
+// return address in Citra code (LR, then the stack back chain), keyed like gpu_bucket_table:
+// S lines in profile.txt (who takes the scheduler lock: p67 MK7 __OSUnlockScheduler 20.8%)
+Table gpu_os_caller_table;
+std::uint32_t gpu_samples = 0;
+bool gpu_sampler_pending = false;
+volatile bool gpu_sampler_on = false; // its alarm is set (StopBackground cancels it)
+OSAlarm gpu_sampler_alarm;
+// D0b: samples in memcpy / memset / memcmp on the GPU thread, by their caller (memcmp callers
+// tagged with bit 0): who copies and compares (p58: memcpy 15.8%, memcmp 6.1% of core 2)
+Table gpu_copy_caller_table;
+std::uint32_t gpu_cmp_lo = 0;
+std::uint32_t copy_lo[2], copy_hi[2];
+bool IsCode(std::uint32_t a);
+// D0d (2026-11-28): GPU-core samples in OS code by the running thread (name, priority) and its
+// return chain (LR + 4 back-chain frames, any code): p70 had 25.7% at one address past
+// __OSUnlockScheduler with no Citra caller. T lines (thread, pc) and V lines (thread, chain) in
+// profile.txt. Interrupt context: array writes only.
+constexpr std::uint32_t GpuThreadSlots = 32, ChainSlots = 2048, ChainDepth = 5;
+struct GpuThreadSlot {
+    const OSThread* thread;
+    const char* name;
+    std::int32_t priority;
+};
+GpuThreadSlot gpu_os_threads[GpuThreadSlots];
+std::uint32_t gpu_os_thread_count = 0;
+Table gpu_os_thread_table; // (slot << 26) | (pc >> 2)
+struct ChainEntry {
+    std::uint32_t slot, ra[ChainDepth], count;
+};
+ChainEntry gpu_os_chains[ChainSlots];
+std::uint32_t gpu_os_chain_dropped = 0;
+void NoteGpuOsSample(const OSContext* ctx, std::uint32_t pc) {
+    // The interrupted thread: its saved context is the OSContext at the start of its OSThread on
+    // the console; else (Cemu runs alarm callbacks on its own thread) the current thread
+    const OSThread* th = reinterpret_cast<const OSThread*>(ctx);
+    if (th->tag != OS_THREAD_TAG)
+        th = OSGetCurrentThread();
+    std::uint32_t slot = 0;
+    while (slot < gpu_os_thread_count && gpu_os_threads[slot].thread != th)
+        slot++;
+    if (slot == gpu_os_thread_count) {
+        if (slot == GpuThreadSlots)
+            slot = GpuThreadSlots - 1; // last slot: all further threads
+        else
+            gpu_os_threads[gpu_os_thread_count++] = {th, th ? th->name : nullptr,
+                                                     th ? th->priority : 0};
+    }
+    gpu_os_thread_table.Add((slot << 26) | (pc >> 2));
+    ChainEntry e{slot, {}, 0};
+    std::uint32_t lr = ctx->lr;
+    if (lr & 3)
+        lr = __builtin_bswap32(lr);
+    e.ra[0] = lr;
+    std::uint32_t sp = ctx->gpr[1];
+    for (std::uint32_t d = 1; d < ChainDepth && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); d++) {
+        const std::uint32_t next = *reinterpret_cast<const std::uint32_t*>(sp);
+        if (next <= sp || next >= 0x50000000 || (next & 3))
+            break;
+        e.ra[d] = *reinterpret_cast<const std::uint32_t*>(next + 4);
+        sp = next;
+    }
+    std::uint32_t h = slot * 0x9E3779B1u;
+    for (std::uint32_t r : e.ra)
+        h = (h ^ r) * 2654435761u;
+    for (std::uint32_t n = 0, i = h % ChainSlots; n < 64; n++, i = (i + 1) % ChainSlots) {
+        ChainEntry& c = gpu_os_chains[i];
+        if (c.count && c.slot == e.slot && std::equal(std::begin(c.ra), std::end(c.ra), e.ra)) {
+            c.count++;
+            return;
+        }
+        if (!c.count) {
+            e.count = 1;
+            c = e;
+            return;
+        }
+    }
+    gpu_os_chain_dropped++;
+}
+void GpuSamplerCallback(OSAlarm*, OSContext* ctx) {
+    if (!ctx)
+        return;
+    std::uint32_t pc = ctx->srr0;
+    if (pc & 3)
+        pc = __builtin_bswap32(pc);
+    gpu_host_table.Add(pc);
+    gpu_samples++;
+    {
+        const Scope* top = gpu_top;
+        const std::uint32_t bucket = top ? static_cast<std::uint32_t>(top->Bucket()) : NumSubs;
+        gpu_bucket_table.Add((pc >> 2) | (bucket << 26));
+        if (pc < 0x02000000) {
+            std::uint32_t caller = ctx->lr;
+            if (caller & 3)
+                caller = __builtin_bswap32(caller);
+            if (!IsCode(caller)) {
+                caller = 0;
+                std::uint32_t sp = ctx->gpr[1];
+                for (int i = 0; i < 12 && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); i++) {
+                    const std::uint32_t next = *reinterpret_cast<const std::uint32_t*>(sp);
+                    if (next <= sp || next >= 0x50000000 || (next & 3))
+                        break;
+                    const std::uint32_t ret = *reinterpret_cast<const std::uint32_t*>(next + 4);
+                    if (IsCode(ret)) {
+                        caller = ret;
+                        break;
+                    }
+                    sp = next;
+                }
+            }
+            gpu_os_caller_table.Add((caller >> 2) | (bucket << 26));
+            NoteGpuOsSample(ctx, pc);
+        }
+    }
+    const auto in_lib = [](std::uint32_t a) {
+        return (a >= copy_lo[0] && a < copy_hi[0]) || (a >= copy_lo[1] && a < copy_hi[1]) ||
+               (gpu_cmp_lo && a >= gpu_cmp_lo && a < gpu_cmp_lo + 0x400);
+    };
+    if (!in_lib(pc))
+        return;
+    const bool cmp = gpu_cmp_lo && pc >= gpu_cmp_lo && pc < gpu_cmp_lo + 0x400;
+    std::uint32_t caller = ctx->lr;
+    if (caller & 3)
+        caller = __builtin_bswap32(caller);
+    if (!IsCode(caller) || in_lib(caller)) {
+        caller = 0;
+        std::uint32_t sp = ctx->gpr[1];
+        for (int i = 0; i < 8 && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); i++) {
+            const std::uint32_t next = *reinterpret_cast<const std::uint32_t*>(sp);
+            if (next <= sp || next >= 0x50000000 || (next & 3))
+                break;
+            const std::uint32_t ret = *reinterpret_cast<const std::uint32_t*>(next + 4);
+            if (IsCode(ret) && !in_lib(ret)) {
+                caller = ret;
+                break;
+            }
+            sp = next;
+        }
+    }
+    gpu_copy_caller_table.Add(caller | (cmp ? 1u : 0u));
+}
 // Callers: for samples in OS code (C) and in memcpy/memset (M), the first return address in app
 // code, from LR or the stack back chain
 Table os_caller_table, copy_caller_table;
@@ -128,7 +288,6 @@ Table os_caller_table, copy_caller_table;
 // thread waits, from its saved context (valid while it is not running), first Citra frame
 Table wait_table;
 std::uint32_t idle_samples = 0;
-std::uint32_t copy_lo[2], copy_hi[2];
 std::uint32_t sub_samples[NumSubs + 1];
 std::uint32_t samples = 0;
 OSAlarm sampler_alarm;
@@ -141,6 +300,157 @@ std::string profile_path;
 std::uint32_t text_lo = 0x02000000, text_hi = 0x10000000;
 bool IsCode(std::uint32_t a) {
     return a >= text_lo && a < text_hi;
+}
+
+// JIT attribution (SetJitClassifier): Cpu-bucket samples split into generated code by kind,
+// helpers called from region code (by the calling ARM instruction's class), and the rest
+JitClassifyFn jit_classify = nullptr;
+const char* const* jit_class_names = nullptr;
+int jit_classes = 0;
+constexpr int MaxJitClasses = 32;
+std::uint32_t jit_samples = 0, jit_helper = 0, jit_helper_noclass = 0, jit_outside = 0;
+std::uint32_t jit_kind[JitKindCount];
+std::uint32_t jit_cls[2][MaxJitClasses]; // [0] region code of that instruction, [1] its helpers
+Table jit_guest_table, jit_helper_table, jit_outside_table;
+
+std::uint32_t Swapped(std::uint32_t a) {
+    return (a & 3) ? __builtin_bswap32(a) : a;
+}
+
+// The region instruction a helper sample came from: LR (a leaf helper), else the first return
+// address into JIT code up the back chain (a helper's LR save slot is in its caller's frame)
+bool JitCaller(OSContext* ctx, int& kind, int& cls, std::uint32_t& guest) {
+    if (jit_classify(Swapped(ctx->lr), kind, cls, guest))
+        return true;
+    std::uint32_t sp = ctx->gpr[1];
+    for (int i = 0; i < 10 && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); i++) {
+        const std::uint32_t next = *reinterpret_cast<const std::uint32_t*>(sp);
+        if (next <= sp || next >= 0x50000000 || (next & 3))
+            break;
+        if (jit_classify(*reinterpret_cast<const std::uint32_t*>(next + 4), kind, cls, guest))
+            return true;
+        sp = next;
+    }
+    return false;
+}
+
+// Body samples by the PPC instruction about to run (C4a: what fastmem would remove). The
+// tier-1 memory sequence: rlwinm r6,a,22,10,29; lwzx r6,r30,r6; cmpwi r6,0; bc; [andi. r0,a,m;
+// bc]; rlwinm r7,a,0,20,31; [add r6,r6,r7]; l?brx/st?brx/lbzx/stbx x,r6,r7. A stalled use shows
+// on the instruction after the load, so "access" also takes the instruction after an access.
+enum PpcKind { PpcLookup, PpcAlign, PpcAccess, PpcState, PpcOther, PpcKindCount };
+std::uint32_t jit_ppc[PpcKindCount];
+// page lookup samples by instruction: rlwinm r6, lwzx (table load), cmpwi r6, bc (null page),
+// rlwinm r7 (offset), add, other
+std::uint32_t jit_lookup[7];
+// CPU state accesses by displacement from r31 (word index; last slot: beyond), [0] loads [1] stores
+constexpr std::uint32_t StateWords = 512;
+std::uint32_t jit_state[2][StateWords + 1];
+// C8c: "other" body samples by PPC opcode: [primary op] for op != 31, [64 + xo] for op 31
+std::uint32_t jit_other[64 + 1024];
+const char* PpcOpName(std::uint32_t k) {
+    switch (k) {
+    case 7: return "mulli"; case 8: return "subfic"; case 10: return "cmpli"; case 11: return "cmpi";
+    case 12: return "addic"; case 13: return "addic."; case 14: return "addi"; case 15: return "addis";
+    case 16: return "bc"; case 18: return "b"; case 19: return "cr/bclr/bcctr"; case 20: return "rlwimi";
+    case 21: return "rlwinm"; case 23: return "rlwnm"; case 24: return "ori"; case 25: return "oris";
+    case 26: return "xori"; case 27: return "xoris"; case 28: return "andi."; case 29: return "andis.";
+    case 32: return "lwz"; case 33: return "lwzu"; case 34: return "lbz"; case 36: return "stw";
+    case 37: return "stwu"; case 38: return "stb"; case 40: return "lhz"; case 44: return "sth";
+    case 48: return "lfs"; case 50: return "lfd"; case 52: return "stfs"; case 54: return "stfd";
+    case 59: return "fp single"; case 63: return "fp double";
+    case 64 + 0: return "cmp"; case 64 + 8: return "subfc"; case 64 + 10: return "addc";
+    case 64 + 11: return "mulhwu"; case 64 + 19: return "mfcr"; case 64 + 23: return "lwzx";
+    case 64 + 24: return "slw"; case 64 + 26: return "cntlzw"; case 64 + 28: return "and";
+    case 64 + 32: return "cmpl"; case 64 + 40: return "subf"; case 64 + 60: return "andc";
+    case 64 + 75: return "mulhw"; case 64 + 104: return "neg"; case 64 + 124: return "nor";
+    case 64 + 136: return "subfe"; case 64 + 138: return "adde"; case 64 + 144: return "mtcrf";
+    case 64 + 151: return "stwx"; case 64 + 200: return "subfze"; case 64 + 202: return "addze";
+    case 64 + 232: return "subfme"; case 64 + 234: return "addme"; case 64 + 235: return "mullw";
+    case 64 + 266: return "add"; case 64 + 316: return "xor"; case 64 + 339: return "mfspr";
+    case 64 + 444: return "or"; case 64 + 467: return "mtspr"; case 64 + 512: return "mcrxr";
+    case 64 + 536: return "srw"; case 64 + 792: return "sraw"; case 64 + 824: return "srawi";
+    case 64 + 922: return "extsh"; case 64 + 954: return "extsb";
+    default: return nullptr;
+    }
+}
+bool PpcIsAccess(std::uint32_t w) {
+    if ((w >> 26) != 31 || ((w >> 16) & 31) != 6)
+        return false;
+    const std::uint32_t xo = (w >> 1) & 1023;
+    return xo == 534 || xo == 790 || xo == 87 || xo == 662 || xo == 918 || xo == 215;
+}
+int PpcKindOf(std::uint32_t w, std::uint32_t prev) {
+    const std::uint32_t op = w >> 26, rd = (w >> 21) & 31, ra = (w >> 16) & 31;
+    const std::uint32_t sh = (w >> 11) & 31, mb = (w >> 6) & 31, me = (w >> 1) & 31;
+    const bool cmp_r6 = (prev >> 26) == 11 && ((prev >> 16) & 31) == 6 && (prev & 0xffff) == 0;
+    const std::uint32_t prev_crf = (prev >> 23) & 7;
+    const std::uint32_t bi = (w >> 16) & 31;
+    int li = -1;
+    if (op == 21 && ra == 6 && sh == 22 && mb == 10 && me == 29)
+        li = 0;
+    else if (op == 31 && rd == 6 && ra == 30 && ((w >> 1) & 1023) == 23)
+        li = 1;
+    else if (op == 11 && ra == 6 && (w & 0xffff) == 0)
+        li = 2;
+    else if ((op == 16 && bi == 2 && cmp_r6 && prev_crf == 0) || (op == 16 && bi == 6)) // cr0 / cr1 (jitsched)
+        li = 3;
+    else if (op == 21 && ra == 7 && sh == 0 && mb == 20 && me == 31)
+        li = 4;
+    else if (op == 31 && rd == 6 && ra == 6 && ((w >> 11) & 31) == 7 && ((w >> 1) & 1023) == 266)
+        li = 5;
+    if (li >= 0) {
+        jit_lookup[li]++;
+        return PpcLookup;
+    }
+    if ((op == 28 && ra == 0 && ((w & 0xffff) == 1 || (w & 0xffff) == 3)) ||
+        (op == 16 && (prev >> 26) == 28 && ((prev >> 16) & 31) == 0) ||
+        (op == 16 && bi == 2 && cmp_r6 && prev_crf == 1)) // jitsched: alignment branch after cmpwi cr1
+        return PpcAlign;
+    if (PpcIsAccess(w) || PpcIsAccess(prev))
+        return PpcAccess;
+    if ((op == 32 || op == 36 || op == 34 || op == 38 || op == 40 || op == 44) && ra == 31)
+        return PpcState;
+    return PpcOther;
+}
+
+void SampleJit(OSContext* ctx, std::uint32_t pc) {
+    int kind = 0, cls = -1;
+    std::uint32_t guest = 0;
+    jit_samples++;
+    if (jit_classify(pc, kind, cls, guest)) {
+        jit_kind[kind]++;
+        if (kind == JitBody && cls >= 0 && cls < MaxJitClasses) {
+            jit_cls[0][cls]++;
+            jit_guest_table.Add(guest);
+            const auto* w = reinterpret_cast<const std::uint32_t*>(pc);
+            const int pk = PpcKindOf(w[0], w[-1]);
+            jit_ppc[pk]++;
+            if (pk == PpcOther) {
+                const std::uint32_t op = w[0] >> 26;
+                jit_other[op == 31 ? 64 + ((w[0] >> 1) & 1023) : op]++;
+            }
+            if (pk == PpcState) {
+                const std::uint32_t op = w[0] >> 26, d = (w[0] & 0xffff) >> 2;
+                jit_state[op == 36 || op == 38 || op == 44][d < StateWords ? d : StateWords]++;
+            }
+        }
+        return;
+    }
+    if (JitCaller(ctx, kind, cls, guest)) {
+        // from a body (by class), or from exit / out-of-line code (jitcold slow paths): no class
+        jit_helper++;
+        jit_helper_table.Add(pc);
+        if (cls >= 0 && cls < MaxJitClasses)
+            jit_cls[1][cls]++;
+        else
+            jit_helper_noclass++;
+        if (guest)
+            jit_guest_table.Add(guest);
+        return;
+    }
+    jit_outside++;
+    jit_outside_table.Add(pc);
 }
 
 // Interrupt context on the emulation core: array writes only, no OS calls
@@ -204,6 +514,8 @@ void SamplerCallback(OSAlarm*, OSContext* ctx) {
     // Guest PCs only while the ARM interpreter itself runs (else they show where the game waits)
     if (guest_pc && bucket == static_cast<int>(Sub::Cpu))
         guest_table.Add(*guest_pc & ~1u);
+    if (jit_classify && bucket == static_cast<int>(Sub::Cpu))
+        SampleJit(ctx, pc);
     sub_samples[(bucket >= 0 && bucket <= NumSubs) ? bucket : NumSubs]++;
     samples++;
 }
@@ -229,11 +541,22 @@ double Percentile(double p) {
 
 void StartSampler();
 
+// The time base read directly (OSGetSystemTime is an OS call; the GPU thread opens ~11k scopes a
+// frame in MK7). Same tick rate; only differences of Now() are used.
 std::uint64_t Now() {
-    return OSGetSystemTime();
+    std::uint32_t hi, lo, hi2;
+    do {
+        asm volatile("mftbu %0" : "=r"(hi));
+        asm volatile("mftb %0" : "=r"(lo));
+        asm volatile("mftbu %0" : "=r"(hi2));
+    } while (hi != hi2);
+    return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
+bool g_scopes = true; // battery key scopes=0: bucket timing off (its cost, A/B)
 
-Scope::Scope(Sub sub_) : sub(sub_), start(Now()) {
+Scope::Scope(Sub sub_) : sub(sub_), start(g_scopes ? Now() : 0) {
+    if (!g_scopes) [[unlikely]]
+        return;
     if (emu_thread && OSGetCurrentThread() == emu_thread) {
         on_emu = true;
         parent = emu_top;
@@ -244,6 +567,14 @@ Scope::Scope(Sub sub_) : sub(sub_), start(Now()) {
             StartSampler();
         }
     } else if (gpu_thread && OSGetCurrentThread() == gpu_thread) {
+        if (gpu_sampler_pending) [[unlikely]] {
+            gpu_sampler_pending = false;
+            OSCreateAlarm(&gpu_sampler_alarm);
+            const OSTime interval = OSMicrosecondsToTicks(1000);
+            OSSetPeriodicAlarm(&gpu_sampler_alarm, OSGetTime() + interval, interval,
+                               GpuSamplerCallback);
+            gpu_sampler_on = true;
+        }
         on_gpu = true;
         parent = gpu_top;
         gpu_top = this;
@@ -251,23 +582,28 @@ Scope::Scope(Sub sub_) : sub(sub_), start(Now()) {
 }
 
 Scope::~Scope() {
+    if (!g_scopes) [[unlikely]]
+        return;
     const std::uint64_t elapsed = Now() - start;
     const int i = static_cast<int>(sub);
-    sub_ticks[i].fetch_add(static_cast<std::uint32_t>(elapsed), std::memory_order_relaxed);
-    sub_calls[i].fetch_add(1, std::memory_order_relaxed);
     if (on_emu) {
-        self_ticks[i].fetch_add(static_cast<std::uint32_t>(elapsed - children),
-                                std::memory_order_relaxed);
+        Bump(emu_sub_ticks[i], static_cast<std::uint32_t>(elapsed));
+        Bump(emu_sub_calls[i], 1);
+        Bump(self_ticks[i], static_cast<std::uint32_t>(elapsed - children));
         if (parent)
             parent->children += elapsed;
         emu_top = parent;
         emu_bucket = parent ? static_cast<int>(parent->Bucket()) : NumSubs;
     } else if (on_gpu) {
-        gpu_self_ticks[i].fetch_add(static_cast<std::uint32_t>(elapsed - children),
-                                    std::memory_order_relaxed);
+        Bump(gpu_sub_ticks[i], static_cast<std::uint32_t>(elapsed));
+        Bump(gpu_sub_calls[i], 1);
+        Bump(gpu_self_ticks[i], static_cast<std::uint32_t>(elapsed - children));
         if (parent)
             parent->children += elapsed;
         gpu_top = parent;
+    } else {
+        sub_ticks[i].fetch_add(static_cast<std::uint32_t>(elapsed), std::memory_order_relaxed);
+        sub_calls[i].fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -305,6 +641,26 @@ int WatchdogMain(int, const char**) {
                                     stuck_s >= 6 ? " (stuck)" : "");
         if (n > 0)
             udplog_raw(line, n);
+        if (g_wd_on) {
+            const int k = std::snprintf(line, sizeof(line),
+                                        "[citra wd] fm %08X %08X %08X %08X %08X %08X %08X %08X",
+                                        unsigned(g_wd_vals[0]), unsigned(g_wd_vals[1]),
+                                        unsigned(g_wd_vals[2]), unsigned(g_wd_vals[3]),
+                                        unsigned(g_wd_vals[4]), unsigned(g_wd_vals[5]),
+                                        unsigned(g_wd_vals[6]), unsigned(g_wd_vals[7]));
+            if (k > 0)
+                udplog_raw(line, k);
+            if (g_wd_vals2[0] | g_wd_vals2[2]) {
+                const int k2 = std::snprintf(line, sizeof(line),
+                                             "[citra wd] fm2 %08X %08X %08X %08X %08X %08X %08X %08X",
+                                             unsigned(g_wd_vals2[0]), unsigned(g_wd_vals2[1]),
+                                             unsigned(g_wd_vals2[2]), unsigned(g_wd_vals2[3]),
+                                             unsigned(g_wd_vals2[4]), unsigned(g_wd_vals2[5]),
+                                             unsigned(g_wd_vals2[6]), unsigned(g_wd_vals2[7]));
+                if (k2 > 0)
+                    udplog_raw(line, k2);
+            }
+        }
         // Stuck: where the emulation and GPU threads are (their saved context is valid while they
         // are blocked; symbolize the addresses with the kit's elf)
         if (stuck_s == 6 || (stuck_s > 6 && stuck_s % 60 == 0)) {
@@ -348,6 +704,7 @@ bool opt_spinners = true, opt_sampler = true;
 std::uint32_t opt_start_frame = 600;
 bool background_started = false, background_stopped = false;
 std::uint64_t spinners_since = 0; // Now() when the spinners started (busy % before that = n/a)
+std::uint64_t spinners_until = 0; // Now() when they stopped (0 = still running)
 
 void SetOptions(bool spinners, bool sampler, std::uint32_t start_frame) {
     opt_spinners = spinners;
@@ -386,10 +743,12 @@ void StartBackground() {
         copy_lo[1] = reinterpret_cast<std::uintptr_t>(&std::memset);
         for (int i = 0; i < 2; i++)
             copy_hi[i] = copy_lo[i] + 0x400;
+        gpu_cmp_lo = reinterpret_cast<std::uintptr_t>(&std::memcmp);
         if (OSGetCurrentThread() == emu_thread)
             StartSampler();
         else
             sampler_pending = true; // the emulation thread's next bucket starts it
+        gpu_sampler_pending = gpu_thread != nullptr; // the GPU thread's next bucket starts its own
     }
     for (int c = 0; c < NumCores; c++)
         idle_mark[c] = idle_ticks[c];
@@ -402,8 +761,14 @@ void StopBackground() {
     if (!background_started || background_stopped)
         return;
     background_stopped = true;
+    spinners_until = Now();
     if (opt_sampler)
         OSCancelAlarm(&sampler_alarm);
+    gpu_sampler_pending = false;
+    if (gpu_sampler_on) {
+        gpu_sampler_on = false;
+        OSCancelAlarm(&gpu_sampler_alarm);
+    }
     spinners_run = false; // the spinners leave their loop and end (detached, never joined)
     OSSleepTicks(OSMillisecondsToTicks(5));
 }
@@ -443,6 +808,92 @@ void SetProfilePath(const char* path) {
 
 void SetGuestPc(const std::uint32_t* pc) {
     guest_pc = pc;
+}
+
+void SetJitClassifier(JitClassifyFn fn, const char* const* class_names, int classes) {
+    jit_class_names = class_names;
+    jit_classes = std::min(classes, MaxJitClasses);
+    jit_classify = fn;
+}
+
+static std::vector<std::pair<std::uint32_t, std::uint32_t>> Sorted(const Table& t);
+
+// JITSAMP lines: the Cpu bucket's samples by where they ran (shares of the Cpu bucket)
+static void DumpJit() {
+    if (!jit_classify || !jit_samples)
+        return;
+    const double t = 100.0 / jit_samples;
+    static const char* const kinds[JitKindCount] = {"entry", "body", "exits", "dispatcher", "tier2", "area"};
+    std::uint32_t in_code = 0;
+    std::string k;
+    for (int i = 0; i < JitKindCount; i++) {
+        in_code += jit_kind[i];
+        k += fmt::format(" {}={:.1f}%", kinds[i], t * jit_kind[i]);
+    }
+    LOG_INFO(Frontend,
+             "JITSAMP cpu-bucket samples={}: generated code {:.1f}% ({}), helpers called from region "
+             "code {:.1f}% (from exit / out-of-line code {:.1f}%), outside regions {:.1f}% (dyncom, lookup, "
+             "compile, OS: JITSAMP out)",
+             jit_samples, t * in_code, k.substr(1), t * jit_helper, t * jit_helper_noclass, t * jit_outside);
+    std::vector<std::pair<std::uint32_t, int>> order;
+    for (int c = 0; c < jit_classes; c++)
+        if (jit_cls[0][c] + jit_cls[1][c])
+            order.emplace_back(jit_cls[0][c] + jit_cls[1][c], c);
+    std::sort(order.rbegin(), order.rend());
+    std::string line;
+    for (const auto& [n, c] : order)
+        line += fmt::format(" {}={:.1f}+{:.1f}", jit_class_names[c], t * jit_cls[0][c], t * jit_cls[1][c]);
+    LOG_INFO(Frontend, "JITSAMP by ARM class (region code + its helpers, % of cpu bucket):{}", line);
+    LOG_INFO(Frontend,
+             "JITSAMP body by PPC instruction (% of cpu bucket): page lookup={:.1f}% align check={:.1f}% "
+             "access (+ next)={:.1f}% cpu state ld/st={:.1f}% other={:.1f}%",
+             t * jit_ppc[PpcLookup], t * jit_ppc[PpcAlign], t * jit_ppc[PpcAccess], t * jit_ppc[PpcState],
+             t * jit_ppc[PpcOther]);
+    LOG_INFO(Frontend,
+             "JITSAMP page lookup by instruction (% of cpu bucket): rlwinm={:.1f} lwzx={:.1f} cmpwi={:.1f} "
+             "bc={:.1f} offset={:.1f} add={:.1f}",
+             t * jit_lookup[0], t * jit_lookup[1], t * jit_lookup[2], t * jit_lookup[3],
+             t * jit_lookup[4], t * jit_lookup[5]);
+    {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> v;
+        for (std::uint32_t i = 0; i < 64 + 1024; i++)
+            if (jit_other[i])
+                v.emplace_back(jit_other[i], i);
+        std::sort(v.rbegin(), v.rend());
+        std::string l;
+        for (std::size_t i = 0; i < v.size() && i < 24; i++) {
+            const char* name = PpcOpName(v[i].second);
+            l += name ? fmt::format(" {}:{:.1f}", name, t * v[i].first)
+                      : fmt::format(" {}{}:{:.1f}", v[i].second < 64 ? "op" : "x31/",
+                                    v[i].second < 64 ? v[i].second : v[i].second - 64, t * v[i].first);
+        }
+        LOG_INFO(Frontend, "JITSAMP body other by PPC opcode (% of cpu bucket):{}", l);
+    }
+    for (int st = 0; st < 2; st++) {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> v;
+        for (std::uint32_t i = 0; i <= StateWords; i++)
+            if (jit_state[st][i])
+                v.emplace_back(jit_state[st][i], i * 4);
+        std::sort(v.rbegin(), v.rend());
+        std::string l;
+        for (std::size_t i = 0; i < v.size() && i < 24; i++)
+            l += fmt::format(" +{}:{:.1f}", v[i].second, t * v[i].first);
+        LOG_INFO(Frontend, "JITSAMP cpu state {} by offset from r31 (% of cpu bucket):{}", st ? "stores" : "loads", l);
+    }
+    auto top = [&](const Table& tab, const char* what, std::size_t most) {
+        const auto v = Sorted(tab);
+        std::string l;
+        for (std::size_t i = 0; i < v.size() && i < most; i++) {
+            l += fmt::format(" {:08X}:{:.1f}", v[i].second, t * v[i].first);
+            if (i % 10 == 9 || i + 1 == std::min(v.size(), most)) {
+                LOG_INFO(Frontend, "JITSAMP {}{}", what, l);
+                l.clear();
+            }
+        }
+    };
+    top(jit_outside_table, "out", 30);
+    top(jit_helper_table, "helper", 20);
+    top(jit_guest_table, "guest", 20);
 }
 
 static std::vector<std::pair<std::uint32_t, std::uint32_t>> Sorted(const Table& t) {
@@ -494,6 +945,33 @@ static void DumpProfile() {
     }
     if (!line.empty())
         LOG_INFO(Frontend, "PROF guest{}", line);
+    if (gpu_samples) {
+        const auto gpu = Sorted(gpu_host_table);
+        line.clear();
+        for (std::size_t i = 0; i < std::min<std::size_t>(gpu.size(), 60); i++) {
+            line += fmt::format(" {:08X}:{:.2f}", gpu[i].second, 100.0 * gpu[i].first / gpu_samples);
+            if (i % 10 == 9) {
+                LOG_INFO(Frontend, "GPUPROF host{}", line);
+                line.clear();
+            }
+        }
+        if (!line.empty())
+            LOG_INFO(Frontend, "GPUPROF host{}", line);
+        LOG_INFO(Frontend, "GPUPROF samples={} dropped={}", gpu_samples, gpu_host_table.dropped);
+        const auto callers = Sorted(gpu_copy_caller_table);
+        line.clear();
+        for (std::size_t i = 0; i < std::min<std::size_t>(callers.size(), 30); i++) {
+            line += fmt::format(" {}{:08X}:{:.2f}", (callers[i].second & 1) ? "cmp@" : "cpy@",
+                                callers[i].second & ~1u, 100.0 * callers[i].first / gpu_samples);
+            if (i % 6 == 5) {
+                LOG_INFO(Frontend, "GPUPROF copy/compare callers (% of GPU-thread samples){}", line);
+                line.clear();
+            }
+        }
+        if (!line.empty())
+            LOG_INFO(Frontend, "GPUPROF copy/compare callers (% of GPU-thread samples){}", line);
+    }
+    DumpJit();
     if (profile_path.empty())
         return;
     if (std::FILE* f = std::fopen(profile_path.c_str(), "w")) {
@@ -508,6 +986,42 @@ static void DumpProfile() {
                     std::fprintf(f, "%c %08X %u\n",
                                  t == &os_caller_table ? 'C' : t == &copy_caller_table ? 'M' : 'W',
                                  t->key[i], t->count[i]);
+        // JIT attribution: guest PCs of region code + helpers (J), helper host PCs (X), host PCs
+        // outside regions in the Cpu bucket (O): symbolize X and O like H
+        for (const auto& [c, k] : Sorted(jit_guest_table))
+            std::fprintf(f, "J %08X %u\n", k, c);
+        for (const auto& [c, k] : Sorted(jit_helper_table))
+            std::fprintf(f, "X %08X %u\n", k, c);
+        for (const auto& [c, k] : Sorted(jit_outside_table))
+            std::fprintf(f, "O %08X %u\n", k, c);
+        // D0: GPU-thread core samples by bucket and host PC (Q <bucket name> <pc> <count>)
+        if (gpu_samples) {
+            std::fprintf(f, "# gpu samples %u\n", gpu_samples);
+            for (const auto& [c, k] : Sorted(gpu_bucket_table)) {
+                const std::uint32_t b = k >> 26;
+                std::fprintf(f, "Q %s %08X %u\n", b < NumSubs ? SubNames[b] : "none",
+                             (k & 0x03FFFFFF) << 2, c);
+            }
+            for (const auto& [c, k] : Sorted(gpu_os_caller_table)) {
+                const std::uint32_t b = k >> 26;
+                std::fprintf(f, "S %s %08X %u\n", b < NumSubs ? SubNames[b] : "none",
+                             (k & 0x03FFFFFF) << 2, c);
+            }
+            // D0d: U <slot> <priority> <name>, T <slot> <pc> <count>, V <slot> <count> <ra x5>
+            for (std::uint32_t s = 0; s < gpu_os_thread_count; s++) {
+                const char* n = gpu_os_threads[s].name;
+                std::fprintf(f, "U %u %d %s%s\n", s, static_cast<int>(gpu_os_threads[s].priority),
+                             n ? n : "(unnamed)", gpu_os_threads[s].thread == gpu_thread ? " [gpu]" : "");
+            }
+            for (const auto& [c, k] : Sorted(gpu_os_thread_table))
+                std::fprintf(f, "T %u %08X %u\n", k >> 26, (k & 0x03FFFFFF) << 2, c);
+            for (const ChainEntry& e : gpu_os_chains)
+                if (e.count)
+                    std::fprintf(f, "V %u %u %08X %08X %08X %08X %08X\n", e.slot, e.count, e.ra[0],
+                                 e.ra[1], e.ra[2], e.ra[3], e.ra[4]);
+            if (gpu_os_chain_dropped)
+                std::fprintf(f, "# V dropped %u\n", gpu_os_chain_dropped);
+        }
         std::fclose(f);
         LOG_INFO(Frontend, "PROF tables written to {}", profile_path);
     }
@@ -556,7 +1070,9 @@ void SlowFrame(std::uint64_t dt) {
     average = average > 0.0 ? average * 0.9 + std::min(ms, 4.0 * average) * 0.1 : ms;
     std::array<std::uint32_t, NumSubs> cur;
     for (int i = 0; i < NumSubs; i++)
-        cur[i] = sub_ticks[i].load(std::memory_order_relaxed);
+        cur[i] = sub_ticks[i].load(std::memory_order_relaxed) +
+                 emu_sub_ticks[i].load(std::memory_order_relaxed) +
+                 gpu_sub_ticks[i].load(std::memory_order_relaxed);
     const std::uint32_t epoch = report_epoch;
     if (logged < 40 && epoch == epoch_seen && slow) {
         std::array<std::pair<std::uint32_t, int>, NumSubs> d;
@@ -612,13 +1128,21 @@ void Report(std::uint32_t frame, bool final) {
     const std::uint32_t frames = frame - window_frame;
     const char* tag = final ? "PERF-END" : "PERF";
 
-    const bool spinning = opt_spinners && background_started && !background_stopped &&
-                          spinners_since <= Now() - wall;
-    std::string cores = spinning ? "" : " cores=n/a";
-    for (int c = 0; c < NumCores && spinning; c++) {
+    // Busy % over the part of the window the spinners covered (they start late and stop before
+    // the final report)
+    const std::uint64_t span_begin = std::max(window_start, spinners_since);
+    const std::uint64_t span_end = background_stopped ? spinners_until : now;
+    const bool spinning = opt_spinners && background_started && span_end > span_begin &&
+                          Ms(span_end - span_begin) >= 1000.0;
+    std::string cores = spinning ? fmt::format(" cores({:.1f}s)", Ms(span_end - span_begin) / 1000.0)
+                                 : std::string(" cores=n/a");
+    for (int c = 0; c < NumCores; c++) {
         const std::uint64_t idle = idle_ticks[c] - idle_mark[c];
         idle_mark[c] += idle;
-        const double busy = 100.0 * (1.0 - std::min(1.0, double(idle) / double(wall)));
+        if (!spinning)
+            continue;
+        const double busy =
+            100.0 * (1.0 - std::min(1.0, double(idle) / double(span_end - span_begin)));
         cores += fmt::format(" core{}={:.0f}%", c, busy);
     }
     {
@@ -641,8 +1165,10 @@ void Report(std::uint32_t frame, bool final) {
     report_epoch = report_epoch + 1;
     std::string subs;
     for (int i = 0; i < NumSubs; i++) {
-        const std::uint64_t ticks = sub_ticks[i].exchange(0);
-        const std::uint32_t calls = sub_calls[i].exchange(0);
+        const std::uint64_t ticks = std::uint64_t{sub_ticks[i].exchange(0)} +
+                                    emu_sub_ticks[i].exchange(0) + gpu_sub_ticks[i].exchange(0);
+        const std::uint32_t calls =
+            sub_calls[i].exchange(0) + emu_sub_calls[i].exchange(0) + gpu_sub_calls[i].exchange(0);
         if (!calls)
             continue;
         subs += fmt::format(" {}={:.2f}ms/f({:.0f}%,{}c)", SubNames[i],

@@ -54,6 +54,7 @@ enum class Sub : int {
     Gx2VtxFetch, // hw vertex draws: default attributes + fetch-shader lookup, nested in Gx2Vtx
     GpuRegs,     // PICA register writes needing special handling (uploads, triggers), nested in Gpu
     GpuUni,      // PICA vertex shader float uniform uploads, nested in GpuRegs
+    Gx2Commit,   // stream commits: CPU cache flush + GPU cache invalidate per upload (StreamBuffer::Commit)
     Count
 };
 
@@ -82,8 +83,21 @@ void SetEmuThread();
 // Tables go to `path` at the final report, the top entries also to the log.
 void SetProfilePath(const char* path);
 void SetGuestPc(const std::uint32_t* pc);
+// JIT attribution for the sampler: the JIT maps a host PC in its code area to
+// a kind (JitKind), an ARM instruction class and the guest PC. Interrupt context: no locks, no
+// allocation. Samples outside the code area are matched to a region through LR and the stack
+// (helpers the region called).
+enum JitKind : int { JitEntry, JitBody, JitExit, JitDispatcher, JitTier2, JitArea, JitKindCount };
+using JitClassifyFn = bool (*)(std::uint32_t host_pc, int& kind, int& cls, std::uint32_t& guest);
+void SetJitClassifier(JitClassifyFn fn, const char* const* class_names, int classes);
 
 std::uint64_t Now();
+extern bool g_scopes; // battery key scopes (default on): bucket timing
+/// Extra watchdog values (fastmem debug): when g_wd_on, the watchdog adds "fm" + these 8 hex words
+/// to its line every 2 s (written lock-free by anyone, e.g. an exception handler)
+extern volatile bool g_wd_on;
+extern volatile std::uint32_t g_wd_vals[8];
+extern volatile std::uint32_t g_wd_vals2[8]; // second fm line (fm2), printed when nonzero
 
 // Inclusive time per bucket from any thread; on the emulation thread the scopes also form a
 // stack, so each bucket gets its exclusive ("self") time as well.
@@ -119,6 +133,9 @@ inline void NoteThread(const char*) {}
 inline void SetEmuThread() {}
 inline void SetProfilePath(const char*) {}
 inline void SetGuestPc(const std::uint32_t*) {}
+enum JitKind : int { JitEntry, JitBody, JitExit, JitDispatcher, JitTier2, JitArea, JitKindCount };
+using JitClassifyFn = bool (*)(std::uint32_t host_pc, int& kind, int& cls, std::uint32_t& guest);
+inline void SetJitClassifier(JitClassifyFn, const char* const*, int) {}
 class Scope {
 public:
     explicit Scope(Sub) {}

@@ -11,8 +11,13 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include "common/common_types.h"
 #include "common/hash.h"
 #include "common/logging/log.h"
@@ -50,6 +55,27 @@ struct Counters {
 };
 inline Counters g;
 inline std::unordered_set<u64> g_prev, g_cur;
+
+// HLE service commands (Bet 4, the ARM side): calls and time per service and command
+struct ServiceCall {
+    const char* service = nullptr; // the service's name (lives as long as the service)
+    const char* function = nullptr;
+    u32 command = 0;
+    u64 calls = 0, ns = 0;
+};
+inline std::unordered_map<u64, ServiceCall> g_services;
+// pipememo: memo hits, misses, and per miss the first PICA register (0x40-0x1FF) that differed
+inline u64 g_memo_hit = 0, g_memo_miss = 0, g_memo_flag_wrong = 0;
+inline std::array<u32, 0x200> g_memo_reg{};
+inline void Service(const void* service, const char* service_name, const char* function,
+                    u32 command, u64 ns) {
+    auto& e = g_services[(static_cast<u64>(reinterpret_cast<std::uintptr_t>(service)) << 16) ^ command];
+    e.service = service_name;
+    e.function = function;
+    e.command = command;
+    e.calls++;
+    e.ns += ns;
+}
 inline std::unordered_set<u64> g_state_prev, g_state_cur, g_uni_prev, g_uni_cur, g_full_prev, g_full_cur;
 inline u64 g_last_state = 0;
 
@@ -236,7 +262,93 @@ inline void Frame() {
         LOG_INFO(HW_GPU, "MEAS wiiu gpu latency: first command to last finished={:.2f}ms/f, between frame ends={:.2f}ms/f ({} frames)",
                  g.gpu_busy_us / 1000.0 / g.gpu_frames, g.gpu_frame_us / 1000.0 / g.gpu_frames,
                  g.gpu_frames);
+    if (g_memo_hit + g_memo_miss) {
+        std::vector<u32> regs;
+        for (u32 r = 0; r < g_memo_reg.size(); r++)
+            if (g_memo_reg[r])
+                regs.push_back(r);
+        std::sort(regs.begin(), regs.end(), [](u32 a, u32 b) { return g_memo_reg[a] > g_memo_reg[b]; });
+        std::string text;
+        for (std::size_t i = 0; i < regs.size() && i < 10; i++)
+            text += fmt::format(" {:03x}={:.1f}", regs[i], g_memo_reg[regs[i]] / f);
+        LOG_INFO(HW_GPU, "MEAS pipeline memo per frame: hits={:.1f} misses={:.1f} flag-wrong={} (must be 0); first differing register:{}",
+                 g_memo_hit / f, g_memo_miss / f, g_memo_flag_wrong, text);
+        g_memo_hit = g_memo_miss = g_memo_flag_wrong = 0;
+        g_memo_reg.fill(0);
+    }
+    if (!g_services.empty()) {
+        std::vector<const ServiceCall*> calls;
+        u64 total_calls = 0, total_ns = 0;
+        for (const auto& [key, e] : g_services) {
+            calls.push_back(&e);
+            total_calls += e.calls;
+            total_ns += e.ns;
+        }
+        std::sort(calls.begin(), calls.end(),
+                  [](const ServiceCall* a, const ServiceCall* b) { return a->ns > b->ns; });
+        std::string text;
+        for (std::size_t i = 0; i < calls.size() && i < 12; i++)
+            text += fmt::format(" {}:{}={:.1f}x/{:.3f}ms", calls[i]->service,
+                                calls[i]->function ? calls[i]->function : "?", calls[i]->calls / f,
+                                calls[i]->ns / 1e6 / f);
+        LOG_INFO(HW_GPU, "MEAS services per frame: {:.1f} calls {:.2f}ms; top:{}", total_calls / f,
+                 total_ns / 1e6 / f, text);
+        g_services.clear();
+    }
     g = Counters{};
+}
+
+// upmeas=1 (U1, NSMB2 texture uploads): per rasterizer-cache upload on the GPU thread, its
+// source bytes, decode vs GX2 upload time, pixel format, and whether the source bytes equal the
+// last upload of the same address/size/format (a skippable re-upload); logged every 5 s
+inline bool g_upmeas = false;
+struct UploadStats {
+    u64 n = 0, bytes = 0, same = 0, same_bytes = 0, decode_ns = 0, upload_ns = 0;
+    std::array<u64, 18> fmt_n{}, fmt_bytes{}, fmt_ns{};
+    u64 window_ns = 0;
+};
+inline void Upload(u32 addr, u32 size, u32 format, const u8* data, u64 decode_ns, u64 upload_ns,
+                   u64 now_ns) {
+    static UploadStats u;
+    static std::unordered_map<u64, u64> last; // (addr, size, format) -> content hash
+    const u64 key = (static_cast<u64>(addr) << 32) ^ (static_cast<u64>(size) << 5) ^ format;
+    const u64 hash = Common::ComputeHash64(data, size);
+    auto [it, fresh] = last.try_emplace(key, hash);
+    if (!fresh && it->second == hash) {
+        u.same++;
+        u.same_bytes += size;
+    }
+    it->second = hash;
+    u.n++;
+    u.bytes += size;
+    u.decode_ns += decode_ns;
+    u.upload_ns += upload_ns;
+    if (format < u.fmt_n.size()) {
+        u.fmt_n[format]++;
+        u.fmt_bytes[format] += size;
+        u.fmt_ns[format] += decode_ns + upload_ns;
+    }
+    if (u.window_ns == 0)
+        u.window_ns = now_ns;
+    const double s = (now_ns - u.window_ns) / 1e9;
+    if (s < 5.0)
+        return;
+    static const char* const names[18] = {"RGBA8", "RGB8", "RGB5A1", "RGB565", "RGBA4", "IA8",
+                                          "RG8",   "I8",   "A8",     "IA4",    "I4",    "A4",
+                                          "ETC1",  "ETC1A4", "D16",  "?15",    "D24",   "D24S8"};
+    std::string fmts;
+    for (u32 f = 0; f < u.fmt_n.size(); f++)
+        if (u.fmt_n[f])
+            fmts += fmt::format(" {}:{:.0f}/{:.0f}KB/{:.1f}ms", names[f], u.fmt_n[f] / s,
+                                u.fmt_bytes[f] / 1024.0 / s, u.fmt_ns[f] / 1e6 / s);
+    LOG_INFO(HW_GPU,
+             "UPMEAS per s: uploads={:.1f} KB={:.0f} same-content={:.1f} ({:.0f} KB) decode={:.2f} ms "
+             "gx2-upload={:.2f} ms",
+             u.n / s, u.bytes / 1024.0 / s, u.same / s, u.same_bytes / 1024.0 / s,
+             u.decode_ns / 1e6 / s, u.upload_ns / 1e6 / s);
+    LOG_INFO(HW_GPU, "UPMEAS by format (per s: uploads/KB/ms):{}", fmts);
+    u = UploadStats{};
+    u.window_ns = now_ns;
 }
 
 } // namespace WiiUMeas
