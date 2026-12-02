@@ -10,6 +10,7 @@
 #include <memory>
 #include "core/arm/dyncom/arm_dyncom.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
+#include "core/wiiu_fastmem.h"
 #include "common/wiiu_perf.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
@@ -57,6 +58,14 @@ static void MaybeLogStats() {
         }
         LOG_INFO(Core_ARM11, "SVCTIME{}", top);
     }
+    if (Fastmem::g_base) {
+        u32 mapped = 0, maps = 0, unmaps = 0;
+        Fastmem::Stats(mapped, maps, unmaps);
+        LOG_INFO(Core_ARM11, "FASTMEM blocks mapped {} ({} MB), maps {} unmaps {}; sites {}, faults {} (unknown {}); "
+                 "checked-path PCs {}, sites patched {}",
+                 mapped, mapped / 8, maps, unmaps, ArmJitPPC::g_site_count, ArmJitPPC::g_fm_faults,
+                 ArmJitPPC::g_fm_unknown, ArmJitPPC::NoFastCount(), ArmJitPPC::g_fm_flushes);
+    }
     s = {};
     if (ArmJitPPC::g_enabled) {
         auto& j = ArmJitPPC::g_stats;
@@ -67,7 +76,13 @@ static void MaybeLogStats() {
                  j.runs, j.instrs, j.interp[0], j.interp[1],
                  100.0 * j.instrs / std::max<u64>(j.instrs + j.interp[0] + j.interp[1], 1), j.total,
                  ArmJitPPC::StopReport());
-        LOG_INFO(Core_ARM11, "{}", ArmJitPPC::TimeReport());
+        {
+            const std::string time = ArmJitPPC::TimeReport();
+            const auto ops = time.find("; vfp-cdp ops:");
+            LOG_INFO(Core_ARM11, "{}", time.substr(0, ops));
+            if (ops != std::string::npos)
+                LOG_INFO(Core_ARM11, "JITCDP{}", time.substr(ops + 9));
+        }
 #if defined(__WIIU__)
         if (ArmJitPPC::g_tier2)
         {
@@ -85,6 +100,14 @@ static void MaybeLogStats() {
             LOG_INFO(Core_ARM11, "{}", ArmJitPPC::Tier2Report());
         }
 #endif
+        if (ArmJitPPC::g_ldst_count) {
+            const u32* c = ArmJitPPC::g_ldst_runs;
+            LOG_INFO(Core_ARM11,
+                     "JITLDST single loads/stores run (load/store): base sp {}/{} pc {}/{} other first {}/{} "
+                     "other reused {}/{}",
+                     c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+            std::fill(std::begin(ArmJitPPC::g_ldst_runs), std::end(ArmJitPPC::g_ldst_runs), 0u);
+        }
         j.runs = j.instrs = j.total = j.interp[0] = j.interp[1] = 0;
     }
 }

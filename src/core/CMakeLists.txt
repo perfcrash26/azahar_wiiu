@@ -15,6 +15,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_trans.cpp
     arm/dyncom/jit_ppc/arm_jit.cpp
     arm/dyncom/jit_ppc/arm_jit.h
+    arm/dyncom/jit_ppc/jit_keys.cpp
     arm/dyncom/jit_ppc/code_memory.cpp
     arm/dyncom/jit_ppc/code_memory.h
     arm/dyncom/jit_ppc/ppc_emitter.h
@@ -486,6 +487,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     loader/smdh.cpp
     loader/smdh.h
     memory.cpp
+    wiiu_fastmem.cpp
+    wiiu_fastmem.h
     memory.h
     movie.cpp
     movie.h

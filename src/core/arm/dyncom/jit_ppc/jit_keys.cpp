@@ -1,0 +1,52 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+#include "common/feature_keys.h"
+#include "common/logging/log.h"
+#include "core/arm/dyncom/jit_ppc/arm_jit.h"
+
+namespace ArmJitPPC {
+
+void ApplyKeys(const Common::FeatureKeys& k) {
+    g_enabled = k.On("jit", true);
+    // Float JIT keys, on by default since p27 (console MK7 hashes identical, +14-19%);
+    // a battery key =0 turns one off
+    g_vfp_ldst = k.On("jitvldst", true);
+    g_vfp_cdp = k.On("jitvcdp", true);
+    g_vfp_move = k.On("jitvmov", true);
+    g_vfp_fast = k.On("jitvfast", true);
+    g_vfp_cmp = k.On("jitvcmp", true);
+    g_vfp_mla = k.On("jitvmla", true);
+    g_vfp_cvt = k.On("jitvcvt", true);
+    g_code_map = k.On("jitmap", false);
+    g_fast_ldm = k.On("jitldm", true);
+    g_ldst_count = k.On("jitldcount", false);
+    g_fmcount = k.On("fmcount", false); // C4 step 1: accesses per 128 KB block
+    g_dump = k.Get("jitdump");
+    g_cold = k.On("jitcold", true);
+    g_fwd = k.On("jitfwd", true);
+    // tier2=1: tier-2 regions (dynarmic front end + PowerPC IR backend) where supported
+    g_tier2 = k.On("tier2", false);
+    g_cached_branch = k.On("jitcb", true);   // J0: conditional branches on cached flags
+    g_sched_lookup = k.On("jitsched", true); // memory checks around the table load
+    g_superblock = k.On("jitsb", false);     // C7d step 2: regions past conditional branches
+    g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
+    g_count = k.On("jitcount", false);       // I1/I2: executed PPC per ARM, loops (Cemu)
+    // c5=<hex mask>: guest registers/flags kept in fixed host registers across regions (C5)
+    {
+        const u32 mask =
+            static_cast<u32>(std::strtoul(k.Get("c5", "76001").c_str(), nullptr, 16)) & 0xFFFFF;
+        g_fixed = (__builtin_popcount(mask) <= 6 && !g_tier2) ? mask : 0;
+        if (g_fixed)
+            LOG_INFO(Core_ARM11, "C5: guest state {:05x} in fixed host registers", g_fixed);
+    }
+    // fptest=1: native FP vs dyncom bit-exactness test at JIT start
+    g_fptest = k.On("fptest", false);
+    if (!k.Get("t2opt").empty())
+        g_tier2_opt = k.Num("t2opt", 0);
+    // Console JIT bisect: battery key jitdiag=N (Diag* bits)
+    g_diag = k.Num("jitdiag", 0);
+}
+
+} // namespace ArmJitPPC

@@ -21,6 +21,9 @@
 
 namespace Kernel {
 
+/// fmlayout=1 (C4 fastmem): 128 KB-aligned FCRAM placement of code segments and stack
+extern bool g_fm_layout;
+
 struct AddressMapping {
     // Address and size must be page-aligned
     VAddr address;

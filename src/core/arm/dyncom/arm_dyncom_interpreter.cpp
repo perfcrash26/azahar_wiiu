@@ -1734,8 +1734,10 @@ DISPATCH: {
     }
     // P4 JIT: a compiled region runs only when the remaining budget covers all of it, so the
     // instruction count and the stop point are the same as dyncom's
+    u32 fallback_why = cpu->TFlag ? 1 : 0; // I3 (jitcount): why dyncom runs this block
     if (cpu->jit && !cpu->TFlag) {
         const auto* region = cpu->jit->Lookup(cpu->Reg[15]);
+        fallback_why = region ? 3 : 2;
         if (region && !(ArmJitPPC::g_diag & ArmJitPPC::DiagNoExec)) {
             if (num_instrs + region->n <= cpu->NumInstrsToExecute) {
                 const u64 left = cpu->NumInstrsToExecute - num_instrs;
@@ -1762,6 +1764,9 @@ DISPATCH: {
             }
         }
     }
+    if (cpu->jit && ArmJitPPC::g_count) [[unlikely]]
+        ArmJitPPC::CountFallback(cpu->Reg[15], fallback_why,
+                                 cpu->TFlag ? cpu->memory.Read16(cpu->Reg[15]) : cpu->memory.Read32(cpu->Reg[15]));
     {
         const u32 pc = cpu->Reg[15];
         auto& entry = cpu->block_lookup[(pc >> 1) & ((1u << ARMul_State::BlockLookupBits) - 1)];
@@ -4746,11 +4751,33 @@ INIT_INST_LENGTH: {
 // handlers call (VADD_INST etc.: cpdo, then the exception update), without the interpreter loop
 void JitVfpCdp(ARMul_State* cpu, u32 inst) {
     const u32 t0 = ArmJitPPC::Tick();
+    const u32 opc = (BIT(inst, 23) << 2) | (BIT(inst, 21) << 1) | BIT(inst, 20);
+    if (!BIT(inst, 8) && (opc == 3 || (opc == 2 && !BIT(inst, 6)))) {
+        const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
+        const u32 n = cpu->ExtReg[(BITS(inst, 16, 19) << 1) | BIT(inst, 7)];
+        const u32 m = cpu->ExtReg[(BITS(inst, 0, 3) << 1) | BIT(inst, 5)];
+        const u32 cn = cls(n), cm = cls(m);
+        const u32 why = (cpu->VFP[VFP_FPSCR] & 0x00370000) ? 3
+                        : (cn == 0 || cm == 0) ? 0 : (cn == 1 || cm == 1) ? 1 : (cn == 2 || cm == 2) ? 2 : 4;
+        ArmJitPPC::g_stats.cdp_why[why]++;
+    }
+    if (!BIT(inst, 8) && opc <= 1) { // VMLA family: factor zero, accumulator zero, all normal, other
+        const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
+        const u32 cd = cls(cpu->ExtReg[(BITS(inst, 12, 15) << 1) | BIT(inst, 22)]);
+        const u32 cn = cls(cpu->ExtReg[(BITS(inst, 16, 19) << 1) | BIT(inst, 7)]);
+        const u32 cm = cls(cpu->ExtReg[(BITS(inst, 0, 3) << 1) | BIT(inst, 5)]);
+        const bool ok = (cd == 0 || cd == 3) && (cn == 0 || cn == 3) && (cm == 0 || cm == 3);
+        ArmJitPPC::g_stats.cdp_mla[!ok ? 3 : (cn == 0 || cm == 0) ? 0 : cd == 0 ? 1 : 2]++;
+    }
     const u32 ret = BIT(inst, 8) ? vfp_double_cpdo(cpu, inst, cpu->VFP[VFP_FPSCR])
                                  : vfp_single_cpdo(cpu, inst, cpu->VFP[VFP_FPSCR]);
     vfp_raise_exceptions(cpu, ret, inst, cpu->VFP[VFP_FPSCR]);
     ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpCdpDirect]++;
-    ArmJitPPC::g_stats.one_ticks[ArmJitPPC::OneVfpCdpDirect] += ArmJitPPC::Tick() - t0;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[ArmJitPPC::OneVfpCdpDirect] += dt;
+    const u32 key = ArmJitPPC::CdpKey(inst);
+    ArmJitPPC::g_stats.cdp_calls[key]++;
+    ArmJitPPC::g_stats.cdp_ticks[key] += dt;
 }
 
 // P4 JIT: runs one instruction translated by JitTranslateOne through its dyncom handler. The

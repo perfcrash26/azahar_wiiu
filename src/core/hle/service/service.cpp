@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <fmt/format.h>
 #include "common/assert.h"
+#include <chrono>
 #include "common/wiiu_perf.h"
+#include "video_core/wiiu_meas.h"
 #include "common/hacks/hack_manager.h"
 #include "common/logging/log.h"
 #include "core/core.h"
@@ -187,7 +189,16 @@ void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context)
 
     LOG_TRACE(Service, "{}",
               MakeFunctionString(info->name, GetServiceName(), context.CommandBuffer()));
+    if (!WiiUMeas::g_on) {
+        handler_invoker(this, info->handler_callback, context);
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     handler_invoker(this, info->handler_callback, context);
+    WiiUMeas::Service(this, service_name.c_str(), info->name, info->command_id,
+                      std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count());
 }
 
 std::string ServiceFrameworkBase::GetFunctionName(IPC::Header header) const {

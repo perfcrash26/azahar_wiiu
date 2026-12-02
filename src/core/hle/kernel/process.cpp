@@ -221,6 +221,8 @@ void Process::Set3dsxKernelCaps() {
     kernel_version = 0x23a;
 }
 
+bool g_fm_layout = false;
+
 void Process::Run(s32 main_thread_priority, u32 stack_size) {
     memory_region = kernel.GetMemoryRegion(flags.memory_region);
 
@@ -239,14 +241,73 @@ void Process::Run(s32 main_thread_priority, u32 stack_size) {
                                  segment.size);
     };
 
-    // Map CodeSet segments
-    MapSegment(codeset->CodeSegment(), VMAPermission::ReadExecute, MemoryState::Code);
-    MapSegment(codeset->RODataSegment(), VMAPermission::Read, MemoryState::Code);
-    MapSegment(codeset->DataSegment(), VMAPermission::ReadWrite, MemoryState::Private);
+    // fmlayout=1 (C4 fastmem): the code segments as one FCRAM range and the stack in its own
+    // range, both 128 KB-aligned so guest VA and FCRAM offsets agree per 128 KB block (the Wii U
+    // maps a fastmem window in 128 KB blocks). Changes where the process sits in FCRAM.
+    const auto map_aligned = [&](VAddr va, u32 size, u32 fcram_offset, VMAPermission perms,
+                                 MemoryState state) {
+        auto vma = vm_manager.MapBackingMemory(va, kernel.memory.GetFCRAMRef(fcram_offset), size,
+                                               state);
+        ASSERT(vma.Succeeded());
+        vm_manager.Reprotect(vma.Unwrap(), perms);
+    };
+    const auto alloc_aligned = [&](u32 size) -> std::optional<u32> {
+        constexpr u32 Block = 0x20000;
+        const u32 rounded = (size + Block - 1) & ~(Block - 1);
+        const auto offset = memory_region->RLinearAllocateAligned(rounded, Block);
+        if (!offset)
+            return std::nullopt;
+        std::fill(kernel.memory.GetFCRAMPointer(*offset),
+                  kernel.memory.GetFCRAMPointer(*offset + rounded), 0);
+        holding_memory += MemoryRegionInfo::Interval(*offset, *offset + rounded);
+        memory_used += rounded;
+        resource_limit->Reserve(ResourceLimitType::Commit, rounded);
+        return offset;
+    };
+    bool aligned_layout = false;
+    if (g_fm_layout) {
+        auto& code = codeset->CodeSegment();
+        auto& rodata = codeset->RODataSegment();
+        auto& data = codeset->DataSegment();
+        const VAddr start = code.addr & ~0x1FFFFu;
+        const VAddr end = std::max({code.addr + code.size, rodata.addr + rodata.size,
+                                    data.addr + data.size});
+        const auto seg = alloc_aligned(end - start);
+        const u32 stack_rounded = (stack_size + 0x1FFFF) & ~0x1FFFFu;
+        const auto stack = seg ? alloc_aligned(stack_size) : std::nullopt;
+        if (seg && stack) {
+            aligned_layout = true;
+            for (auto* segment : {&code, &rodata, &data}) {
+                if (!segment->size)
+                    continue;
+                const VMAPermission perms = segment == &code     ? VMAPermission::ReadExecute
+                                            : segment == &rodata ? VMAPermission::Read
+                                                                 : VMAPermission::ReadWrite;
+                const MemoryState state = segment == &data ? MemoryState::Private : MemoryState::Code;
+                map_aligned(segment->addr, segment->size, *seg + (segment->addr - start), perms,
+                            state);
+                kernel.memory.WriteBlock(*this, segment->addr,
+                                         codeset->memory.data() + segment->offset, segment->size);
+            }
+            map_aligned(Memory::HEAP_VADDR_END - stack_size, stack_size,
+                        *stack + stack_rounded - stack_size, VMAPermission::ReadWrite,
+                        MemoryState::Locked);
+            LOG_INFO(Kernel, "fmlayout: code {:08x}-{:08x} at FCRAM {:08x}, stack {:x} bytes at {:08x}",
+                     start, end, *seg, stack_size, *stack + stack_rounded - stack_size);
+        } else {
+            LOG_ERROR(Kernel, "fmlayout: no aligned FCRAM range, normal layout");
+        }
+    }
+    if (!aligned_layout) {
+        // Map CodeSet segments
+        MapSegment(codeset->CodeSegment(), VMAPermission::ReadExecute, MemoryState::Code);
+        MapSegment(codeset->RODataSegment(), VMAPermission::Read, MemoryState::Code);
+        MapSegment(codeset->DataSegment(), VMAPermission::ReadWrite, MemoryState::Private);
 
-    // Allocate and map stack
-    HeapAllocate(std::addressof(out_addr), Memory::HEAP_VADDR_END - stack_size, stack_size,
-                 VMAPermission::ReadWrite, MemoryState::Locked, true);
+        // Allocate and map stack
+        HeapAllocate(std::addressof(out_addr), Memory::HEAP_VADDR_END - stack_size, stack_size,
+                     VMAPermission::ReadWrite, MemoryState::Locked, true);
+    }
 
     // Map special address mappings
     kernel.MapSharedPages(vm_manager);

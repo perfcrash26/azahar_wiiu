@@ -63,6 +63,10 @@ public:
     // Floating point (jitvfast): f registers, single-precision arithmetic, FPSCR read
     void ANDIS_(u32 a, u32 s, u32 uimm) { Emit(D(29, s, a, uimm)); }
     void LFS(u32 f, u32 a, s32 off) { Emit(D(48, f, a, off)); }
+    void LFD(u32 f, u32 a, s32 off) { Emit(D(50, f, a, off)); }
+    void FSUB(u32 d, u32 a, u32 b) { Emit((63u << 26) | (d << 21) | (a << 16) | (b << 11) | (20u << 1)); }
+    void FRSP(u32 d, u32 b) { Emit((63u << 26) | (d << 21) | (b << 11) | (12u << 1)); }
+    void FCTIWZ(u32 d, u32 b) { Emit((63u << 26) | (d << 21) | (b << 11) | (15u << 1)); }
     void STFS(u32 f, u32 a, s32 off) { Emit(D(52, f, a, off)); }
     void STFD(u32 f, u32 a, s32 off) { Emit(D(54, f, a, off)); }
     void FADDS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (21u << 1)); }
@@ -136,6 +140,7 @@ public:
     void LHBRX(u32 d, u32 a, u32 b) { Emit(X(31, d, a, b, 790, false)); }
     void STHBRX(u32 s, u32 a, u32 b) { Emit(X(31, s, a, b, 918, false)); }
     void LWZX(u32 d, u32 a, u32 b) { Emit(X(31, d, a, b, 23, false)); }
+    void STWX(u32 s, u32 a, u32 b) { Emit(X(31, s, a, b, 151, false)); }
 
     // --- special registers ---
     void MFLR(u32 d) { Emit((31u << 26) | (d << 21) | (8u << 16) | (339u << 1)); }

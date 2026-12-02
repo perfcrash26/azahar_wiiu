@@ -12,19 +12,24 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
 #include <fmt/format.h>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
+#include "core/wiiu_fastmem.h"
 #include "core/arm/dyncom/jit_ppc/code_memory.h"
+#include "common/wiiu_perf.h"
 #include "core/arm/dyncom/jit_ppc/ppc_emitter.h"
 #include "core/arm/skyeye_common/armstate.h"
-#if defined(__WIIU__)
-#include <coreinit/codegen.h>
-#include <coreinit/core.h>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#if defined(__WIIU__)
+#include <coreinit/codegen.h>
+#include <coreinit/core.h>
 #include "core/arm/skyeye_common/vfp/vfp.h"
 // tier2.inc (IR backend) uses dynarmic's A32 front end and IR
 #include "dynarmic/frontend/A32/FPSCR.h"
@@ -46,6 +51,7 @@
 bool JitTranslateOne(ARMul_State* cpu, u32 pc, u32* offset);
 void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls);
 void JitVfpCdp(ARMul_State* cpu, u32 inst);
+bool JitVmlaNormal(ARMul_State* state, u32 inst); // vfpsingle.cpp
 
 namespace ArmJitPPC {
 
@@ -55,11 +61,564 @@ bool g_vfp_ldst = false;
 bool g_vfp_cdp = false;
 bool g_vfp_move = false;
 bool g_vfp_fast = false;
+bool g_vfp_cmp = false;
+bool g_vfp_mla = false;
+bool g_vfp_cvt = false;
 bool g_tier2 = false;
 u32 g_tier2_opt = 0x1eff;
 bool g_fptest = false;
+bool g_code_map = false;
+bool g_fast_ldm = false;
+bool g_ldst_count = false;
+bool g_fmcount = false;
+u32 g_fm_counts[FmBlocks];
+
+// C4 fastmem: each JIT access through the window (a "site") and the slow stub that redoes it with
+// the checked path; the DSI handler (fault in the window) resumes there. Open addressing, keys =
+// site addresses (0 = empty); written by the compiling (emulation) thread, read by the handler on
+// the same thread. Cleared with the code cache.
+// One table per JIT code slice (the emulated cores each have a JIT and a slice): a JIT's flush
+// clears only its own sites (a shared table lost the other JIT's live sites -> unknown faults, p87).
+// Sites outside every slice (the init self-test probe) go into a small fixed list.
+constexpr u32 SiteBits = 17, SiteCount = 1u << SiteBits, MaxSlices = 2, MiscSites = 8;
+struct SiteTable {
+    u32 lo = 0, hi = 0, count = 0;
+    u32 key[SiteCount], stub[SiteCount], pc[SiteCount];
+    u16 hits[SiteCount];
+};
+SiteTable g_sites[MaxSlices];
+u32 g_misc_key[MiscSites], g_misc_stub[MiscSites];
+u32 g_site_count = 0;
+u32 g_fm_faults = 0, g_fm_unknown = 0;
+// F6: sites that keep faulting (blocks that stay unmapped: rasterizer-cached, VRAM, other buffers)
+// go to the checked path. The DSI handler queues the site after HotFaults faults; the emulation
+// thread (RunPendingFlush) rewrites that one instruction into a branch to the site's slow stub
+// (the stub redoes the access with the checked path and continues after the site, as after a
+// fault) and remembers the guest PC (g_nofast: later compiles use the checked path there).
+constexpr u16 HotFaults = 16;
+constexpr u32 NoFastQueue = 4096;
+struct HotSite {
+    u32 site, stub, pc;
+};
+HotSite g_nofast_queue[NoFastQueue];
+u32 g_nofast_queued = 0;
+volatile u32 g_fm_epoch = 0;
+u32 g_fm_flushes = 0;
+std::unordered_set<u32> g_nofast; // guest PCs compiled with the checked path
+SiteTable* SiteTableFor(u32 addr) {
+    for (auto& t : g_sites)
+        if (t.hi && addr >= t.lo && addr < t.hi)
+            return &t;
+    return nullptr;
+}
+void SiteRegisterSlice(const u32* lo, const u32* hi) {
+    for (auto& t : g_sites)
+        if (!t.hi) {
+            t.lo = static_cast<u32>(reinterpret_cast<std::uintptr_t>(lo));
+            t.hi = static_cast<u32>(reinterpret_cast<std::uintptr_t>(hi));
+            return;
+        }
+}
+// Room left in the table for code at `addr` (a fuller table: the JIT emits checked accesses)
+bool SiteRoom(const u32* addr) {
+    const SiteTable* t = SiteTableFor(static_cast<u32>(reinterpret_cast<std::uintptr_t>(addr)));
+    return t && t->count < SiteCount * 7 / 10;
+}
+void SiteAdd(const u32* site, const u32* stub, u32 pc) {
+    const u32 k = static_cast<u32>(reinterpret_cast<std::uintptr_t>(site));
+    const u32 v = static_cast<u32>(reinterpret_cast<std::uintptr_t>(stub));
+    SiteTable* t = SiteTableFor(k);
+    if (!t) {
+        for (u32 i = 0; i < MiscSites; i++)
+            if (g_misc_key[i] == k || !g_misc_key[i]) {
+                g_misc_stub[i] = v;
+                g_misc_key[i] = k;
+                return;
+            }
+        return;
+    }
+    for (u32 h = (k >> 2) & (SiteCount - 1), n = 0; n < SiteCount; n++, h = (h + 1) & (SiteCount - 1)) {
+        if (t->key[h] == k || !t->key[h]) {
+            t->stub[h] = v;
+            t->pc[h] = pc;
+            t->hits[h] = 0;
+            if (!t->key[h]) {
+                t->key[h] = k;
+                t->count++;
+                g_site_count++;
+            }
+            return;
+        }
+    }
+}
+u32 SiteFind(u32 pc) {
+    SiteTable* t = SiteTableFor(pc);
+    if (!t) {
+        for (u32 i = 0; i < MiscSites; i++)
+            if (g_misc_key[i] == pc)
+                return g_misc_stub[i];
+        return 0;
+    }
+    for (u32 h = (pc >> 2) & (SiteCount - 1), n = 0; n < SiteCount; n++, h = (h + 1) & (SiteCount - 1)) {
+        if (t->key[h] == pc) {
+            // (exception context, on the emulation thread: plain stores)
+            if (++t->hits[h] == HotFaults && g_nofast_queued < NoFastQueue) {
+                g_nofast_queue[g_nofast_queued++] = {pc, t->stub[h], t->pc[h]};
+                g_fm_epoch++;
+            }
+            return t->stub[h];
+        }
+        if (!t->key[h])
+            return 0;
+    }
+    return 0;
+}
+// A JIT's flush: only its own slice's sites
+void SiteClear(const u32* code_start) {
+    SiteTable* t = SiteTableFor(static_cast<u32>(reinterpret_cast<std::uintptr_t>(code_start)));
+    if (!t)
+        return;
+    std::memset(t->key, 0, sizeof(t->key));
+    g_site_count -= t->count;
+    t->count = 0;
+}
+bool g_superblock = false;
+std::string g_dump;
+bool g_cold = false;
+bool g_fwd = false;
+u32 g_fixed = 0;
+bool g_cached_branch = false;
+bool g_sched_lookup = false;
+bool g_vmla_hw = false;
+bool g_count = false;
+u32 g_ldst_runs[LdStKinds] = {};
 void (*g_trace)(const char* line, int len) = nullptr;
 Stats g_stats;
+
+int ClassOf(u32 inst) {
+    if ((inst >> 28) == 0xF)
+        return ClsUncond;
+    const u32 cp = (inst >> 8) & 0xF;
+    const bool vfp = cp == 10 || cp == 11;
+    switch ((inst >> 25) & 7) {
+    case 0:
+        if ((inst & 0x90) == 0x90) // multiplies, SWP/LDREX/STREX, halfword/dual loads and stores
+            return ((inst & 0x60) == 0 && !(inst & (1u << 24))) ? ClsMul : ClsLdStX;
+        if ((inst & 0x01900000) == 0x01000000) {
+            const u32 bx = inst & 0x0FFFFFF0;
+            return (bx == 0x012FFF10 || bx == 0x012FFF30) ? ClsBx : ClsMisc;
+        }
+        return ClsDp;
+    case 1:
+        if ((inst & 0x01900000) == 0x01000000) // MOVW/MOVT, MSR immediate
+            return (inst & (1u << 21)) ? ClsMisc : ClsDpImm;
+        return ClsDpImm;
+    case 2:
+        return ClsLdSt;
+    case 3:
+        return (inst & 0x10) ? ClsMedia : ClsLdSt;
+    case 4:
+        return ClsLdm;
+    case 5:
+        return ClsB;
+    case 6:
+        if (!vfp)
+            return ClsMisc;
+        return (inst & 0x0FE00000) == 0x0C400000 ? ClsVfpMov : ClsVfpLdSt;
+    default:
+        if (inst & (1u << 24))
+            return ClsSwi;
+        if (vfp)
+            return (inst & 0x10) ? ClsVfpMov : ClsVfp;
+        return cp == 15 ? ClsCp15 : ClsMisc;
+    }
+}
+
+namespace {
+const char* const class_names[ClsCount] = {"dp",   "dpimm", "mul",  "ldst",  "ldstx", "ldm",
+                                           "b",    "bx",    "vfp",  "vldst", "vmov",  "swi",
+                                           "cp15", "media", "misc", "uncond"};
+
+} // namespace
+
+// --- I1/I2: translation size and loops (jitcount=1) ---
+struct CountRegion {
+    u32 pc;
+    u16 n;
+    bool loop; // links back to its own start
+    const u32* body;
+    const u32* end;
+    u32 target[2];
+    u32 cls_n[ClsCount], cls_w[ClsCount];
+    u32 slow_words = 0; // inline slow paths inside [body, end), not counted
+    u16 flag_set[4] = {}, flag_dead_in[4] = {}, flag_dead_out[4] = {}; // N Z C V (C7b potential)
+    u8 end_kind = 0; // EndKind: why the region ended (superblock potential)
+    std::vector<std::pair<const u32*, const u32*>> slow;
+};
+struct CountState {
+    static constexpr u32 Max = 1u << 16;
+    std::vector<CountRegion> regions;
+    std::unique_ptr<u32[]> table{new u32[Max]()};
+};
+namespace {
+enum CountKind { KLookup, KAlign, KAccess, KStateLd, KStateSt, KOther, KCount };
+const char* const count_kind_names[KCount] = {"page lookup", "align", "access", "state ld",
+                                              "state st", "other"};
+struct Folded {
+    u32 pc, n, words, loop, target0, target1;
+    u64 entries;
+};
+// Why a region ended (jitcount, superblock sizing): unconditional direct B, BL (any direct call),
+// conditional direct B, indirect (BX, LDR/POP/MOV pc), SVC, 4 KB page end, unsupported
+// instruction, code-size cap (jitcold), instruction cap
+enum EndKind : u8 { EndB, EndBL, EndBCond, EndIndirect, EndSvc, EndPage, EndUnsupported, EndCold, EndCap, EndKinds };
+constexpr const char* EndNames[EndKinds] = {"B", "BL", "Bcond", "indirect", "svc", "page", "unsupported", "codecap", "instrcap"};
+struct CountTotals {
+    u64 ends[EndKinds] = {}, end_arm[EndKinds] = {};
+    u64 entries = 0, arm = 0, ppc = 0;
+    u64 cls_arm[ClsCount] = {}, cls_ppc[ClsCount] = {};
+    u64 kind[KCount] = {};
+    u64 op[64 + 1024] = {};
+    std::vector<Folded> folded;
+} count_totals;
+int CountKindOf(u32 w, u32 prev) {
+    const u32 op = w >> 26, rd = (w >> 21) & 31, ra = (w >> 16) & 31;
+    const u32 sh = (w >> 11) & 31, mb = (w >> 6) & 31, me = (w >> 1) & 31, xo = (w >> 1) & 1023;
+    const bool cmp_r6 = (prev >> 26) == 11 && ((prev >> 16) & 31) == 6 && (prev & 0xffff) == 0;
+    if ((op == 21 && ra == 6 && sh == 22 && mb == 10 && me == 29) ||
+        (op == 31 && rd == 6 && ra == 30 && xo == 23) || (op == 11 && ra == 6 && (w & 0xffff) == 0) ||
+        (op == 16 && cmp_r6) || (op == 21 && ra == 7 && sh == 0 && mb == 20 && me == 31) ||
+        (op == 31 && rd == 6 && ra == 6 && sh == 7 && xo == 266))
+        return KLookup;
+    if ((op == 28 && ra == 0 && ((w & 0xffff) == 1 || (w & 0xffff) == 3)) ||
+        (op == 16 && (prev >> 26) == 28 && ((prev >> 16) & 31) == 0))
+        return KAlign;
+    if (op == 31 && ra == 6 &&
+        (xo == 534 || xo == 790 || xo == 87 || xo == 662 || xo == 918 || xo == 215))
+        return KAccess;
+    if ((op == 32 || op == 34 || op == 40) && ra == 31)
+        return KStateLd;
+    if ((op == 36 || op == 38 || op == 44) && ra == 31)
+        return KStateSt;
+    return KOther;
+}
+const char* CountOpName(u32 k) {
+    switch (k) {
+    case 10: return "cmpli"; case 11: return "cmpi"; case 14: return "addi"; case 15: return "addis";
+    case 16: return "bc"; case 18: return "b"; case 20: return "rlwimi"; case 21: return "rlwinm";
+    case 24: return "ori"; case 25: return "oris"; case 26: return "xori"; case 28: return "andi.";
+    case 29: return "andis."; case 32: return "lwz"; case 36: return "stw"; case 48: return "lfs";
+    case 52: return "stfs"; case 59: return "fps"; case 63: return "fpd";
+    case 64 + 8: return "subfc"; case 64 + 10: return "addc"; case 64 + 26: return "cntlzw";
+    case 64 + 28: return "and"; case 64 + 40: return "subf"; case 64 + 136: return "subfe";
+    case 64 + 138: return "adde"; case 64 + 202: return "addze"; case 64 + 266: return "add";
+    case 64 + 316: return "xor"; case 64 + 444: return "or"; case 64 + 467: return "mtspr";
+    case 64 + 339: return "mfspr"; case 64 + 534: return "lwbrx"; case 64 + 662: return "stwbrx";
+    case 64 + 23: return "lwzx"; case 64 + 0: return "cmp"; case 64 + 32: return "cmpl";
+    default: return nullptr;
+    }
+}
+// C7b potential: ARM flag use (bits N=8 Z=4 C=2 V=1). Unknown instructions read all (safe).
+void FlagUse(u32 inst, u32& rd, u32& wr) {
+    rd = wr = 0;
+    const u32 cond = inst >> 28;
+    static constexpr u32 cond_reads[16] = {4, 4, 2, 2, 8, 8, 1, 1, 6, 6, 9, 9, 13, 13, 0, 0};
+    rd |= cond_reads[cond];
+    if (cond == 0xf) {
+        rd = 15;
+        return;
+    }
+    const u32 op = (inst >> 25) & 7;
+    if (op == 0 || op == 1) {
+        if (op == 0 && (inst & 0x0fc000f0) == 0x00000090) { // MUL / MLA
+            if (inst & (1u << 20))
+                wr |= 12;
+            return;
+        }
+        if (op == 0 && (inst & 0x0f8000f0) == 0x00800090) { // UMULL / SMULL family
+            if (inst & (1u << 20))
+                wr |= 12;
+            return;
+        }
+        if (op == 0 && (inst & 0x90) == 0x90) // halfword / doubleword transfers, swaps
+            return;
+        const u32 opc = (inst >> 21) & 15;
+        const bool s = (inst >> 20) & 1;
+        if (!s && opc >= 8 && opc <= 11) { // MRS / MSR / BX / misc
+            if ((inst & 0x0fbf0fff) == 0x010f0000)
+                rd |= 15; // MRS
+            else if ((inst & 0x0db0f000) == 0x0120f000 && (inst & (1u << 19)))
+                wr |= 15; // MSR with the flags field
+            else if ((inst & 0x0ffffff0) != 0x012fff10 && (inst & 0x0ffffff0) != 0x012fff30 &&
+                     (inst & 0x0fff0ff0) != 0x016f0f10)
+                rd |= 15; // other misc: unknown
+            return;
+        }
+        const bool logical = opc <= 1 || opc == 8 || opc == 9 || opc >= 12;
+        bool shifter_carry = false; // the shifter's carry-out is a new C
+        if (op == 1) {
+            shifter_carry = ((inst >> 8) & 15) != 0;
+        } else if (inst & 0x10) {
+            shifter_carry = true; // register shift: C changes unless the amount is 0 (rare)
+            rd |= 2;              // ...in which case it keeps C: treat as a read
+        } else {
+            const u32 amount = (inst >> 7) & 31, type = (inst >> 5) & 3;
+            if (type == 3 && amount == 0)
+                rd |= 2; // RRX
+            shifter_carry = !(type == 0 && amount == 0);
+            if (type == 3 && amount == 0)
+                shifter_carry = true;
+        }
+        if (opc == 5 || opc == 6 || opc == 7)
+            rd |= 2; // ADC / SBC / RSC
+        if (s && ((inst >> 12) & 15) != 15) {
+            wr |= 12;
+            if (!logical)
+                wr |= 3;
+            else if (shifter_carry)
+                wr |= 2;
+        } else if (s) {
+            rd |= 15; // S with Rd = PC: CPSR from SPSR, unknown here
+        }
+        return;
+    }
+    if (op == 2 || op == 3 || op == 4 || op == 5)
+        return; // loads / stores, LDM / STM, B / BL (their condition counted above)
+    if (op == 6)
+        return; // coprocessor loads / stores (VLDR / VSTR / VLDM / VSTM)
+    if ((inst & 0x0fff0f10) == 0x0ef10a10 && ((inst >> 12) & 15) == 15) {
+        wr |= 15; // VMRS APSR_nzcv, FPSCR
+        return;
+    }
+    if ((inst & 0x0f000010) == 0x0e000000)
+        return; // VFP / coprocessor data processing
+    if ((inst & 0x0f000010) == 0x0e000010)
+        return; // MCR / MRC / VMOV core <-> VFP (other than the VMRS above)
+    rd |= 15; // SWI and anything else: everything live
+}
+// Flags a successor reads before it overwrites them (up to 16 instructions, straight line)
+u32 FlagsLiveAt(Memory::MemorySystem& memory, u32 pc) {
+    u32 live = 0, killed = 0;
+    for (u32 i = 0; i < 16; i++) {
+        u32 rd, wr;
+        const u32 inst = memory.Read32(pc + 4 * i);
+        FlagUse(inst, rd, wr);
+        live |= rd & ~killed;
+        killed |= wr;
+        if (killed == 15 || (inst & 0x0e000000) == 0x0a000000 || (inst & 0x0ffffff0) == 0x012fff10 ||
+            (inst & 0x0ffffff0) == 0x012fff30 || ((inst >> 12) & 15) == 15)
+            return live | (15 & ~killed);
+    }
+    return live | (15 & ~killed);
+}
+void FlagAnalysis(Memory::MemorySystem& memory, u32 start, u32 n, CountRegion& r) {
+    u32 insts[64];
+    for (u32 i = 0; i < n && i < 64; i++)
+        insts[i] = memory.Read32(start + 4 * i);
+    const u32 last = insts[n - 1];
+    u32 live_out = 0;
+    if ((last & 0x0e000000) == 0x0a000000) {
+        const s32 off = static_cast<s32>(last << 8) >> 6;
+        live_out |= FlagsLiveAt(memory, start + 4 * (n - 1) + 8 + static_cast<u32>(off));
+        if ((last >> 28) != 0xe)
+            live_out |= FlagsLiveAt(memory, start + 4 * n);
+    } else if ((last & 0x0ffffff0) == 0x012fff10 || (last & 0x0ffffff0) == 0x012fff30 ||
+               ((last >> 12) & 15) == 15) {
+        live_out = 15; // indirect: unknown
+    } else {
+        live_out = FlagsLiveAt(memory, start + 4 * n);
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        u32 live = pass == 0 ? 15 : live_out;
+        for (int i = static_cast<int>(n) - 1; i >= 0; i--) {
+            u32 rd, wr;
+            FlagUse(insts[i], rd, wr);
+            for (int f = 0; f < 4; f++) {
+                const u32 bit = 8u >> f;
+                if (!(wr & bit))
+                    continue;
+                if (pass == 0)
+                    r.flag_set[f]++;
+                if (!(live & bit))
+                    (pass == 0 ? r.flag_dead_in : r.flag_dead_out)[f]++;
+            }
+            const bool conditional = (insts[i] >> 28) < 0xe;
+            live = conditional ? (live | rd) : ((live & ~wr) | rd);
+        }
+    }
+}
+u64 flag_set_total[4], flag_dead_in_total[4], flag_dead_out_total[4];
+u64 fallback_why[4];
+std::unordered_map<u32, std::pair<u64, u32>> fallback_pcs; // pc -> (blocks, first instruction)
+
+void CountReport() {
+    auto& t = count_totals;
+    if (!t.arm)
+        return;
+    LOG_INFO(Core_ARM11,
+             "JITCOUNT totals: region runs={} ARM executed={} PPC executed={} -> {:.1f} PPC per ARM, "
+             "{:.1f} ARM per region run",
+             t.entries, t.arm, t.ppc, double(t.ppc) / t.arm, double(t.arm) / std::max<u64>(t.entries, 1));
+    std::string line, line2;
+    for (int c = 0; c < ClsCount; c++)
+        if (t.cls_arm[c] * 1000 >= t.arm)
+            (c < ClsVfp ? line : line2) +=
+                fmt::format(" {}:{:.1f}%/{:.1f}ppc", class_names[c], 100.0 * t.cls_arm[c] / t.arm,
+                            double(t.cls_ppc[c]) / t.cls_arm[c]);
+    LOG_INFO(Core_ARM11, "JITCOUNT by ARM class (share of ARM executed / PPC per ARM):{}", line);
+    LOG_INFO(Core_ARM11, "JITCOUNT by ARM class, VFP and other:{}", line2);
+    line.clear();
+    for (int k = 0; k < KCount; k++)
+        line += fmt::format(" {}:{:.1f}%", count_kind_names[k], 100.0 * t.kind[k] / t.ppc);
+    LOG_INFO(Core_ARM11, "JITCOUNT executed PPC by kind:{}", line);
+    {
+        std::vector<std::pair<u64, u32>> pcs;
+        for (const auto& [pc, e] : fallback_pcs)
+            pcs.emplace_back(e.first, pc);
+        std::sort(pcs.rbegin(), pcs.rend());
+        std::string top;
+        for (std::size_t i = 0; i < pcs.size() && i < 8; i++)
+            top += fmt::format(" {:08x}={:08x}:{}", pcs[i].second, fallback_pcs[pcs[i].second].second,
+                               pcs[i].first);
+        LOG_INFO(Core_ARM11,
+                 "JITCOUNT dyncom blocks: no-jit={} thumb={} no-region={} region-too-long={}; top PCs:{}",
+                 fallback_why[0], fallback_why[1], fallback_why[2], fallback_why[3], top);
+    }
+    {
+        static const char* fl = "NZCV";
+        std::string fline;
+        for (int f = 0; f < 4; f++)
+            fline += fmt::format(" {}: set {:.2f}/ARM, dead {:.0f}% in-region / {:.0f}% with successors", fl[f],
+                                 double(flag_set_total[f]) / t.arm,
+                                 100.0 * flag_dead_in_total[f] / std::max<u64>(flag_set_total[f], 1),
+                                 100.0 * flag_dead_out_total[f] / std::max<u64>(flag_set_total[f], 1));
+        LOG_INFO(Core_ARM11, "JITCOUNT flags (C7b potential):{}", fline);
+    }
+    std::vector<std::pair<u64, u32>> ops;
+    for (u32 k = 0; k < 64 + 1024; k++)
+        if (t.op[k])
+            ops.emplace_back(t.op[k], k);
+    std::sort(ops.rbegin(), ops.rend());
+    line.clear();
+    for (std::size_t i = 0; i < ops.size() && i < 20; i++) {
+        const char* name = CountOpName(ops[i].second);
+        line += name ? fmt::format(" {}:{:.1f}", name, 100.0 * ops[i].first / t.ppc)
+                     : fmt::format(" op{}:{:.1f}", ops[i].second, 100.0 * ops[i].first / t.ppc);
+    }
+    LOG_INFO(Core_ARM11, "JITCOUNT executed PPC 'other' by opcode (% of PPC executed):{}", line);
+    // loops: self-linking regions, and pairs that link to each other
+    std::unordered_map<u32, const Folded*> by_pc;
+    for (const auto& f : t.folded)
+        if (!by_pc.count(f.pc) || by_pc[f.pc]->entries < f.entries)
+            by_pc[f.pc] = &f;
+    u64 self_ppc = 0, pair_ppc = 0;
+    for (const auto& f : t.folded) {
+        const u64 ppc = f.entries * f.words;
+        if (f.loop) {
+            self_ppc += ppc;
+            continue;
+        }
+        for (u32 tgt : {f.target0, f.target1}) {
+            auto it = by_pc.find(tgt);
+            if (tgt && it != by_pc.end() &&
+                (it->second->target0 == f.pc || it->second->target1 == f.pc)) {
+                pair_ppc += ppc;
+                break;
+            }
+        }
+    }
+    LOG_INFO(Core_ARM11,
+             "JITCOUNT loops: self-loop regions {:.1f}% of PPC executed, 2-region loops {:.1f}%",
+             100.0 * self_ppc / t.ppc, 100.0 * pair_ppc / t.ppc);
+    {
+        std::string eline;
+        for (int k = 0; k < EndKinds; k++)
+            if (t.ends[k])
+                eline += fmt::format(" {}={:.1f}%/{:.1f}", EndNames[k], 100.0 * t.ends[k] / t.entries,
+                                     double(t.end_arm[k]) / t.ends[k]);
+        LOG_INFO(Core_ARM11, "JITCOUNT region ends (% of region runs / ARM per run):{}", eline);
+    }
+    std::vector<const Folded*> top;
+    for (const auto& f : t.folded)
+        top.push_back(&f);
+    std::sort(top.begin(), top.end(), [](const Folded* a, const Folded* b) {
+        return a->entries * a->words > b->entries * b->words;
+    });
+    for (std::size_t i = 0; i < top.size() && i < 30; i += 5) {
+        line.clear();
+        for (std::size_t j = i; j < top.size() && j < i + 5; j++) {
+            const Folded& f = *top[j];
+            line += fmt::format(" {:08x}:n{}/w{}/x{}/{:.1f}%{}", f.pc, f.n, f.words, f.entries,
+                                100.0 * f.entries * f.words / t.ppc, f.loop ? "/L" : "");
+        }
+        LOG_INFO(Core_ARM11, "JITCOUNT top regions (pc:ARM/PPC words/runs/share, L=self-loop):{}", line);
+    }
+}
+} // namespace
+
+void CountFallback(u32 pc, u32 why, u32 inst) {
+    fallback_why[why & 3]++;
+    if (fallback_pcs.size() < 65536 || fallback_pcs.count(pc)) {
+        auto& e = fallback_pcs[pc];
+        e.first++;
+        e.second = inst;
+    }
+}
+
+void Jit::CountFold() {
+    if (!counts)
+        return;
+    auto& t = count_totals;
+    for (std::size_t i = 0; i < counts->regions.size(); i++) {
+        const CountRegion& r = counts->regions[i];
+        const u64 c = counts->table[i];
+        if (!c)
+            continue;
+        const u32 words = static_cast<u32>(r.end - r.body) - r.slow_words;
+        t.entries += c;
+        t.arm += c * r.n;
+        t.ppc += c * words;
+        for (int k = 0; k < ClsCount; k++) {
+            t.cls_arm[k] += c * r.cls_n[k];
+            t.cls_ppc[k] += c * r.cls_w[k];
+        }
+        std::size_t si = 0;
+        for (const u32* w = r.body; w < r.end; w++) {
+            while (si < r.slow.size() && w >= r.slow[si].second)
+                si++;
+            if (si < r.slow.size() && w >= r.slow[si].first)
+                continue; // inline slow path
+            const int kind = CountKindOf(w[0], w > r.body ? w[-1] : 0);
+            t.kind[kind] += c;
+            if (kind == KOther) {
+                const u32 op = w[0] >> 26;
+                t.op[op == 31 ? 64 + ((w[0] >> 1) & 1023) : op] += c;
+            }
+        }
+        for (int f = 0; f < 4; f++) {
+            flag_set_total[f] += c * r.flag_set[f];
+            flag_dead_in_total[f] += c * r.flag_dead_in[f];
+            flag_dead_out_total[f] += c * r.flag_dead_out[f];
+        }
+        t.ends[r.end_kind] += c;
+        t.end_arm[r.end_kind] += c * r.n;
+        t.folded.push_back({r.pc, r.n, words, r.loop, r.target[0], r.target[1], c});
+    }
+    counts->regions.clear();
+    std::fill(counts->table.get(), counts->table.get() + CountState::Max, 0u);
+}
+
+namespace {
+// The JITs the sampler asks (one per emulated core; set and cleared on the emulation thread,
+// which the sampler interrupts on its own core)
+Jit* volatile mapped_jits[4] = {};
+bool ClassifyAny(u32 pc, int& kind, int& cls, u32& guest) {
+    for (Jit* j : mapped_jits)
+        if (j && j->Classify(pc, kind, cls, guest))
+            return true;
+    return false;
+}
+} // namespace
 
 namespace {
 void Trace(const char* fmt_str, ...) __attribute__((format(printf, 1, 2)));
@@ -171,12 +730,69 @@ class Compiler {
 
 public:
     Compiler(Emitter& e, const Offsets& o) : e(e), o(o) {
+        fixed = g_tier2 ? 0 : g_fixed & ((1u << GuestCount) - 1);
+        kfixed = static_cast<u32>(__builtin_popcount(fixed));
         Forget();
     }
 
     // u32 region(ARMul_State* cpu, u32 budget): returns the instructions it ran (regions it
     // links to included). Linked regions enter at their body, after this.
+    // C2b (battery key jitcold): memory slow paths out of line, after the epilogue, so the fast
+    // path falls through. bc reaches +-32 KB: Compile ends a region at ColdRegionWords and
+    // at most ColdMax stubs are deferred (the rest stay inline).
+    static constexpr u32 ColdRegionWords = 3500, ColdMax = 64;
+    struct Cold {
+        u32* from[2];
+        u32* back;
+        u32 pc, width;
+        bool write;
+        u32 reg; // value register: the loaded value's destination, or the stored value's source
+        u32* site = nullptr; // fastmem: the window access this stub redoes after a fault
+    };
+    std::vector<Cold> cold;
+    const u32* region_start = nullptr;
+    // I1 (jitcount): inline slow paths the fast path jumps over (not executed normally)
+    std::vector<std::pair<const u32*, const u32*>> slow_ranges;
+    u32 slow_words = 0;
+    bool in_slow = false;
+    void SlowFrom(const u32* from) {
+        if (recording || in_slow || from == e.Ptr())
+            return;
+        slow_ranges.emplace_back(from, e.Ptr());
+        slow_words += static_cast<u32>(e.Ptr() - from);
+    }
+    bool Deferrable() const {
+        return g_cold && !recording && region_start && cold.size() < ColdMax &&
+               e.Ptr() - region_start < static_cast<std::ptrdiff_t>(ColdRegionWords + InstrReserveWords);
+    }
+    void EmitCold() {
+        for (const Cold& c : cold) {
+            for (u32* b : c.from)
+                if (b)
+                    e.Bind(b);
+            if (c.site)
+                SiteAdd(c.site, e.Ptr(), c.pc);
+            SetPC(c.pc);
+            e.MR(R3, CPU);
+            e.MR(R4, R5);
+            if (c.write) {
+                e.MR(R5, c.reg);
+                e.CallAbs(c.width == 4   ? reinterpret_cast<const void*>(&Write32)
+                          : c.width == 2 ? reinterpret_cast<const void*>(&Write16)
+                                         : reinterpret_cast<const void*>(&Write8));
+            } else {
+                e.CallAbs(c.width == 4   ? reinterpret_cast<const void*>(&Read32)
+                          : c.width == 2 ? reinterpret_cast<const void*>(&Read16)
+                                         : reinterpret_cast<const void*>(&Read8));
+                e.MR(c.reg, R3);
+            }
+            Emitter::Bind(e.B(), c.back);
+        }
+        cold.clear();
+    }
+
     void Prologue(u32 pages) {
+        region_start = e.Ptr();
         e.STWU(R1, R1, -FrameSize);
         e.MFLR(R0);
         e.STW(R0, R1, FrameSize + 4);
@@ -186,11 +802,13 @@ public:
         e.MR(BUDGET0, R4);
         e.MR(BUDGET, R4);
         e.LoadImm(PAGES, pages);
+        LoadFixed(); // C5: entered from C++
     }
 
     void Epilogue() {
         for (u32* b : to_epilogue)
             e.Bind(b);
+        StoreFixed(); // C5: back to C++
         e.SUBF(R3, BUDGET, BUDGET0);
         e.LWZ(R0, R1, FrameSize + 4);
         for (u32 r = R14; r <= R31; r++)
@@ -205,6 +823,8 @@ public:
     /// PC = target and return.
     void ExitTo(u32 target) {
         WriteBack();
+        if (!caching)
+            LoadFixed(); // C5: uncached code changed them in memory; the next region expects them
         u32* stub = e.Ptr();
         e.Emit(0x48000000 | 12); // b exit (3 words on)
         e.Emit(0x60000000);      // nop
@@ -216,6 +836,8 @@ public:
     /// Leaves after an indirect branch (PC already set)
     void ExitIndirect() {
         WriteBack();
+        if (!caching)
+            LoadFixed();
         if (dispatcher) {
             Emitter::Bind(e.B(), dispatcher);
             return;
@@ -238,10 +860,65 @@ public:
     u32 used = 0;
     u32 pinned = 0;
 
+    // Compile-time cache state, for code with two paths that make the same cache operations in
+    // the same order (both end in the same state)
+    struct CacheState {
+        s8 host[GuestCount];
+        bool dirty[GuestCount];
+        s8 owner[Pool];
+        u32 victim;
+        bool operator==(const CacheState& b) const {
+            return std::equal(std::begin(host), std::end(host), std::begin(b.host)) &&
+                   std::equal(std::begin(dirty), std::end(dirty), std::begin(b.dirty)) &&
+                   std::equal(std::begin(owner), std::end(owner), std::begin(b.owner)) &&
+                   victim == b.victim;
+        }
+    };
+    CacheState SaveCache() const {
+        CacheState c;
+        std::copy(std::begin(host), std::end(host), std::begin(c.host));
+        std::copy(std::begin(dirty), std::end(dirty), std::begin(c.dirty));
+        std::copy(std::begin(owner), std::end(owner), std::begin(c.owner));
+        c.victim = victim;
+        return c;
+    }
+    void RestoreCache(const CacheState& c) {
+        std::copy(std::begin(c.host), std::end(c.host), std::begin(host));
+        std::copy(std::begin(c.dirty), std::end(c.dirty), std::begin(dirty));
+        std::copy(std::begin(c.owner), std::end(c.owner), std::begin(owner));
+        victim = c.victim;
+    }
+
+    // C5 (battery key c5=<mask of guest ids>): these guest registers/flags keep one slot each
+    // (slots 0..kfixed-1, in id order) across linked regions and the dispatcher. Loaded by the
+    // prologue, stored by the epilogue (back to C++); around code that uses the CPU state in
+    // memory (uncached instructions, dyncom hand-backs) stored first and reloaded after.
+    u32 fixed = 0, kfixed = 0;
+    bool IsFixed(u32 g) const {
+        return (fixed >> g) & 1;
+    }
     void Forget() {
         std::fill(std::begin(host), std::end(host), -1);
         std::fill(std::begin(dirty), std::end(dirty), false);
         std::fill(std::begin(owner), std::end(owner), -1);
+        s8 slot = 0;
+        for (u32 g = 0; g < GuestCount; g++) {
+            if (!IsFixed(g))
+                continue;
+            owner[slot] = static_cast<s8>(g);
+            host[g] = slot++;
+            dirty[g] = true; // a linked region may have changed it: stored on every way out
+        }
+    }
+    void LoadFixed() {
+        for (u32 g = 0; g < GuestCount; g++)
+            if (IsFixed(g))
+                e.LWZ(R14 + host[g], CPU, Off(g));
+    }
+    void StoreFixed() {
+        for (u32 g = 0; g < GuestCount; g++)
+            if (IsFixed(g))
+                e.STW(R14 + host[g], CPU, Off(g));
     }
     s32 Off(u32 g) const {
         return g < 16 ? o.reg[g] : g == F_N ? o.n : g == F_Z ? o.z : g == F_C ? o.c : o.v;
@@ -258,7 +935,7 @@ public:
             if (owner[i] < 0)
                 slot = static_cast<s32>(i);
         while (slot < 0) {
-            if (!(pinned & (1u << owner[victim])))
+            if (victim >= kfixed && !(pinned & (1u << owner[victim])))
                 slot = static_cast<s32>(victim);
             victim = (victim + 1) % Pool;
         }
@@ -297,14 +974,15 @@ public:
             e.MR(h, src);
         dirty[g] = true;
     }
-    /// Emits the stores of dirty cached state (the compile-time state is left as it is)
-    void WriteBack() {
+    /// Emits the stores of dirty cached state (the compile-time state is left as it is); the C5
+    /// fixed registers stay in their slots (all = true: stored too, for code that reads memory)
+    void WriteBack(bool all = false) {
         for (u32 g = 0; g < GuestCount; g++)
-            if (host[g] >= 0 && dirty[g])
+            if (host[g] >= 0 && dirty[g] && (all || !IsFixed(g)))
                 e.STW(R14 + host[g], CPU, Off(g));
     }
     void Flush() {
-        WriteBack();
+        WriteBack(true);
         Forget();
     }
 
@@ -393,6 +1071,7 @@ public:
         e.LoadImm(R4, offset);
         e.LI(R5, static_cast<s16>(OneClassOf(inst)));
         e.CallAbs(reinterpret_cast<const void*>(&JitRunOne));
+        LoadFixed(); // C5: dyncom ran on the CPU state in memory
     }
 
     /// Emits one ARM instruction at pc, or nothing when it isn't supported.
@@ -404,11 +1083,17 @@ public:
                           Bits(inst, 25, 27) == 4 || IsMovePC(inst);
         if (cond != 0xe && cond != 0xf && !ends && Supported(inst))
             return CachedConditional(inst, pc, cond);
+        if (g_cached_branch && cond < 0xe && Supported(inst) &&
+            ((inst & 0x0e000000) == 0x0a000000 || (inst & 0x0ffffff0) == 0x012fff10 ||
+             (inst & 0x0ffffff0) == 0x012fff30))
+            return CachedBranch(inst, pc, cond);
         if (cond != 0xe && cond != 0xf && (Supported(inst) || ViaDyncom(inst))) {
             Flush();
             caching = false;
             const Result r = InstrBody(inst, pc, cond);
             caching = true;
+            if (r == Result::Next)
+                LoadFixed(); // C5: the instruction used the CPU state in memory
             return r;
         }
         return InstrBody(inst, pc, cond);
@@ -428,7 +1113,8 @@ public:
         e = real;
         const u32 flags = CondFlags(cond);
         const u32 need = used | flags;
-        if (__builtin_popcount(need) > 9) { // leave room: run it uncached
+        // leave room (the C5 fixed slots are not in the pool): run it uncached
+        if (__builtin_popcount(need & ~fixed) > static_cast<int>(Pool - kfixed) - 3) {
             Flush();
             caching = false;
             u32* skip = CondSkip(cond);
@@ -436,6 +1122,7 @@ public:
             if (skip)
                 e.Bind(skip);
             caching = true;
+            LoadFixed();
             return Result::Next;
         }
         pinned = need;
@@ -447,6 +1134,54 @@ public:
         e.Bind(skip);
         pinned = 0;
         return Result::Next;
+    }
+
+    // J0 (battery key jitcb): a conditional B/BL/BX/BLX tests the cached flags; the taken and the
+    // not-taken path each leave from the same compile-time cache state (no flush, no flag reload
+    // from memory, and the C5 fixed registers stay in their slots)
+    // jitsb: index of the instruction being compiled in its region, and the taken exits that
+    // give back budget (patched to n - (index + 1) once the region's length n is known)
+    u32 cur_index = 0;
+    std::vector<std::pair<u32*, u32>> budget_fixups;
+
+    Result CachedBranch(u32 inst, u32 pc, u32 cond) {
+        const u32 flags = CondFlags(cond);
+        pinned = flags;
+        for (u32 g = 0; g < GuestCount; g++)
+            if (flags & (1u << g))
+                HostReg(g, true);
+        const CacheState before = SaveCache();
+        u32* skip = CondSkipCached(cond);
+        pinned = 0;
+        if (g_superblock) {
+            budget_fixups.emplace_back(e.Ptr(), cur_index + 1);
+            e.ADDI(BUDGET, BUDGET, 0); // + the instructions after this one, patched later
+        }
+        if ((inst & 0x0e000000) == 0x0a000000) {
+            const s32 offset = static_cast<s32>(inst << 8) >> 6;
+            if (Bit(inst, 24)) {
+                e.LoadImm(R4, pc + 4);
+                Store(R4, 14);
+            }
+            ExitTo(pc + 8 + static_cast<u32>(offset));
+        } else {
+            Load(Bits(inst, 0, 3), R4);
+            if (Bit(inst, 5)) { // BLX: the target is read before LR is written
+                e.LoadImm(R5, pc + 4);
+                Store(R5, 14);
+            }
+            e.ANDI_(R5, R4, 1);
+            e.STW(R5, CPU, o.t);
+            e.RLWINM(R4, R4, 0, 0, 30);
+            e.STW(R4, CPU, o.reg[15]);
+            ExitIndirect();
+        }
+        e.Bind(skip);
+        RestoreCache(before);
+        if (g_superblock)
+            return Result::Next; // not taken: the region goes on
+        ExitTo(pc + 4);
+        return Result::Ended;
     }
 
     static u32 CondFlags(u32 cond) {
@@ -616,6 +1351,15 @@ private:
         if (g_vfp_fast && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
             o.fpscr < 32760 && VfpFastSupported(inst))
             return true;
+        if (g_vfp_cmp && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
+            o.fpscr < 32760 && VfpCmpSupported(inst))
+            return true;
+        if (g_vfp_mla && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
+            o.fpscr < 32760 && VfpMlaSupported(inst))
+            return true;
+        if (g_vfp_cvt && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
+            o.fpscr < 32760 && (VfpCvtSupported(inst) || VfpCvtToIntSupported(inst)))
+            return true;
         if (g_vfp_move && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
             o.fpscr < 32760 && VfpMoveSupported(inst))
             return true;
@@ -740,7 +1484,7 @@ private:
         }
     }
 
-    // Single-precision VADD/VSUB/VMUL natively when FPSCR is plain (no vector length/stride,
+    // Single-precision VADD/VSUB/VMUL/VNMUL/VDIV natively when FPSCR is plain (no vector length/stride,
     // round to nearest) and the operands and the result are normal numbers: then PowerPC's
     // single-precision result is the IEEE one dyncom's soft float computes, and its FI bit says
     // whether to raise IXC. Anything else goes through JitVfpCdp (exact) with the inputs untouched.
@@ -795,10 +1539,11 @@ private:
         if ((inst >> 28) == 0xf || Bits(inst, 24, 27) != 0xe || Bit(inst, 4) || Bits(inst, 8, 11) != 10)
             return false;
         const u32 opc = (Bit(inst, 23) << 2) | (Bit(inst, 21) << 1) | Bit(inst, 20);
-        return opc == 3 || (opc == 2 && !Bit(inst, 6));
+        return opc == 3 || opc == 2 || (opc == 4 && !Bit(inst, 6)); // VADD/VSUB, VMUL/VNMUL, VDIV
     }
 
     void VfpFast(u32 inst) {
+        const u32 opc = (Bit(inst, 23) << 2) | (Bit(inst, 21) << 1) | Bit(inst, 20);
         const auto slot = [this](u32 s) { return o.extreg + static_cast<s32>(4 * s); };
         const s32 sd = slot((Bits(inst, 12, 15) << 1) | Bit(inst, 22));
         const s32 sn = slot((Bits(inst, 16, 19) << 1) | Bit(inst, 7));
@@ -814,14 +1559,24 @@ private:
             e.CMPLWI(0, R6, 253);
             return e.BC(GT, true);
         };
+        // ... or +-0: zero operands give exact results (+-0 or the other operand) on both sides,
+        // with IEEE's signs of zero for round to nearest, and no exceptions
+        const auto normal_or_zero = [this, &normal](u32 reg) {
+            e.RLWINM(R0, reg, 0, 1, 31, true);
+            u32* zero = e.BC(EQ, true);
+            u32* bad = normal(reg);
+            e.Bind(zero);
+            return bad;
+        };
         e.LWZ(R5, CPU, sn);
-        slow[1] = normal(R5);
+        slow[1] = normal_or_zero(R5);
         e.LWZ(R5, CPU, sm);
-        slow[2] = normal(R5);
+        slow[2] = opc == 4 ? normal(R5) : normal_or_zero(R5); // (a zero divisor: DZC)
         e.LFS(1, CPU, sn);
         e.LFS(2, CPU, sm);
-        const u32 opc = (Bit(inst, 23) << 2) | (Bit(inst, 21) << 1) | Bit(inst, 20);
-        if (opc == 2)
+        if (opc == 4)
+            e.FDIVS(3, 1, 2);
+        else if (opc == 2)
             e.FMULS(3, 1, 2);
         else if (Bit(inst, 6))
             e.FSUBS(3, 1, 2);
@@ -831,10 +1586,39 @@ private:
         e.STFD(4, R1, 80);
         e.STFS(3, R1, 88);
         e.LWZ(R8, R1, 88);
-        slow[3] = normal(R8);
-        e.STW(R8, CPU, sd);
+        if (opc == 2 && Bit(inst, 6))
+            e.XORIS(R8, R8, 0x8000); // VNMUL: dyncom negates before rounding (symmetric)
         e.LWZ(R9, R1, 84);
         e.RLWINM(R9, R9, 0, 14, 14, true); // FPSCR[FI]: the result was rounded
+        // A zero result only when it is exact by construction: a zero factor (VMUL), a zero dividend (VDIV), or
+        // operands of equal magnitude that cancel (VADD/VSUB); anything else is an underflow (flags differ,
+        // and the host's FPSCR[NI] could flush it), so dyncom computes it
+        e.RLWINM(R0, R8, 0, 1, 31, true);
+        u32* nonzero = e.BC(EQ, false);
+        e.LWZ(R5, CPU, sn);
+        e.LWZ(R6, CPU, sm);
+        e.RLWINM(R5, R5, 0, 1, 31);
+        e.RLWINM(R6, R6, 0, 1, 31);
+        u32* underflow;
+        if (opc == 4) {
+            e.CMPWI(0, R5, 0); // 0 / x
+            underflow = e.BC(EQ, false);
+        } else if (opc == 2) {
+            e.CMPWI(0, R5, 0);
+            u32* factor_zero = e.BC(EQ, true);
+            e.CMPWI(0, R6, 0);
+            underflow = e.BC(EQ, false);
+            e.Bind(factor_zero);
+        } else {
+            e.CMPW(0, R5, R6);
+            underflow = e.BC(EQ, false);
+        }
+        e.STW(R8, CPU, sd);
+        u32* zero_done = e.B();
+        e.Bind(nonzero);
+        slow[3] = normal(R8);
+        e.STW(R8, CPU, sd);
+        e.CMPWI(0, R9, 0);
         u32* exact = e.BC(EQ, true);
         e.ORI(R4, R4, 0x10); // FPSCR_IXC
         e.STW(R4, CPU, o.fpscr);
@@ -842,6 +1626,307 @@ private:
         u32* done = e.B();
         for (u32* b : slow)
             e.Bind(b);
+        e.Bind(underflow);
+        e.MR(R3, CPU);
+        e.LoadImm(R4, inst);
+        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+        e.Bind(done);
+        e.Bind(zero_done);
+    }
+
+    // VMLA/VMLS/VNMLS/VNMLA.F32 (dyncom's multiply_accumulate: a = +-d, p = +-(n*m), a + p rounded
+    // once; bit 20 negates d, bit 6 the product), natively in the two exact cases (plain FPSCR,
+    // operands normal or +-0):
+    // - a zero factor: p = +-0, so the result is a, or for a zero a the IEEE sum of two zeros
+    //   (that zero if the signs agree, else +0); integer code, no exceptions
+    // - a zero accumulator, normal factors: dyncom's add of a zero passes the jammed product
+    //   through, so the result is its VMUL (fmuls for a normal result, IXC from FPSCR[FI])
+    // All-normal operands: JitVmlaNormal, dyncom's steps in plain C (exact, no native form).
+    // Anything else goes to JitVfpCdp with the inputs untouched.
+    static bool VfpMlaSupported(u32 inst) {
+        return (inst >> 28) != 0xf && (inst & 0x0fa00f10) == 0x0e000a00;
+    }
+
+    void VfpMla(u32 inst) {
+        const auto slot = [this](u32 s) { return o.extreg + static_cast<s32>(4 * s); };
+        const s32 sd = slot((Bits(inst, 12, 15) << 1) | Bit(inst, 22));
+        const s32 sn = slot((Bits(inst, 16, 19) << 1) | Bit(inst, 7));
+        const s32 sm = slot((Bits(inst, 0, 3) << 1) | Bit(inst, 5));
+        const bool neg_acc = Bit(inst, 20), neg_product = Bit(inst, 6);
+        std::vector<u32*> slow;
+        e.LWZ(R4, CPU, o.fpscr);
+        e.ANDIS_(R0, R4, 0x00f7); // LEN, STRIDE, RMode
+        slow.push_back(e.BC(EQ, false));
+        e.LWZ(R5, CPU, sd);
+        e.LWZ(R6, CPU, sn);
+        e.LWZ(R7, CPU, sm);
+        for (const u32 reg : {R5, R6, R7}) { // each normal or +-0
+            e.RLWINM(R0, reg, 0, 1, 31, true);
+            u32* zero = e.BC(EQ, true);
+            e.RLWINM(R10, reg, 9, 24, 31);
+            e.ADDI(R10, R10, -1);
+            e.CMPLWI(0, R10, 253);
+            slow.push_back(e.BC(GT, true));
+            e.Bind(zero);
+        }
+        e.RLWINM(R0, R6, 0, 1, 31, true);
+        u32* factor_zero1 = e.BC(EQ, true);
+        e.RLWINM(R0, R7, 0, 1, 31, true);
+        u32* factor_zero2 = e.BC(EQ, true);
+        e.RLWINM(R0, R5, 0, 1, 31, true);
+        u32* general = e.BC(EQ, false); // all normal: JitVmlaNormal (exact soft float)
+        // zero accumulator: the product, rounded once
+        e.LFS(1, CPU, sn);
+        e.LFS(2, CPU, sm);
+        e.FMULS(3, 1, 2);
+        e.MFFS(4);
+        e.STFD(4, R1, 80);
+        e.STFS(3, R1, 88);
+        e.LWZ(R8, R1, 88);
+        e.RLWINM(R10, R8, 9, 24, 31);
+        e.ADDI(R10, R10, -1);
+        e.CMPLWI(0, R10, 253);
+        slow.push_back(e.BC(GT, true)); // overflow or underflow
+        if (neg_product)
+            e.XORIS(R8, R8, 0x8000);
+        e.STW(R8, CPU, sd);
+        e.LWZ(R9, R1, 84);
+        e.RLWINM(R9, R9, 0, 14, 14, true); // FPSCR[FI]
+        u32* exact = e.BC(EQ, true);
+        e.ORI(R4, R4, 0x10); // FPSCR_IXC
+        e.STW(R4, CPU, o.fpscr);
+        e.Bind(exact);
+        u32* done1 = e.B();
+        // zero factor: a, or the sum of two zeros
+        e.Bind(factor_zero1);
+        e.Bind(factor_zero2);
+        if (neg_acc)
+            e.XORIS(R9, R5, 0x8000);
+        else
+            e.MR(R9, R5);
+        e.RLWINM(R0, R9, 0, 1, 31, true);
+        u32* store1 = e.BC(EQ, false); // a nonzero
+        e.XOR(R8, R6, R7);
+        if (neg_product)
+            e.XORIS(R8, R8, 0x8000);
+        e.XOR(R0, R9, R8);
+        e.RLWINM(R0, R0, 0, 0, 0, true);
+        u32* store2 = e.BC(EQ, true); // same signs: that zero
+        e.LI(R9, 0);                  // opposite signs: +0 (round to nearest)
+        e.Bind(store1);
+        e.Bind(store2);
+        e.STW(R9, CPU, sd);
+        u32* done2 = e.B();
+        e.Bind(general);
+        u32* done3 = nullptr;
+        if (!g_vmla_hw) {
+            e.MR(R3, CPU);
+            e.LoadImm(R4, inst);
+            e.CallAbs(reinterpret_cast<const void*>(&JitVmlaNormal));
+            e.CMPWI(0, R3, 0);
+            done3 = e.BC(EQ, false);
+        } else {
+            // V1 (vmlahw, ARM's non-fused VMLA as on a real 3DS): p = fmuls(n, m) rounded, then
+            // the sum rounded (negations exact: VMLS d - p, VNMLS p - d, VNMLA -(d + p) with an
+            // exact zero made +0). A non-normal product or result: the slow path, inputs untouched.
+            e.LFS(1, CPU, sn);
+            e.LFS(2, CPU, sm);
+            e.FMULS(3, 1, 2);
+            e.MFFS(4);
+            e.STFD(4, R1, 80);
+            e.STFS(3, R1, 88);
+            e.LWZ(R8, R1, 88);
+            e.RLWINM(R10, R8, 9, 24, 31);
+            e.ADDI(R10, R10, -1);
+            e.CMPLWI(0, R10, 253);
+            slow.push_back(e.BC(GT, true)); // product overflow or underflow
+            e.LWZ(R9, R1, 84);
+            e.RLWINM(R9, R9, 0, 14, 14); // FPSCR[FI] of the multiply
+            e.LFS(5, CPU, sd);
+            if (!neg_acc && !neg_product)
+                e.FADDS(6, 5, 3);
+            else if (!neg_acc)
+                e.FSUBS(6, 5, 3);
+            else if (!neg_product)
+                e.FSUBS(6, 3, 5);
+            else
+                e.FADDS(6, 5, 3); // negated below
+            e.MFFS(4);
+            e.STFD(4, R1, 80);
+            e.STFS(6, R1, 88);
+            e.LWZ(R8, R1, 88);
+            e.RLWINM(R0, R8, 0, 1, 31, true);
+            u32* zero = e.BC(EQ, true);
+            e.RLWINM(R10, R8, 9, 24, 31);
+            e.ADDI(R10, R10, -1);
+            e.CMPLWI(0, R10, 253);
+            slow.push_back(e.BC(GT, true)); // result overflow or underflow
+            if (neg_acc && neg_product)
+                e.XORIS(R8, R8, 0x8000);
+            u32* nonzero = e.B();
+            e.Bind(zero);
+            if (neg_acc && neg_product)
+                e.LI(R8, 0); // -d - p exactly zero: +0 (round to nearest)
+            e.Bind(nonzero);
+            e.LWZ(R10, R1, 84);
+            e.RLWINM(R10, R10, 0, 14, 14); // FPSCR[FI] of the add
+            e.OR(R9, R9, R10, true);
+            e.STW(R8, CPU, sd);
+            u32* exact2 = e.BC(EQ, true);
+            e.ORI(R4, R4, 0x10); // FPSCR_IXC
+            e.STW(R4, CPU, o.fpscr);
+            e.Bind(exact2);
+            done3 = e.B();
+        }
+        for (u32* b : slow)
+            e.Bind(b);
+        e.MR(R3, CPU);
+        e.LoadImm(R4, inst);
+        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+        e.Bind(done1);
+        e.Bind(done2);
+        e.Bind(done3);
+    }
+
+    // VCVT.F32.S32/U32 Sd, Sm (dyncom's fsito/fuito: the integer rounded once by FPSCR's mode,
+    // IXC when inexact, never denormal), natively for round to nearest: the integer exactly as a
+    // double (2^52 magic), then frsp (round to nearest, FPSCR[FI] when inexact)
+    static bool VfpCvtSupported(u32 inst) {
+        return (inst >> 28) != 0xf && (inst & 0x0fbf0f50) == 0x0eb80a40;
+    }
+
+    void VfpCvt(u32 inst) {
+        const s32 sd = o.extreg + static_cast<s32>(4 * ((Bits(inst, 12, 15) << 1) | Bit(inst, 22)));
+        const s32 sm = o.extreg + static_cast<s32>(4 * ((Bits(inst, 0, 3) << 1) | Bit(inst, 5)));
+        const bool is_signed = Bit(inst, 7);
+        e.LWZ(R4, CPU, o.fpscr);
+        e.ANDIS_(R0, R4, 0x00c0); // RMode
+        u32* slow = e.BC(EQ, false);
+        e.LWZ(R5, CPU, sm);
+        if (is_signed)
+            e.XORIS(R5, R5, 0x8000);
+        e.LIS(R6, 0x4330);
+        e.STW(R6, R1, 80);
+        e.STW(R5, R1, 84);
+        e.STW(R6, R1, 88);
+        e.LoadImm(R7, is_signed ? 0x80000000u : 0u);
+        e.STW(R7, R1, 92);
+        e.LFD(1, R1, 80);
+        e.LFD(2, R1, 88);
+        e.FSUB(3, 1, 2);
+        e.FRSP(3, 3);
+        e.MFFS(4);
+        e.STFD(4, R1, 80);
+        e.STFS(3, R1, 88);
+        e.LWZ(R8, R1, 88);
+        e.STW(R8, CPU, sd);
+        e.LWZ(R9, R1, 84);
+        e.RLWINM(R9, R9, 0, 14, 14, true); // FPSCR[FI]
+        u32* exact = e.BC(EQ, true);
+        e.ORI(R4, R4, 0x10); // FPSCR_IXC
+        e.STW(R4, CPU, o.fpscr);
+        e.Bind(exact);
+        u32* done = e.B();
+        e.Bind(slow);
+        e.MR(R3, CPU);
+        e.LoadImm(R4, inst);
+        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+        e.Bind(done);
+    }
+
+    // VCVT.S32/U32.F32 Sd, Sm toward zero (dyncom's ftosiz/ftouiz: truncation, IXC for a
+    // fraction, IOC from 2^31 up, IDC for a denormal), natively for +-0 and normal inputs below
+    // 2^31 (U32: no sign bit): fctiwz, with IXC from FPSCR[FI]
+    static bool VfpCvtToIntSupported(u32 inst) {
+        return (inst >> 28) != 0xf && (inst & 0x0fbe0fd0) == 0x0ebc0ac0;
+    }
+
+    void VfpCvtToInt(u32 inst) {
+        const s32 sd = o.extreg + static_cast<s32>(4 * ((Bits(inst, 12, 15) << 1) | Bit(inst, 22)));
+        const s32 sm = o.extreg + static_cast<s32>(4 * ((Bits(inst, 0, 3) << 1) | Bit(inst, 5)));
+        const bool is_signed = Bit(inst, 16);
+        std::vector<u32*> slow;
+        e.LWZ(R5, CPU, sm);
+        if (!is_signed) {
+            e.CMPWI(0, R5, 0);
+            slow.push_back(e.BC(LT, true));
+        }
+        e.RLWINM(R0, R5, 0, 1, 31, true);
+        u32* zero = e.BC(EQ, true);
+        e.RLWINM(R6, R5, 9, 24, 31); // exponent 1..157
+        e.ADDI(R6, R6, -1);
+        e.CMPLWI(0, R6, 156);
+        slow.push_back(e.BC(GT, true));
+        e.Bind(zero);
+        e.LFS(1, CPU, sm);
+        e.FCTIWZ(2, 1);
+        e.MFFS(4);
+        e.STFD(4, R1, 80);
+        e.STFD(2, R1, 88);
+        e.LWZ(R8, R1, 92);
+        e.STW(R8, CPU, sd);
+        e.LWZ(R9, R1, 84);
+        e.RLWINM(R9, R9, 0, 14, 14, true); // FPSCR[FI]
+        u32* exact = e.BC(EQ, true);
+        e.LWZ(R4, CPU, o.fpscr);
+        e.ORI(R4, R4, 0x10); // FPSCR_IXC
+        e.STW(R4, CPU, o.fpscr);
+        e.Bind(exact);
+        u32* done = e.B();
+        for (u32* b : slow)
+            e.Bind(b);
+        e.MR(R3, CPU);
+        e.LoadImm(R4, inst);
+        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+        e.Bind(done);
+    }
+
+    // VCMP(E).F32 Sd, Sm / #0: dyncom's vfp_compare on anything but a NaN is an integer compare of
+    // the bit patterns (+-0 equal, no flush, no exceptions) that sets FPSCR NZCV; a NaN goes to
+    // JitVfpCdp (C+V and IOC)
+    static bool VfpCmpSupported(u32 inst) {
+        return (inst >> 28) != 0xf && (inst & 0x0fbe0f50) == 0x0eb40a40;
+    }
+
+    void VfpCmp(u32 inst) {
+        const s32 sd = o.extreg + static_cast<s32>(4 * ((Bits(inst, 12, 15) << 1) | Bit(inst, 22)));
+        const s32 sm = o.extreg + static_cast<s32>(4 * ((Bits(inst, 0, 3) << 1) | Bit(inst, 5)));
+        const bool with_zero = Bit(inst, 16);
+        u32* slow[2] = {nullptr, nullptr};
+        e.LoadImm(R0, 0x7f800000);
+        // ordered key: magnitude, negated for a negative sign (both zeros are 0)
+        const auto key = [this, &slow](u32 reg, u32 k, int i) {
+            e.RLWINM(k, reg, 0, 1, 31);
+            e.CMPLW(0, k, R0);
+            slow[i] = e.BC(GT, true); // NaN
+            e.SRAWI(R9, reg, 31);
+            e.XOR(k, k, R9);
+            e.SUBF(k, R9, k); // k - mask
+        };
+        e.LWZ(R5, CPU, sd);
+        key(R5, R7, 0);
+        if (with_zero) {
+            e.LI(R8, 0);
+        } else {
+            e.LWZ(R6, CPU, sm);
+            key(R6, R8, 1);
+        }
+        e.CMPW(0, R7, R8);
+        e.LoadImm(R10, 0x20000000); // d > m: C
+        u32* set1 = e.BC(GT, true);
+        e.LoadImm(R10, 0x80000000); // d < m: N
+        u32* set2 = e.BC(LT, true);
+        e.LoadImm(R10, 0x60000000); // equal: Z, C
+        e.Bind(set1);
+        e.Bind(set2);
+        e.LWZ(R4, CPU, o.fpscr);
+        e.RLWINM(R4, R4, 0, 4, 31);
+        e.OR(R4, R4, R10);
+        e.STW(R4, CPU, o.fpscr);
+        u32* done = e.B();
+        for (u32* b : slow)
+            if (b)
+                e.Bind(b);
         e.MR(R3, CPU);
         e.LoadImm(R4, inst);
         e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
@@ -908,6 +1993,26 @@ private:
             e.MR(MADDR, OLDBASE);
         else
             e.SUBF(MADDR, R10, OLDBASE);
+        std::vector<u32*> slow;
+        u32* done = nullptr;
+        if (g_fast_ldm && words >= 2) {
+            FastRunCheck(words, slow);
+            for (u32 i = 0; i < words; i++) {
+                const s32 slot = o.extreg + static_cast<s32>(4 * (first + i));
+                if (load) {
+                    e.LWBRX(R8, R0, R6);
+                    e.STW(R8, CPU, slot);
+                } else {
+                    e.LWZ(R8, CPU, slot);
+                    e.STWBRX(R8, R0, R6);
+                }
+                if (i + 1 < words)
+                    e.ADDI(R6, R6, 4);
+            }
+            done = e.B();
+            for (u32* b : slow)
+                e.Bind(b);
+        }
         for (u32 i = 0; i < words; i++) {
             e.MR(R5, MADDR);
             const s32 slot = o.extreg + static_cast<s32>(4 * (first + i));
@@ -920,6 +2025,8 @@ private:
             }
             e.ADDI(MADDR, MADDR, 4);
         }
+        if (done)
+            e.Bind(done);
         if (!vldr && w) {
             e.LoadImm(R10, imm32);
             if (u)
@@ -950,15 +2057,56 @@ private:
     void StoreReg(u32 src, u32 r) {
         Store(src, r);
     }
+    // C8h (jitfwd): a guest register's cached host register as a source operand (pinned while
+    // the instruction runs; the caller restores `pinned`), or tmp loaded the usual way
+    bool Fwd() const {
+        return g_fwd && caching;
+    }
+    // (pin = false: used right away, before any other cache operation; LDM/STM lists are too
+    // long to pin every register)
+    u32 Src(u32 r, u32 pc, u32 tmp, bool pin = true) {
+        if (!Fwd() || r == 15) {
+            LoadReg(tmp, r, pc);
+            return tmp;
+        }
+        const u32 h = HostReg(r, true);
+        if (!recording && pin)
+            pinned |= 1u << r;
+        return h;
+    }
+    // ...and as the destination: written directly (marked dirty), or tmp for Done to store
+    u32 Dst(u32 g, u32 tmp, bool load = false, bool pin = true) {
+        if (!Fwd())
+            return tmp;
+        const u32 h = HostReg(g, load);
+        if (!recording) {
+            dirty[g] = true;
+            if (pin)
+                pinned |= 1u << g;
+        }
+        return h;
+    }
+    void Done(u32 g, u32 reg) {
+        if (!Fwd())
+            Store(reg, g);
+    }
     void StoreNZ(u32 result) {
-        e.RLWINM(R0, result, 1, 31, 31);
-        Store(R0, F_N);
-        e.CNTLZW(R0, result);
-        e.SRWI(R0, R0, 5);
-        Store(R0, F_Z);
+        const u32 pin_save = pinned;
+        const u32 n = Dst(F_N, R0);
+        e.RLWINM(n, result, 1, 31, 31);
+        Done(F_N, n);
+        const u32 z = Dst(F_Z, R0);
+        e.CNTLZW(z, result);
+        e.SRWI(z, z, 5);
+        Done(F_Z, z);
+        pinned = pin_save;
     }
     // Carry flag (0/1) -> XER[CA]
     void CarryIn() {
+        if (Fwd()) {
+            e.ADDIC(R0, HostReg(F_C, true), -1);
+            return;
+        }
         Load(F_C, R0);
         e.ADDIC(R0, R0, -1);
     }
@@ -1073,6 +2221,22 @@ private:
             VfpFast(inst);
             return;
         }
+        if (g_vfp_cmp && Supported(inst) && VfpCmpSupported(inst)) {
+            VfpCmp(inst);
+            return;
+        }
+        if (g_vfp_mla && Supported(inst) && VfpMlaSupported(inst)) {
+            VfpMla(inst);
+            return;
+        }
+        if (g_vfp_cvt && Supported(inst) && VfpCvtSupported(inst)) {
+            VfpCvt(inst);
+            return;
+        }
+        if (g_vfp_cvt && Supported(inst) && VfpCvtToIntSupported(inst)) {
+            VfpCvtToInt(inst);
+            return;
+        }
         if (g_vfp_move && Supported(inst) && VfpMoveSupported(inst)) {
             VfpMove(inst);
             return;
@@ -1111,7 +2275,9 @@ private:
     }
 
     /// The shifter operand into out, and its carry-out into carry when wanted.
-    void ShifterOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 carry) {
+    /// Operand 2 of a data-processing instruction; returns the register holding it (`out`, or
+    /// with jitfwd the cached register of an unshifted Rm)
+    u32 ShifterOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 carry) {
         if (Bit(inst, 25)) {
             const u32 imm8 = Bits(inst, 0, 7), rot = Bits(inst, 8, 11) * 2;
             const u32 value = rot ? (imm8 >> rot) | (imm8 << (32 - rot)) : imm8;
@@ -1122,56 +2288,59 @@ private:
                 else
                     e.LI(carry, value >> 31);
             }
-            return;
+            return out;
         }
         const u32 type = Bits(inst, 5, 6), amount = Bits(inst, 7, 11);
-        LoadReg(R7, Bits(inst, 0, 3), pc);
+        const u32 src = Src(Bits(inst, 0, 3), pc, R7);
         switch (type) {
         case 0: // LSL
             if (amount == 0) {
-                e.MR(out, R7);
                 if (want_carry)
                     Load(F_C, carry);
+                if (Fwd())
+                    return src;
+                e.MR(out, src);
             } else {
                 if (want_carry)
-                    e.RLWINM(carry, R7, amount, 31, 31);
-                e.SLWI(out, R7, amount);
+                    e.RLWINM(carry, src, amount, 31, 31);
+                e.SLWI(out, src, amount);
             }
             break;
         case 1: // LSR (#0 means 32)
             if (amount == 0) {
                 if (want_carry)
-                    e.SRWI(carry, R7, 31);
+                    e.SRWI(carry, src, 31);
                 e.LI(out, 0);
             } else {
                 if (want_carry)
-                    e.RLWINM(carry, R7, (33 - amount) & 31, 31, 31);
-                e.SRWI(out, R7, amount);
+                    e.RLWINM(carry, src, (33 - amount) & 31, 31, 31);
+                e.SRWI(out, src, amount);
             }
             break;
         case 2: // ASR (#0 means 32)
             if (want_carry) {
                 if (amount == 0)
-                    e.SRWI(carry, R7, 31);
+                    e.SRWI(carry, src, 31);
                 else
-                    e.RLWINM(carry, R7, (33 - amount) & 31, 31, 31);
+                    e.RLWINM(carry, src, (33 - amount) & 31, 31, 31);
             }
-            e.SRAWI(out, R7, amount == 0 ? 31 : amount);
+            e.SRAWI(out, src, amount == 0 ? 31 : amount);
             break;
         case 3: // ROR (#0 means RRX)
             if (amount == 0) {
                 Load(F_C, R0);
                 if (want_carry)
-                    e.ANDI_(carry, R7, 1);
-                e.SRWI(out, R7, 1);
+                    e.ANDI_(carry, src, 1);
+                e.SRWI(out, src, 1);
                 e.RLWIMI(out, R0, 31, 0, 0);
             } else {
                 if (want_carry)
-                    e.RLWINM(carry, R7, (33 - amount) & 31, 31, 31);
-                e.ROTRWI(out, R7, amount);
+                    e.RLWINM(carry, src, (33 - amount) & 31, 31, 31);
+                e.ROTRWI(out, src, amount);
             }
             break;
         }
+        return out;
     }
 
     void DataProcessing(u32 inst, u32 pc) {
@@ -1181,111 +2350,238 @@ private:
         const bool logical = opcode == 0 || opcode == 1 || opcode == 8 || opcode == 9 ||
                              opcode >= 12;
         const bool writes_rd = opcode < 8 || opcode > 11;
-        // r4 = Rn, r5 = operand 2, r6 = shifter carry, r8 = result, r6/r9 = C/V
-        ShifterOperand(inst, pc, R5, logical && s, R6);
-        if (opcode != 13 && opcode != 15)
-            LoadReg(R4, rn, pc);
+        const bool uses_rn = opcode != 13 && opcode != 15;
+        const u32 pin_save = pinned;
+        // r4 = Rn, r5 = operand 2, r6 = shifter carry, r8 = result, r6/r9 = C/V; with jitfwd
+        // the cached registers instead, and the result straight into Rd's unless the V flag
+        // still needs the operands afterwards
+        const bool direct = Fwd() && writes_rd && rd != 15 && !(s && !logical);
+        u32 res = R8;
+        if (direct) {
+            const bool rd_read = (uses_rn && rd == rn) || (!Bit(inst, 25) && rd == Bits(inst, 0, 3));
+            res = Dst(rd, R8, rd_read);
+        }
+        // Logical S: the shifter carry goes straight into C's register
+        const u32 carry = logical && s ? Dst(F_C, R6, true) : R6;
+        const u32 b = ShifterOperand(inst, pc, (opcode == 13 && Bit(inst, 25)) ? res : R5,
+                                     logical && s, carry);
+        const u32 a = uses_rn ? Src(rn, pc, R4) : R4;
 
         switch (opcode) {
-        case 0: case 8: e.AND(R8, R4, R5); break;
-        case 1: case 9: e.XOR(R8, R4, R5); break;
-        case 12: e.OR(R8, R4, R5); break;
-        case 13: e.MR(R8, R5); break;
-        case 14: e.ANDC(R8, R4, R5); break;
-        case 15: e.NOT(R8, R5); break;
-        case 4: case 11: e.ADDC(R8, R4, R5); break;         // ADD, CMN
-        case 5: CarryIn(); e.ADDE(R8, R4, R5); break;       // ADC
-        case 2: case 10: e.SUBFC(R8, R5, R4); break;        // SUB, CMP: r4 - r5
-        case 6: CarryIn(); e.SUBFE(R8, R5, R4); break;      // SBC: r4 + ~r5 + C
-        case 3: e.SUBFC(R8, R4, R5); break;                 // RSB: r5 - r4
-        case 7: CarryIn(); e.SUBFE(R8, R4, R5); break;      // RSC
+        case 0: case 8: e.AND(res, a, b); break;
+        case 1: case 9: e.XOR(res, a, b); break;
+        case 12: e.OR(res, a, b); break;
+        case 13:
+            if (res != b)
+                e.MR(res, b);
+            break;
+        case 14: e.ANDC(res, a, b); break;
+        case 15: e.NOT(res, b); break;
+        case 4: case 11: e.ADDC(res, a, b); break;         // ADD, CMN
+        case 5: CarryIn(); e.ADDE(res, a, b); break;       // ADC
+        case 2: case 10: e.SUBFC(res, b, a); break;        // SUB, CMP: a - b
+        case 6: CarryIn(); e.SUBFE(res, b, a); break;      // SBC: a + ~b + C
+        case 3: e.SUBFC(res, a, b); break;                 // RSB: b - a
+        case 7: CarryIn(); e.SUBFE(res, a, b); break;      // RSC
         }
         if (s) {
             if (!logical) {
-                CarryOut(R6);
+                const u32 c = Dst(F_C, R6);
+                CarryOut(c);
+                Done(F_C, c);
                 // V: additions ((a ^ r) & (b ^ r)), subtractions ((a ^ b) & (a ^ r)), a = minuend
                 const bool add = opcode == 4 || opcode == 5 || opcode == 11;
                 const bool reverse = opcode == 3 || opcode == 7;
-                const u32 a = reverse ? R5 : R4, b = reverse ? R4 : R5;
+                const u32 x = reverse ? b : a, y = reverse ? a : b;
                 if (add) {
-                    e.XOR(R9, R4, R8);
-                    e.XOR(R10, R5, R8);
+                    e.XOR(R9, a, res);
+                    e.XOR(R10, b, res);
                 } else {
-                    e.XOR(R9, a, b);
-                    e.XOR(R10, a, R8);
+                    e.XOR(R9, x, y);
+                    e.XOR(R10, x, res);
                 }
                 e.AND(R9, R9, R10);
-                e.SRWI(R9, R9, 31);
-                Store(R9, F_V);
+                const u32 v = Dst(F_V, R9);
+                e.SRWI(v, R9, 31);
+                Done(F_V, v);
+            } else {
+                Done(F_C, carry);
             }
-            StoreNZ(R8);
-            Store(R6, F_C);
+            StoreNZ(res);
         }
-        if (writes_rd)
-            StoreReg(R8, rd);
+        if (writes_rd && !direct)
+            StoreReg(res, rd);
+        pinned = pin_save;
     }
 
-    // Address in r5 -> value in r8 (width 4/2/1, zero-extended); clobbers r0, r3-r12
-    void EmitRead(u32 width, u32 pc) {
-        e.RLWINM(R6, R5, 22, 10, 29);
+    // C1 (battery key jitldm): one check for a run of `words` word transfers from MADDR: aligned,
+    // inside one page, page mapped -> r6 = host address of the first word. Else the branches in
+    // `slow`, bound by the caller to the per-word path (EmitRead/EmitWrite, the same checks per
+    // word). Clobbers r0, r6, r7.
+    // fmcount (C4 step 1): g_fm_counts[addr >> 17] += words, inline (r6, r7; no CR change; not
+    // r0: addi reads it as 0)
+    void FmCount(u32 addr, u32 words) {
+        if (!g_fmcount)
+            return;
+        e.LoadImm(R7, static_cast<u32>(reinterpret_cast<std::uintptr_t>(g_fm_counts)));
+        e.RLWINM(R6, addr, 32 - 15, 15, 29); // (addr >> 17) * 4
+        e.ADD(R7, R7, R6);
+        e.LWZ(R6, R7, 0);
+        e.ADDI(R6, R6, static_cast<s32>(words));
+        e.STW(R6, R7, 0);
+    }
+
+    void FastRunCheck(u32 words, std::vector<u32*>& slow) {
+        FmCount(MADDR, words);
+        if (g_sched_lookup) {
+            // jitsched: the page-table load first, the other checks while it is in flight, the
+            // pointer tested in cr1 (cr0 holds the alignment / page-span tests)
+            e.RLWINM(R6, MADDR, 22, 10, 29);
+            e.LWZX(R6, PAGES, R6);
+            e.ANDI_(R0, MADDR, 3);
+            e.ADDI(R7, MADDR, static_cast<s32>(4 * (words - 1)));
+            slow.push_back(e.BC(EQ, false));
+            e.XOR(R0, R7, MADDR);
+            e.CMPWI(1, R6, 0);
+            e.CMPLWI(0, R0, 0x1000);
+            slow.push_back(e.BC(EQ, true, 1));
+            slow.push_back(e.BC(LT, false));
+            e.RLWINM(R7, MADDR, 0, 20, 31);
+            e.ADD(R6, R6, R7);
+            return;
+        }
+        e.ANDI_(R0, MADDR, 3);
+        slow.push_back(e.BC(EQ, false));
+        e.ADDI(R7, MADDR, static_cast<s32>(4 * (words - 1)));
+        e.XOR(R0, R7, MADDR);
+        e.CMPLWI(0, R0, 0x1000);
+        slow.push_back(e.BC(LT, false));
+        e.RLWINM(R6, MADDR, 22, 10, 29);
         e.LWZX(R6, PAGES, R6);
         e.CMPWI(0, R6, 0);
-        u32* slow1 = e.BC(EQ, true);
-        u32* slow2 = nullptr;
+        slow.push_back(e.BC(EQ, true));
+        e.RLWINM(R7, MADDR, 0, 20, 31);
+        e.ADD(R6, R6, R7);
+    }
+
+    // Address in r5 -> value in dst (default r8; width 4/2/1, zero-extended); clobbers r0, r3-r12
+    // (a dst among the cached registers survives the slow path's call: they are callee-saved)
+    // Page-table lookup + alignment check for an access at r5: r6 = page pointer, r7 = offset;
+    // branches to the slow path returned in slow1/slow2 (slow2 only for width > 1)
+    void LookupChecks(u32 width, u32*& slow1, u32*& slow2) {
+        slow2 = nullptr;
+        FmCount(R5, 1);
+        e.RLWINM(R6, R5, 22, 10, 29);
+        e.LWZX(R6, PAGES, R6);
+        if (g_sched_lookup) {
+            // jitsched: alignment + offset while the page-table load is in flight, pointer in cr1
+            if (width > 1)
+                e.ANDI_(R0, R5, width - 1);
+            e.RLWINM(R7, R5, 0, 20, 31);
+            e.CMPWI(1, R6, 0);
+            if (width > 1)
+                slow2 = e.BC(EQ, false);
+            slow1 = e.BC(EQ, true, 1);
+            return;
+        }
+        e.CMPWI(0, R6, 0);
+        slow1 = e.BC(EQ, true);
         if (width > 1) {
             e.ANDI_(R0, R5, width - 1);
             slow2 = e.BC(EQ, false);
         }
         e.RLWINM(R7, R5, 0, 20, 31);
+    }
+
+    // C4 fastmem (window on): one rlwinm. tests the alignment bits and the two top address bits
+    // (rotated into the low bits; the window covers 0-0x3FFFFFFF), r6 = window base (128 KB-aligned:
+    // one lis). The access is then base + address; an unmapped block faults (DSI -> slow stub).
+    bool FastmemOn(u32 pc) const {
+        return Fastmem::g_base != 0 && !g_fmcount && !g_nofast.count(pc) && (recording || SiteRoom(e.Ptr()));
+    }
+    void FastmemCheck(u32 width, u32*& slow1, u32*& slow2) {
+        e.RLWINM(R0, R5, 2, width == 4 ? 28 : width == 2 ? 29 : 30, 31, true);
+        slow1 = e.BC(EQ, false);
+        slow2 = nullptr;
+        e.LoadImm(R6, Fastmem::g_base);
+    }
+
+    void EmitRead(u32 width, u32 pc, u32 dst = R8) {
+        u32 *slow1, *slow2;
+        const bool fm = FastmemOn(pc);
+        u32 rb = R7;
+        if (fm) {
+            FastmemCheck(width, slow1, slow2);
+            rb = R5;
+        } else {
+            LookupChecks(width, slow1, slow2);
+        }
+        u32* const site = fm && !recording ? e.Ptr() : nullptr;
         if (width == 4)
-            e.LWBRX(R8, R6, R7);
+            e.LWBRX(dst, R6, rb);
         else if (width == 2)
-            e.LHBRX(R8, R6, R7);
+            e.LHBRX(dst, R6, rb);
         else
-            e.LBZX(R8, R6, R7);
+            e.LBZX(dst, R6, rb);
+        if (Deferrable()) {
+            cold.push_back(Cold{{slow1, slow2}, e.Ptr(), pc, width, false, dst, site});
+            return;
+        }
         u32* done = e.B();
+        const u32* slow_from = e.Ptr();
         e.Bind(slow1);
         if (slow2)
             e.Bind(slow2);
+        if (site)
+            SiteAdd(site, e.Ptr(), pc);
         SetPC(pc);
         e.MR(R3, CPU);
         e.MR(R4, R5);
         e.CallAbs(width == 4   ? reinterpret_cast<const void*>(&Read32)
                   : width == 2 ? reinterpret_cast<const void*>(&Read16)
                                : reinterpret_cast<const void*>(&Read8));
-        e.MR(R8, R3);
+        e.MR(dst, R3);
+        SlowFrom(slow_from);
         e.Bind(done);
     }
 
-    // Address in r5, value in r8
-    void EmitWrite(u32 width, u32 pc) {
-        e.RLWINM(R6, R5, 22, 10, 29);
-        e.LWZX(R6, PAGES, R6);
-        e.CMPWI(0, R6, 0);
-        u32* slow1 = e.BC(EQ, true);
-        u32* slow2 = nullptr;
-        if (width > 1) {
-            e.ANDI_(R0, R5, width - 1);
-            slow2 = e.BC(EQ, false);
+    // Address in r5, value in src (default r8)
+    void EmitWrite(u32 width, u32 pc, u32 src = R8) {
+        u32 *slow1, *slow2;
+        const bool fm = FastmemOn(pc);
+        u32 rb = R7;
+        if (fm) {
+            FastmemCheck(width, slow1, slow2);
+            rb = R5;
+        } else {
+            LookupChecks(width, slow1, slow2);
         }
-        e.RLWINM(R7, R5, 0, 20, 31);
+        u32* const site = fm && !recording ? e.Ptr() : nullptr;
         if (width == 4)
-            e.STWBRX(R8, R6, R7);
+            e.STWBRX(src, R6, rb);
         else if (width == 2)
-            e.STHBRX(R8, R6, R7);
+            e.STHBRX(src, R6, rb);
         else
-            e.STBX(R8, R6, R7);
+            e.STBX(src, R6, rb);
+        if (Deferrable()) {
+            cold.push_back(Cold{{slow1, slow2}, e.Ptr(), pc, width, true, src, site});
+            return;
+        }
         u32* done = e.B();
+        const u32* slow_from = e.Ptr();
         e.Bind(slow1);
         if (slow2)
             e.Bind(slow2);
+        if (site)
+            SiteAdd(site, e.Ptr(), pc);
         SetPC(pc);
         e.MR(R3, CPU);
         e.MR(R4, R5);
-        e.MR(R5, R8);
+        e.MR(R5, src);
         e.CallAbs(width == 4   ? reinterpret_cast<const void*>(&Write32)
                   : width == 2 ? reinterpret_cast<const void*>(&Write16)
                                : reinterpret_cast<const void*>(&Write8));
+        SlowFrom(slow_from);
         e.Bind(done);
     }
 
@@ -1293,53 +2589,82 @@ private:
     void Address(u32 inst, u32 pc, bool have_offset_reg, u32 imm_offset) {
         const bool p = Bit(inst, 24), u = Bit(inst, 23), w = Bit(inst, 21);
         const u32 rn = Bits(inst, 16, 19);
-        // Rn = PC reads the word-aligned PC + 8
+        // Rn = PC reads the word-aligned PC + 8; with jitfwd the base is Rn's cached register and
+        // an immediate offset (12 bits) goes into one addi
+        u32 base = R4;
         if (rn == 15)
             e.LoadImm(R4, (pc & ~3u) + 8);
         else
-            Load(rn, R4);
-        if (!have_offset_reg)
+            base = Src(rn, pc, R4);
+        const bool imm_add = Fwd() && !have_offset_reg;
+        if (!have_offset_reg && !imm_add)
             e.LoadImm(R10, imm_offset);
         const auto apply = [&](u32 dst) {
-            if (u)
-                e.ADD(dst, R4, R10);
+            if (imm_add)
+                e.ADDI(dst, base, u ? static_cast<s32>(imm_offset) : -static_cast<s32>(imm_offset));
+            else if (u)
+                e.ADD(dst, base, R10);
             else
-                e.SUBF(dst, R10, R4);
+                e.SUBF(dst, R10, base);
         };
         if (p) {
             apply(R5);
             if (w)
                 StoreReg(R5, rn);
         } else {
-            e.MR(R5, R4);
+            e.MR(R5, base);
             apply(R9);
             StoreReg(R9, rn);
         }
     }
 
+    // C2a (battery key jitldcount): run-time count of single loads/stores by base register: SP,
+    // PC (literal), another register first used as a base in this region, or one used before
+    // (a page-pointer reuse candidate); x2 for loads/stores. Clobbers r11, r12.
+    u32 base_seen = 0;
+    void CountLdSt(u32 inst) {
+        const u32 rn = Bits(inst, 16, 19);
+        const u32 kind = rn == 13 ? 0 : rn == 15 ? 1 : (base_seen & (1u << rn)) ? 3 : 2;
+        base_seen |= 1u << rn;
+        if (!g_ldst_count || recording)
+            return;
+        const u32 k = kind * 2 + (Bit(inst, 20) ? 0 : 1);
+        e.LoadImm(R11, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&g_ldst_runs[k])));
+        e.LWZ(R12, R11, 0);
+        e.ADDI(R12, R12, 1);
+        e.STW(R12, R11, 0);
+    }
+
     void LoadStore(u32 inst, u32 pc) {
         const bool reg = Bit(inst, 25), byte = Bit(inst, 22), load = Bit(inst, 20);
         const u32 rd = Bits(inst, 12, 15);
+        const u32 pin_save = pinned;
+        CountLdSt(inst);
         if (reg) {
             // Scaled register offset (dyncom's LnSWoUB(Scaled*)): no carry out
             const u32 type = Bits(inst, 5, 6), amount = Bits(inst, 7, 11);
-            Load(Bits(inst, 0, 3), R7);
+            const u32 rm = Bits(inst, 0, 3);
+            u32 m = R7;
+            if (Fwd() && rm != 15)
+                m = Src(rm, pc, R7);
+            else
+                Load(rm, R7);
             switch (type) {
-            case 0: e.SLWI(R10, R7, amount); break;
+            case 0: e.SLWI(R10, m, amount); break;
             case 1:
                 if (amount == 0)
                     e.LI(R10, 0);
                 else
-                    e.SRWI(R10, R7, amount);
+                    e.SRWI(R10, m, amount);
                 break;
-            case 2: e.SRAWI(R10, R7, amount == 0 ? 31 : amount); break;
+            case 2: e.SRAWI(R10, m, amount == 0 ? 31 : amount); break;
             case 3:
                 if (amount == 0) {
                     Load(F_C, R0);
-                    e.SRWI(R10, R7, 1);
+                    e.SRWI(R10, m, 1);
                     e.RLWIMI(R10, R0, 31, 0, 0);
                 } else {
-                    e.ROTRWI(R10, R7, amount);
+                    e.ROTRWI(R10, m, amount);
                 }
                 break;
             }
@@ -1348,22 +2673,32 @@ private:
             Address(inst, pc, false, Bits(inst, 0, 11));
         }
         if (load) {
-            EmitRead(byte ? 1 : 4, pc);
-            if (rd == 15) {
-                e.ANDI_(R4, R8, 1);
-                e.STW(R4, CPU, o.t);
-                e.RLWINM(R8, R8, 0, 0, 30);
+            if (rd != 15 && Fwd()) {
+                // Straight into Rd's register (written after Rn's writeback, as before)
+                EmitRead(byte ? 1 : 4, pc, Dst(rd, R8));
+            } else {
+                EmitRead(byte ? 1 : 4, pc);
+                if (rd == 15) {
+                    e.ANDI_(R4, R8, 1);
+                    e.STW(R4, CPU, o.t);
+                    e.RLWINM(R8, R8, 0, 0, 30);
+                }
+                StoreReg(R8, rd);
             }
-            StoreReg(R8, rd);
+        } else if (rd != 15 && Fwd()) {
+            EmitWrite(byte ? 1 : 4, pc, Src(rd, pc, R8)); // read after writeback, as dyncom does
         } else {
             Load(rd, R8); // read after writeback, as dyncom does
             EmitWrite(byte ? 1 : 4, pc);
         }
+        pinned = pin_save;
     }
 
     void ExtraLoadStore(u32 inst, u32 pc) {
         const bool imm = Bit(inst, 22), load = Bit(inst, 20);
         const u32 sh = Bits(inst, 5, 6), rd = Bits(inst, 12, 15);
+        const u32 pin_save = pinned;
+        CountLdSt(inst);
         if (imm) {
             Address(inst, pc, false, (Bits(inst, 8, 11) << 4) | Bits(inst, 0, 3));
         } else {
@@ -1371,16 +2706,21 @@ private:
             Address(inst, pc, true, 0);
         }
         if (load) {
-            EmitRead(sh == 2 ? 1 : 2, pc);
+            const u32 v = rd != 15 && Fwd() ? Dst(rd, R8) : R8;
+            EmitRead(sh == 2 ? 1 : 2, pc, v);
             if (sh == 2)
-                e.EXTSB(R8, R8);
+                e.EXTSB(v, v);
             else if (sh == 3)
-                e.EXTSH(R8, R8);
-            StoreReg(R8, rd);
+                e.EXTSH(v, v);
+            if (v == R8)
+                StoreReg(R8, rd);
+        } else if (rd != 15 && Fwd()) {
+            EmitWrite(2, pc, Src(rd, pc, R8));
         } else {
             Load(rd, R8);
             EmitWrite(2, pc);
         }
+        pinned = pin_save;
     }
 
     // LDM/STM (dyncom: address and writeback first, then the transfers)
@@ -1394,29 +2734,90 @@ private:
         else
             e.ADDI(MADDR, OLDBASE, p ? -bytes : -bytes + 4);
         if (w) {
-            e.ADDI(R4, OLDBASE, u ? bytes : -bytes);
-            StoreReg(R4, rn);
+            const u32 wb = rn != 15 ? Dst(rn, R4, false, false) : R4;
+            e.ADDI(wb, OLDBASE, u ? bytes : -bytes);
+            if (wb == R4)
+                StoreReg(R4, rn);
         }
+        // C1: the whole list in one page -> straight byte-reversed loads/stores. Both paths make
+        // the same register-cache operations in the same order, so they end in the same state.
+        const bool fast = g_fast_ldm && !recording && bytes >= 8;
+        std::vector<u32*> slow;
+        u32* done = nullptr;
+        CacheState after{};
+        if (fast) {
+            const CacheState before = SaveCache();
+            FastRunCheck(static_cast<u32>(bytes / 4), slow);
+            for (u32 i = 0; i < 16; i++) {
+                if (!Bit(list, i))
+                    continue;
+                if (load) {
+                    // jitfwd: straight into the register's cached copy (same cache operations as
+                    // the slow path below)
+                    const u32 v = i != 15 ? Dst(i, R8, false, false) : R8;
+                    e.LWBRX(v, R0, R6);
+                    if (i == 15) {
+                        e.ANDI_(R4, R8, 1);
+                        e.STW(R4, CPU, o.t);
+                        e.RLWINM(R8, R8, 0, 0, 30);
+                    }
+                    if (v == R8)
+                        StoreReg(R8, i);
+                } else {
+                    u32 v = R8;
+                    if (i == rn)
+                        v = Fwd() ? OLDBASE : (e.MR(R8, OLDBASE), R8);
+                    else if (Fwd() && i != 15)
+                        v = Src(i, pc, R8, false);
+                    else
+                        Load(i, R8);
+                    e.STWBRX(v, R0, R6);
+                }
+                e.ADDI(R6, R6, 4);
+            }
+            after = SaveCache();
+            done = e.B();
+            for (u32* b : slow)
+                e.Bind(b);
+            RestoreCache(before);
+        }
+        const u32* slow_from = e.Ptr();
+        const bool outer_slow = fast && !in_slow;
+        if (outer_slow)
+            in_slow = true;
         for (u32 i = 0; i < 16; i++) {
             if (!Bit(list, i))
                 continue;
             e.MR(R5, MADDR);
             if (load) {
-                EmitRead(4, pc);
+                const u32 v = i != 15 ? Dst(i, R8, false, false) : R8;
+                EmitRead(4, pc, v);
                 if (i == 15) {
                     e.ANDI_(R4, R8, 1);
                     e.STW(R4, CPU, o.t);
                     e.RLWINM(R8, R8, 0, 0, 30);
                 }
-                StoreReg(R8, i);
+                if (v == R8)
+                    StoreReg(R8, i);
             } else {
+                u32 v = R8;
                 if (i == rn)
-                    e.MR(R8, OLDBASE);
+                    v = Fwd() ? OLDBASE : (e.MR(R8, OLDBASE), R8);
+                else if (Fwd() && i != 15)
+                    v = Src(i, pc, R8, false);
                 else
                     Load(i, R8);
-                EmitWrite(4, pc);
+                EmitWrite(4, pc, v);
             }
             e.ADDI(MADDR, MADDR, 4);
+        }
+        if (fast) {
+            ASSERT_MSG(SaveCache() == after, "JIT: LDM/STM paths left different cache states");
+            if (outer_slow) {
+                in_slow = false;
+                SlowFrom(slow_from);
+            }
+            e.Bind(done);
         }
     }
 
@@ -1486,6 +2887,34 @@ std::string TimeReport() {
     }
     std::fill(std::begin(s.one_calls), std::end(s.one_calls), 0u);
     std::fill(std::begin(s.one_ticks), std::end(s.one_ticks), 0u);
+    // vfp-cdp by operation: .s/.d, then the VFPv2 name (opc = bits 23,21,20; bit 6)
+    static const char* base[8][2] = {{"vmla", "vmls"}, {"vnmls", "vnmla"}, {"vmul", "vnmul"},
+                                     {"vadd", "vsub"}, {"vdiv", "?"},       {"?", "?"},
+                                     {"?", "?"},       {"ext", "ext"}};
+    out += fmt::format("; vfp-cdp ops: fast-op fallbacks zero={} denormal={} inf/nan={} vector={} result={};",
+                       s.cdp_why[0], s.cdp_why[1], s.cdp_why[2], s.cdp_why[3], s.cdp_why[4]);
+    std::fill(std::begin(s.cdp_why), std::end(s.cdp_why), 0u);
+    out += fmt::format(" vmla-family factor-zero={} acc-zero={} normal={} other={};", s.cdp_mla[0],
+                       s.cdp_mla[1], s.cdp_mla[2], s.cdp_mla[3]);
+    std::fill(std::begin(s.cdp_mla), std::end(s.cdp_mla), 0u);
+    for (u32 n = 0; n < 8; n++) {
+        u32 best = 0;
+        for (u32 i = 1; i < 1024; i++)
+            if (s.cdp_ticks[i] > s.cdp_ticks[best])
+                best = i;
+        if (!s.cdp_calls[best])
+            break;
+        const u32 opc = (best >> 6) & 7;
+        out += fmt::format(" {}{}.{}={}x{:.0f}({:.1f}%)", base[opc][(best >> 5) & 1],
+                           opc == 7 ? fmt::format("{:x}/{}", (best >> 1) & 0xf, best & 1) : "",
+                           (best >> 9) ? "d" : "s", s.cdp_calls[best],
+                           double(s.cdp_ticks[best]) / s.cdp_calls[best],
+                           100.0 * s.cdp_ticks[best] / arm);
+        s.cdp_ticks[best] = 0;
+        s.cdp_calls[best] = 0;
+    }
+    std::fill(std::begin(s.cdp_calls), std::end(s.cdp_calls), 0u);
+    std::fill(std::begin(s.cdp_ticks), std::end(s.cdp_ticks), 0u);
     s.arm_ticks = s.region_ticks = 0;
     return out;
 }
@@ -1574,6 +3003,47 @@ static void RunFpExactTest(ARMul_State& cpu) {
                      names[k], fpscr, tested, mismatches, skipped, Tick() - t0, first);
         }
     }
+    // JitVmlaNormal vs dyncom: the four VMLA ops, wide and narrow exponents, near-cancellation
+    for (const u32 fpscr : {0u, 0x03000000u}) {
+        for (int k = 0; k < 4; k++) {
+            u32 tested = 0, mismatches = 0, declined = 0;
+            std::string first;
+            for (u32 i = 0; i < 200000; i++) {
+                const u32 r = rnd();
+                const u32 wide = 1u + (rnd() % 254u), narrow = 100u + (rnd() % 55u);
+                const u32 n = (rnd() & 0x807fffffu) | (((r & 1) ? wide : narrow) << 23);
+                const u32 m = (rnd() & 0x807fffffu) | ((100u + (rnd() % 55u)) << 23);
+                u32 d = (rnd() & 0x807fffffu) | ((1u + (rnd() % 254u)) << 23);
+                if (r & 2) { // d close to -(n*m) or +(n*m): cancellation in the add
+                    const u32 p = AsU(AsF(n) * AsF(m));
+                    if (Normal(p))
+                        d = (p ^ ((r & 4) ? 0x80000000u : 0u)) + ((rnd() % 5u) - 2u);
+                }
+                if (!Normal(d))
+                    continue;
+                cpu.ExtReg[0] = d;
+                cpu.ExtReg[1] = n;
+                cpu.ExtReg[2] = m;
+                cpu.VFP[VFP_FPSCR] = fpscr;
+                if (!JitVmlaNormal(&cpu, encodings[k])) {
+                    declined++;
+                    continue;
+                }
+                const u32 fast = cpu.ExtReg[0], fast_fpscr = cpu.VFP[VFP_FPSCR];
+                cpu.ExtReg[0] = d;
+                cpu.VFP[VFP_FPSCR] = fpscr;
+                JitVfpCdp(&cpu, encodings[k]);
+                tested++;
+                if (fast != cpu.ExtReg[0] || fast_fpscr != cpu.VFP[VFP_FPSCR]) {
+                    if (mismatches++ < 3)
+                        first += fmt::format(" d={:08x} n={:08x} m={:08x} dyn={:08x}/{:08x} fast={:08x}/{:08x}", d, n,
+                                             m, cpu.ExtReg[0], cpu.VFP[VFP_FPSCR], fast, fast_fpscr);
+                }
+            }
+            LOG_INFO(Core_ARM11, "FPTEST {}(JitVmlaNormal) fpscr={:08x} tested={} mismatches={} declined={}{}",
+                     names[k], fpscr, tested, mismatches, declined, first);
+        }
+    }
     cpu.ExtReg = saved_ext;
     cpu.VFP[VFP_FPSCR] = saved_fpscr;
 }
@@ -1584,6 +3054,27 @@ Jit::Jit(ARMul_State& cpu_) : cpu(cpu_), slots(SlotCount) {
     code_start = static_cast<u32*>(CodeMemory::Alloc(slice_bytes, "ARM JIT core slice"));
     code_next = code_start;
     code_end = code_start ? code_start + slice_bytes / 4 : nullptr;
+    if (code_start)
+        SiteRegisterSlice(code_start, code_end);
+    if (g_count && code_start && !g_tier2)
+        counts = new CountState;
+    if (g_code_map && code_start) {
+        map_cap = static_cast<u32>(slice_bytes / 512);
+        map_instr_cap = static_cast<u32>(slice_bytes / 32);
+        map = new MapRegion[map_cap];
+        map_instrs = new u32[map_instr_cap];
+        for (auto& j : mapped_jits) {
+            if (!j) {
+                j = this;
+                break;
+            }
+        }
+        WiiUPerf::SetJitClassifier(&ClassifyAny, class_names, ClsCount);
+        LOG_INFO(Core_ARM11, "JIT: code map on ({} regions, {} instructions per flush)", map_cap, map_instr_cap);
+        const Offsets o = MakeOffsets(cpu);
+        LOG_INFO(Core_ARM11, "JIT: state offsets r0={} r15={} n={} z={} c={} v={} t={} extreg={} fpscr={}",
+                 o.reg[0], o.reg[15], o.n, o.z, o.c, o.v, o.t, o.extreg, o.fpscr);
+    }
     EmitDispatcher();
 #if defined(__WIIU__)
     if (g_fptest) {
@@ -1631,6 +3122,15 @@ void Jit::EmitDispatcher() {
     e.BCTR();
     for (u32* b : {to_exit1, to_exit2, to_exit3, to_exit4})
         e.Bind(b);
+    if (!g_tier2) { // C5: back to C++, as Compiler::Epilogue
+        u32 slot = 0;
+        for (u32 g = 0; g < 20; g++) {
+            if (!((g_fixed >> g) & 1))
+                continue;
+            const s32 off = g < 16 ? o.reg[g] : g == 16 ? o.n : g == 17 ? o.z : g == 18 ? o.c : o.v;
+            e.STW(R14 + slot++, CPU, off);
+        }
+    }
     e.SUBF(R3, BUDGET, BUDGET0);
     e.LWZ(R0, R1, FrameSize + 4);
     for (u32 r = R14; r <= R31; r++)
@@ -1640,12 +3140,68 @@ void Jit::EmitDispatcher() {
     e.BLR();
     CodeMemory::EndWrite(start, e.Size());
     dispatcher = start;
+    dispatcher_end = e.Ptr();
     code_next = e.Ptr();
 #endif
 }
 
 Jit::~Jit() {
+    if (counts) {
+        CountFold();
+        CountReport();
+        delete counts;
+    }
+    for (auto& j : mapped_jits)
+        if (j == this)
+            j = nullptr;
+    map_count = 0;
+    delete[] map;
+    delete[] map_instrs;
     CodeMemory::Free(code_start);
+}
+
+// Sampler (interrupt context): where host_pc lies in this core's code, if it does
+bool Jit::Classify(u32 host_pc, int& kind, int& cls, u32& guest) const {
+    const u32* const p = reinterpret_cast<const u32*>(static_cast<std::uintptr_t>(host_pc));
+    if (!map || p < code_start || p >= code_end || (host_pc & 3))
+        return false;
+    cls = -1;
+    guest = 0;
+    if (dispatcher && p >= dispatcher && p < dispatcher_end) {
+        kind = WiiUPerf::JitDispatcher;
+        return true;
+    }
+    const u32 count = map_count;
+    u32 lo = 0, hi = count; // the last region starting at or before p
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (map[mid].code <= p)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0 || p >= map[lo - 1].end) {
+        kind = WiiUPerf::JitArea;
+        return true;
+    }
+    const MapRegion& r = map[lo - 1];
+    guest = r.guest;
+    if (p < r.body) {
+        kind = WiiUPerf::JitEntry;
+    } else if (p >= r.tail) {
+        kind = WiiUPerf::JitExit;
+    } else if (!r.n) {
+        kind = WiiUPerf::JitTier2;
+    } else {
+        const u32 off = static_cast<u32>(p - r.body);
+        u32 i = 0;
+        while (i + 1 < r.n && (map_instrs[r.first + i + 1] >> 8) <= off)
+            i++;
+        kind = WiiUPerf::JitBody;
+        cls = static_cast<int>(map_instrs[r.first + i] & 0xFF);
+        guest = r.guest + 4 * i;
+    }
+    return true;
 }
 
 void Jit::Link(u32* stub, const Slot& target) {
@@ -1659,6 +3215,39 @@ void Jit::Link(u32* stub, const Slot& target) {
     g_stats.links++;
 }
 
+u32 NoFastCount() {
+    return static_cast<u32>(g_nofast.size());
+}
+
+void Jit::FastmemRecompile() {
+    // Patch the queued hot sites in this JIT's slice (each JIT runs this per epoch; entries of
+    // the other slice wait for its JIT). No flush: the rest of the code stays.
+    fm_epoch_seen = g_fm_epoch;
+    const u32 lo = static_cast<u32>(reinterpret_cast<std::uintptr_t>(code_start));
+    const u32 hi = static_cast<u32>(reinterpret_cast<std::uintptr_t>(code_end));
+    bool writing = false;
+    u32 kept = 0;
+    for (u32 i = 0; i < g_nofast_queued; i++) {
+        HotSite& h = g_nofast_queue[i];
+        if (h.site < lo || h.site >= hi) {
+            g_nofast_queue[kept++] = h;
+            continue;
+        }
+        if (!writing) {
+            CodeMemory::BeginWrite();
+            writing = true;
+        }
+        u32* const at = reinterpret_cast<u32*>(static_cast<std::uintptr_t>(h.site));
+        const s32 off = static_cast<s32>(h.stub - h.site);
+        *at = 0x48000000u | (static_cast<u32>(off) & 0x03FFFFFCu); // b stub
+        CodeMemory::EndWrite(at, 4);
+        writing = false;
+        g_nofast.insert(h.pc);
+        g_fm_flushes++; // (now: sites patched)
+    }
+    g_nofast_queued = kept;
+}
+
 void Jit::Flush() {
 #if defined(__WIIU__)
     // The code area may only be written from the codegen core: elsewhere, leave it to the
@@ -1669,8 +3258,12 @@ void Jit::Flush() {
     }
 #endif
     flush_pending = false;
+    CountFold(); // before the code is reused
+    map_count = 0; // before the code is reused
+    map_instr_next = 0;
     pending.clear();
     std::fill(slots.begin(), slots.end(), Slot{});
+    SiteClear(code_start); // this JIT's fastmem sites point into the code being dropped
     code_next = code_start;
     EmitDispatcher();
     g_stats.flushes++;
@@ -1700,10 +3293,26 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     compiler.Prologue(pages);
     u32* const body = e.Ptr();
     e.ADDI(BUDGET, BUDGET, 0); // -n, patched below
+    // I1/I2: this region's run counter (r11/r12 are free at a body entry)
+    CountRegion count_region{};
+    u32 count_id = ~0u;
+    if (counts && counts->regions.size() < CountState::Max) {
+        count_id = static_cast<u32>(counts->regions.size());
+        counts->table[count_id] = 0;
+        e.LoadImm(R11, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&counts->table[count_id])));
+        e.LWZ(R12, R11, 0);
+        e.ADDI(R12, R12, 1);
+        e.STW(R12, R11, 0);
+    }
+    const u32* const counted_from = e.Ptr();
     u32 pc = slot.pc;
     u32 n = 0;
     bool ended = false;
+    u8 end_kind = EndCap;
     bool built_by_tier2 = false;
+    // Code map: each instruction's first word (from the body) and class, while there is room
+    const bool mapping = map && map_count < map_cap && map_instr_next + MaxRegionInstrs <= map_instr_cap;
+    u32* const map_out = mapping ? map_instrs + map_instr_next : nullptr;
 #if defined(__WIIU__)
     if (g_tier2) {
         n = Tier2Compile(cpu, compiler, e, offsets, slot.pc, MaxRegionInstrs);
@@ -1722,11 +3331,15 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
             compiler.pinned = 0;
             compiler.links.clear();
             compiler.to_epilogue.clear();
+            compiler.cold.clear();
         }
     }
 #endif
     while (!ended && n < MaxRegionInstrs) {
         const u32 inst = cpu.memory.Read32(pc);
+        const u32 instr_start = static_cast<u32>(e.Ptr() - body);
+        const u32 slow_before = compiler.slow_words;
+        compiler.cur_index = n;
         Result r = compiler.Instr(inst, pc);
         u32 offset = 0;
         if (r == Result::Unsupported && Compiler::ViaDyncom(inst) &&
@@ -1739,16 +3352,39 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
             const u32 key = (Bits(inst, 20, 27) << 2) | (Bit(inst, 7) << 1) | Bit(inst, 4);
             slot.stop = static_cast<u16>(key ? key : 1);
             g_stats.stop_example[slot.stop] = inst;
+            end_kind = EndUnsupported;
             break;
+        }
+        if (map_out)
+            map_out[n] = (instr_start << 8) | static_cast<u32>(ClassOf(inst));
+        if (count_id != ~0u) {
+            const int cls = ClassOf(inst);
+            if (cls >= 0 && cls < ClsCount) {
+                count_region.cls_n[cls]++;
+                count_region.cls_w[cls] += static_cast<u32>(e.Ptr() - body) - instr_start -
+                                           (compiler.slow_words - slow_before);
+            }
         }
         n++;
         pc += 4;
         if (r == Result::Ended) {
             ended = true;
+            if ((inst & 0x0e000000) == 0x0a000000 && (inst >> 28) != 0xf)
+                end_kind = (inst >> 28) != 0xe ? EndBCond : Bit(inst, 24) ? EndBL : EndB;
+            else if ((inst & 0x0f000000) == 0x0f000000 && (inst >> 28) != 0xf)
+                end_kind = EndSvc;
+            else
+                end_kind = EndIndirect;
             break;
         }
-        if ((pc & 0xfff) == 0)
+        if ((pc & 0xfff) == 0) {
+            end_kind = EndPage;
             break;
+        }
+        if (g_cold && e.Ptr() - code_next >= static_cast<std::ptrdiff_t>(Compiler::ColdRegionWords)) {
+            end_kind = EndCold;
+            break;
+        }
     }
     if (n == 0) {
         // Back to execute mode: left writable, the next jump into JIT code faults (on the console,
@@ -1758,34 +3394,109 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         g_stats.failed++;
         return nullptr;
     }
+    const u32* const tail = e.Ptr();
     if (!ended)
         compiler.ExitTo(pc);
     compiler.Epilogue();
+    compiler.EmitCold();
     Emitter(body).ADDI(BUDGET, BUDGET, -static_cast<s32>(n));
+    for (const auto& [at, ran] : compiler.budget_fixups) // jitsb: taken exits give back the rest
+        Emitter(at).ADDI(BUDGET, BUDGET, static_cast<s32>(n - ran));
     // The flush below must cover every word written (a short flush leaves stale instructions on
     // the console, which Cemu cannot show)
     ASSERT_MSG(e.Ptr() == code_next + e.Size() / 4, "JIT: flush range does not end at the emit pointer");
     CodeMemory::EndWrite(code_next, e.Size());
 
     // CITRA_JIT_DUMP=<hex pc>[,<hex pc>...]: log the code of regions starting there
+    // battery key jitdump=<hex pc>[,...]: also any region covering one of them, once per start
+    static std::vector<u32> dump_pcs = [] {
+        std::vector<u32> v;
+        std::size_t i = 0;
+        while (i < g_dump.size()) {
+            const std::size_t j = std::min(g_dump.find(',', i), g_dump.size());
+            v.push_back(static_cast<u32>(std::strtoul(g_dump.substr(i, j - i).c_str(), nullptr, 16)));
+            i = j + 1;
+        }
+        return v;
+    }();
+    static std::unordered_set<u32> dumped;
+    const bool covers = std::any_of(dump_pcs.begin(), dump_pcs.end(), [&](u32 a) {
+        return a >= slot.pc && a < slot.pc + 4 * n;
+    });
     static const char* dump = std::getenv("CITRA_JIT_DUMP");
-    if (dump && std::strstr(dump, fmt::format("{:08x}", slot.pc).c_str())) {
+    if ((covers && dumped.insert(slot.pc).second) ||
+        (dump && std::strstr(dump, fmt::format("{:08x}", slot.pc).c_str()))) {
         std::string words;
         for (const u32* w = code_next; w < e.Ptr(); w++)
             words += fmt::format("{:08x}", *w);
-        LOG_INFO(Core_ARM11, "JITDUMP {:08x} n={} arm={} ppc={}", slot.pc, n,
-                 [&] {
-                     std::string a;
-                     for (u32 i = 0; i < n; i++)
-                         a += fmt::format("{:08x}", cpu.memory.Read32(slot.pc + 4 * i));
-                     return a;
-                 }(),
-                 words);
+        std::string arm;
+        for (u32 i = 0; i < n; i++)
+            arm += fmt::format("{:08x}", cpu.memory.Read32(slot.pc + 4 * i));
+        LOG_INFO(Core_ARM11, "JITDUMP {:08x} n={} arm={} ppc={}", slot.pc, n, arm, words);
+        // The log truncates long lines: the whole dump also goes to a file (body offset noted)
+#if defined(__WIIU__)
+        static FILE* dump_file = std::fopen("fs:/vol/external01/wiiu/citra/jitdump.txt", "a");
+#else
+        static FILE* dump_file = std::fopen("jitdump.txt", "a");
+#endif
+        if (dump_file) {
+            std::fprintf(dump_file, "JITDUMP %08x n=%u body=%u tail=%u arm=%s ppc=%s\n",
+                         static_cast<unsigned>(slot.pc), static_cast<unsigned>(n),
+                         static_cast<unsigned>(body - code_next),
+                         static_cast<unsigned>(tail - code_next), arm.c_str(), words.c_str());
+            std::fflush(dump_file);
+        }
     }
     slot.code = reinterpret_cast<RegionFn>(code_next);
     slot.body = body;
     slot.n = static_cast<u8>(n);
     slot.state = 1;
+    if (mapping) {
+        // Complete the record before counting it (the sampler may interrupt here)
+        MapRegion& m = map[map_count];
+        m.code = code_next;
+        m.body = body;
+        m.tail = built_by_tier2 ? e.Ptr() : tail;
+        m.end = e.Ptr();
+        m.guest = slot.pc;
+        m.first = map_instr_next;
+        m.n = built_by_tier2 ? 0 : static_cast<u16>(n);
+        if (!built_by_tier2)
+            map_instr_next += n;
+        asm volatile("" ::: "memory");
+        map_count = map_count + 1;
+    }
+    if (count_id != ~0u && !built_by_tier2) {
+        count_region.pc = slot.pc;
+        count_region.n = static_cast<u16>(n);
+        count_region.end_kind = end_kind;
+        FlagAnalysis(cpu.memory, slot.pc, n, count_region);
+        count_region.body = counted_from;
+        count_region.end = tail;
+        std::vector<std::pair<const u32*, const u32*>> ranges;
+        for (const auto& range : compiler.slow_ranges)
+            if (range.first >= counted_from && range.second <= tail)
+                ranges.push_back(range);
+        std::sort(ranges.begin(), ranges.end());
+        for (const auto& range : ranges) { // overlapping ranges counted once
+            if (!count_region.slow.empty() && range.first <= count_region.slow.back().second) {
+                auto& last = count_region.slow.back();
+                last.second = std::max(last.second, range.second);
+            } else {
+                count_region.slow.push_back(range);
+            }
+        }
+        for (const auto& range : count_region.slow)
+            count_region.slow_words += static_cast<u32>(range.second - range.first);
+        u32 nt = 0;
+        for (const auto& [stub, target] : compiler.links) {
+            if (target == slot.pc)
+                count_region.loop = true;
+            else if (nt < 2)
+                count_region.target[nt++] = target;
+        }
+        counts->regions.push_back(count_region);
+    }
     code_next = e.Ptr();
     g_stats.compiled++;
     g_stats.code_bytes += e.Size();
