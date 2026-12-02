@@ -23,6 +23,7 @@
 #include "common/logging/log.h"
 #include "common/wiiu_perf.h"
 #include "core/memory.h"
+#include "video_core/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/gx2_rasterizer.h"
 #include "video_core/wiiu_meas.h"
@@ -30,7 +31,23 @@
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/shader/generator/shader_uniforms.h"
 
+namespace Pica {
+extern bool g_d0;
+}
+
 namespace GX2 {
+
+// D0e (d0=1, 2026-11-28): hardware draws whose PICA register groups / VS uniforms equal the
+// previous draw's (how often a repeat-draw shortcut could skip the per-draw lookups). Groups:
+// rasterizer, texture units, combiners, framebuffer + output merger, lighting, vertex attributes,
+// shader setup, VS float uniforms; then all 7 register groups, and those + uniforms
+u32 d0_rep_draws = 0;
+u32 d0_rep_same[10] = {};
+// D0g (d0=1, week checklist C2): hardware-draw vertex arrays by how they reach GX2: in place,
+// copied because the draw gathers, because the CPU wrote / overlaid the range (vtxguard), or
+// because in-place arrays are off
+u32 d0_arrays[4] = {};
+u64 d0_array_bytes[4] = {};
 
 namespace {
 
@@ -69,6 +86,70 @@ bool UsesAddressRegisters(Pica::ShaderSetup& setup) {
     }
     cache.emplace(hash, uses);
     return uses;
+}
+
+// Nested indexed uniform reads: a MOVA whose value came (through temporaries) from a uniform read
+// with an address register, so one indexed read picks the index of the next. SM3DL's and NSMB2's
+// text shaders pick each glyph's uniforms this way; on the console GX2 (CafeGLSL / R700) draws
+// some glyphs wrong or not at all, while the CPU path and Cemu are right. In program order (two
+// passes for loops): a temporary is marked when written from such a read or a marked temporary,
+// and cleared when written from anything else.
+bool nested_index_cpu = false; // hwnest (default 1 in main.cpp): these programs draw on the CPU
+u64 hw_nest_cpu = 0;
+bool UsesNestedIndexing(Pica::ShaderSetup& setup) {
+    static std::unordered_map<u64, bool> cache;
+    const u64 hash = setup.GetProgramCodeHash();
+    if (const auto it = cache.find(hash); it != cache.end())
+        return it->second;
+    using nihstro::Instruction;
+    using nihstro::OpCode;
+    using nihstro::RegisterType;
+    const auto& code = setup.GetProgramCode();
+    const u32 size = std::min<u32>(setup.GetBiggestProgramSize(), static_cast<u32>(code.size()));
+    u32 tainted = 0; // temporaries 0-15
+    const auto src_tainted = [&](nihstro::SourceRegister src, u32 address_index) {
+        if (src.GetRegisterType() == RegisterType::FloatUniform)
+            return address_index != 0;
+        return src.GetRegisterType() == RegisterType::Temporary &&
+               (tainted >> (src.GetIndex() & 15)) & 1;
+    };
+    bool nested = false;
+    for (int pass = 0; pass < 2 && !nested; pass++) {
+        for (u32 pc = 0; pc < size; pc++) {
+            const Instruction instr{code[pc]};
+            const auto info = instr.opcode.Value().GetInfo();
+            const auto op = instr.opcode.Value().EffectiveOpCode();
+            bool from = false;
+            nihstro::DestRegister dest;
+            if (info.type == OpCode::Type::Arithmetic) {
+                const bool inv = 0 != (info.subtype & OpCode::Info::SrcInversed);
+                from = src_tainted(instr.common.GetSrc1(inv), !inv * instr.common.address_register_index) ||
+                       ((info.subtype & OpCode::Info::Src2) &&
+                        src_tainted(instr.common.GetSrc2(inv), inv * instr.common.address_register_index));
+                if (op == OpCode::Id::MOVA) {
+                    nested |= from;
+                    continue;
+                }
+                dest = instr.common.dest.Value();
+            } else if (info.type == OpCode::Type::MultiplyAdd &&
+                       (op == OpCode::Id::MAD || op == OpCode::Id::MADI)) {
+                const bool inv = op == OpCode::Id::MADI;
+                from = src_tainted(instr.mad.GetSrc1(inv), 0) ||
+                       src_tainted(instr.mad.GetSrc2(inv), !inv * instr.mad.address_register_index) ||
+                       src_tainted(instr.mad.GetSrc3(inv), inv * instr.mad.address_register_index);
+                dest = instr.mad.dest.Value();
+            } else {
+                continue;
+            }
+            if (dest.GetRegisterType() == RegisterType::Temporary) {
+                const u32 bit = 1u << (dest.GetIndex() & 15);
+                tainted = from ? (tainted | bit) : (tainted & ~bit);
+            }
+        }
+    }
+    cache.emplace(hash, nested);
+    LOG_INFO(Render, "HWNEST prog={:016x} nested indexing {}", hash, nested ? "yes" : "no");
+    return nested;
 }
 
 using Pica::PipelineRegs;
@@ -153,6 +234,14 @@ void SetHardwareLit(bool on) {
     hardware_lit = on;
 }
 
+bool uniform_flags = false;
+void SetUniformFlags(bool on) {
+    uniform_flags = on;
+}
+bool UniformFlags() {
+    return uniform_flags;
+}
+
 void SetUniformReuse(bool on) {
     uniform_reuse = on;
 }
@@ -184,6 +273,11 @@ void SetGlslVariant(const std::string& name) {
 void SetAddressProgramsOnGpu(bool on) {
     address_programs_on_gpu = on;
     LOG_INFO(Render, "GX2 hw VS for address-register programs {}", on ? "on" : "off");
+}
+
+void SetNestedIndexOnCpu(bool on) {
+    nested_index_cpu = on;
+    LOG_INFO(Render, "GX2 nested-index vertex shaders on the CPU {}", on ? "on" : "off");
 }
 
 void RasterizerGX2::SetHardwareShaders(bool on) {
@@ -261,9 +355,9 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                 extra.load_flags[reg] |= AttribLoadFlags::OneW;
         }
     }
-    const HwVertexShader hw{
-        Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))),
-        [&] {
+    // Named, so the reference in hw stays valid (std::function heap-allocated these captures on
+    // every draw, D0c)
+    const auto generate_vs = [&] {
             std::string source = GLSL::GenerateVertexShader(setup, config, extra);
             if ((dump_vertex_glsl || !glsl_variant.empty()) && !source.empty()) {
                 // Debug: a hand-edited replacement for this program, if there is one
@@ -294,10 +388,38 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                 }
             }
             return source.empty() ? source : std::string{GLSL_PREAMBLE} + source;
-        }};
+        };
+    // vsmemo: same config and extra bytes as the previous draw: the same hash
+    static PicaVSConfig memo_config;
+    static ExtraVSConfig memo_extra{};
+    static u64 memo_vs_hash = 0;
+    static bool memo_vs_valid = false;
+    u64 vs_hash;
+    if (g_vs_memo && memo_vs_valid &&
+        std::memcmp(&memo_config.state, &config.state, sizeof(config.state)) == 0 &&
+        std::memcmp(&memo_extra, &extra, sizeof(extra)) == 0) {
+        vs_hash = memo_vs_hash;
+    } else {
+        vs_hash = Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra)));
+        if (g_vs_memo) {
+            memo_config = config;
+            memo_extra = extra;
+            memo_vs_hash = vs_hash;
+            memo_vs_valid = true;
+        }
+    }
+    const HwVertexShader hw{
+        vs_hash,
+        &generate_vs,
+        [](const void* f) { return (*static_cast<decltype(&generate_vs)>(f))(); }};
     // No pipeline yet (compiling in the background, or no GLSL): the CPU path draws this one
     const Pipeline* compiled = GetPipeline(&hw);
     if (!compiled) {
+        return false;
+    }
+    // hwnest=1: text shaders with nested indexed uniform reads draw on the CPU (console glyphs)
+    if (nested_index_cpu && UsesNestedIndexing(setup)) {
+        hw_nest_cpu++;
         return false;
     }
     // Vertex shaders CafeGLSL compiled with a deep control-flow stack (6: MK7's and NSMB2's
@@ -367,7 +489,8 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
     {
         static std::unordered_map<const void*, bool> seen;
         const GX2VertexShader* vs = pipeline->program.vertex;
-        if (vs && seen.size() < 200 && seen.emplace(vs, true).second) {
+        // try_emplace: emplace built (and freed) a node on every draw, D0c
+        if (vs && seen.size() < 200 && seen.try_emplace(vs, true).second) {
             const u32 res = vs->regs.sq_pgm_resources_vs;
             LOG_INFO(Render, "HWVSRES prog={:016x} addr={} gprs={} stack={} size={}",
                      setup.GetProgramCodeHash(), UsesAddressRegisters(setup), res & 0xFF,
@@ -410,6 +533,17 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
 
     u64 rep_data = 0; // measrep=1
     u32 buffer_index = 0;
+    // Whether the GPU may read this guest memory after the GPU thread is done with the draw (not a
+    // copy, not written by the CPU since)
+    const auto gpu_may_read_late = [&](PAddr addr, u32 size) {
+        return !(VideoCore::GpuThread::g_guard_on &&
+                 (VideoCore::GpuThread::OverlayPointer(addr) != nullptr ||
+                  memory.GuardWritten(addr, size)));
+    };
+    // D0f: whether the CPU wrote none of this draw's vertex / index data (replay candidate)
+    bool d0f_static = !is_indexed || gpu_may_read_late(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                                           regs.pipeline.index_array.offset,
+                                                       count * (index_u16 ? 2 : 1));
     for (const auto& loader : attributes.attribute_loaders) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
             continue;
@@ -463,8 +597,21 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                 rep_data, Common::ComputeHash64(memory.GetPhysicalPointer(data_addr), data_size));
         const PAddr array_addr = data_addr;
         const u32 array_size = data_size;
-        u8* in_place =
-            vertices_in_place && !use_gather ? memory.GetPhysicalPointer(array_addr) : nullptr;
+        // vtxguard: never in place from a copy (freed after the item) or from pages the CPU
+        // writes (GX2 reads in-place arrays after the GPU thread is done with them)
+        const bool guarded_dynamic =
+            VideoCore::GpuThread::g_guard_on &&
+            (VideoCore::GpuThread::OverlayPointer(array_addr) != nullptr ||
+             memory.GuardWritten(array_addr, array_size));
+        d0f_static &= !guarded_dynamic;
+        u8* in_place = vertices_in_place && !use_gather && !guarded_dynamic
+                           ? memory.GetPhysicalPointer(array_addr)
+                           : nullptr;
+        if (Pica::g_d0) {
+            const u32 why = in_place ? 0 : use_gather ? 1 : guarded_dynamic ? 2 : 3;
+            d0_arrays[why]++;
+            d0_array_bytes[why] += array_size;
+        }
         if (in_place) {
             // vtxinplace=1 (A/B): GX2 reads the guest array where it is (FCRAM/VRAM are MEM2,
             // GPU-visible); the base goes down to the buffer alignment and the streams move up
@@ -545,7 +692,15 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         GX2SetAttribBuffer(default_buffer, size, 16, data);
     }
 
-    // The fetch shader for this layout (cached: layouts repeat)
+    // The fetch shader for this layout (cached: layouts repeat). fetchmemo: the same stream
+    // layout bytes as the previous draw: the same fetch shader (map entries are never removed)
+    static std::array<GX2AttribStream, 32> memo_streams{};
+    static u32 memo_stream_count = ~0u;
+    static const GX2FetchShader* memo_fetch = nullptr;
+    if (g_fetch_memo && stream_count == memo_stream_count &&
+        std::memcmp(memo_streams.data(), streams.data(), stream_count * sizeof(GX2AttribStream)) == 0) {
+        SetFetchShaderCached(memo_fetch);
+    } else {
     const u64 layout_hash =
         Common::ComputeHash64(streams.data(), stream_count * sizeof(GX2AttribStream));
     auto fetch_it = fetch_shaders.find(layout_hash);
@@ -561,6 +716,12 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         fetch_it = fetch_shaders.emplace(layout_hash, fetch).first;
     }
     SetFetchShaderCached(&fetch_it->second.shader);
+    if (g_fetch_memo) {
+        std::memcpy(memo_streams.data(), streams.data(), stream_count * sizeof(GX2AttribStream));
+        memo_stream_count = stream_count;
+        memo_fetch = &fetch_it->second.shader;
+    }
+    }
     fetch_scope.reset();
 
     // PICA uniforms (bools, integers, 96 float4s), little-endian words for GX2
@@ -616,6 +777,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         const bool wide = copied > 0xFFFF;
         const u32 size = count * (wide ? 4 : 2);
         u8* indices = stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT);
+        ZeroStreamLines(indices, size);
         for (u32 k = 0; k < count; k++) {
             const u32 index =
                 use_gather ? compact[k]
@@ -638,6 +800,33 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         GX2DrawEx(mode, count, 0, 1);
     }
     runtime.MarkBusy();
+    if (Pica::g_d0)
+        Pica::d0f_draw_static = d0f_static;
+    if (Pica::g_d0) {
+        static constexpr std::pair<u32, u32> groups[7] = {{0x40, 0x80},   {0x80, 0xB0},
+                                                          {0xC0, 0xE6},   {0x100, 0x140},
+                                                          {0x140, 0x1C6}, {0x200, 0x233},
+                                                          {0x23E, 0x2C0}};
+        static u64 prev[8];
+        u64 h[8];
+        for (u32 i = 0; i < 7; i++)
+            h[i] = Common::ComputeHash64(&regs.reg_array[groups[i].first],
+                                         (groups[i].second - groups[i].first) * 4);
+        h[7] = Common::ComputeHash64(&setup.uniforms.f, sizeof(setup.uniforms.f));
+        bool all = d0_rep_draws != 0, uni = d0_rep_draws != 0;
+        for (u32 i = 0; i < 8; i++) {
+            const bool same = d0_rep_draws != 0 && h[i] == prev[i];
+            d0_rep_same[i] += same;
+            if (i < 7)
+                all &= same;
+            else
+                uni = same;
+            prev[i] = h[i];
+        }
+        d0_rep_same[8] += all;
+        d0_rep_same[9] += all && uni;
+        d0_rep_draws++;
+    }
     if (WiiUMeas::g_repeat) {
         // Fixed-function registers without the write ports (LUT, fixed attribute, uniform and
         // program uploads) and the command-buffer registers
@@ -658,12 +847,12 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
     static OSTime last = OSGetSystemTime();
     if (OSTicksToMilliseconds(OSGetSystemTime() - last) >= 2000) {
         LOG_INFO(Render,
-                 "HWVS draws={} vertices={} fallbacks={} (too large {}, deep stack {}) gathered={} "
+                 "HWVS draws={} vertices={} fallbacks={} (too large {}, deep stack {}, nested index {}) gathered={} "
                  "fetch shaders={} in-place arrays={}; CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}",
-                 hw_draws, hw_vertices, hw_fallbacks, hw_too_large, hw_addr_cpu, hw_gathered,
+                 hw_draws, hw_vertices, hw_fallbacks, hw_too_large, hw_addr_cpu, hw_nest_cpu, hw_gathered,
                  fetch_shaders.size(), hw_inplace_arrays, Pica::not_accelerated, Pica::not_accelerated_vertices,
                  cpu_gs, cpu_lighting, cpu_shadow);
-        hw_draws = hw_vertices = hw_fallbacks = hw_too_large = hw_gathered = hw_addr_cpu = 0;
+        hw_draws = hw_vertices = hw_fallbacks = hw_too_large = hw_gathered = hw_addr_cpu = hw_nest_cpu = 0;
         Pica::not_accelerated = Pica::not_accelerated_vertices = 0;
         cpu_gs = cpu_lighting = cpu_shadow = 0;
         hw_inplace_arrays = 0;

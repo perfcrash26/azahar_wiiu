@@ -12,6 +12,17 @@ namespace VideoCore {
 
 using SurfaceRegions = boost::icl::interval_set<PAddr, std::less, SurfaceInterval>;
 
+/// invmemo (battery key): RasterizerCache::InvalidateRegion skips a call identical to the last
+/// region-owner call when nothing in the cache changed since (exact: that call is a no-op).
+/// g_cache_gen counts every change the call depends on: surface valid regions, registration,
+/// dirty regions (GPU thread only, as the cache itself)
+extern bool g_inv_memo;
+/// fbmemo (battery key): GetFramebufferSurfaces reuses the previous draw's framebuffer when the
+/// rasterizer + framebuffer registers, the flags and g_cache_gen are unchanged (exact: the lookup
+/// is a function of those)
+extern bool g_fb_memo;
+inline u64 g_cache_gen = 0;
+
 struct Material;
 
 enum class SurfaceFlagBits : u32 {
@@ -65,11 +76,13 @@ public:
     }
 
     void MarkValid(SurfaceInterval interval) {
+        g_cache_gen++;
         invalid_regions.erase(interval);
         modification_tick++;
     }
 
     void MarkInvalid(SurfaceInterval interval) {
+        g_cache_gen++;
         invalid_regions.insert(interval);
         modification_tick++;
     }

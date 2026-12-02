@@ -85,6 +85,7 @@ void StreamBuffer::Finish(u8* ptr, u32 used) {
 }
 
 void StreamBuffer::Commit(void* ptr, u32 size, GX2InvalidateMode mode) {
+    WiiUPerf::Scope scope(WiiUPerf::Sub::Gx2Commit);
     GX2Invalidate(static_cast<GX2InvalidateMode>(mode | GX2_INVALIDATE_MODE_CPU), ptr, size);
 }
 
@@ -111,6 +112,7 @@ u8* CachedBlock::Get(StreamBuffer& stream, const void* data, u32 size, GX2Invali
     block = stream.Allocate(size, GX2_UNIFORM_BLOCK_ALIGNMENT);
     // Allocate may wrap: read the generation after it
     generation = stream.Generation();
+    ZeroStreamLines(block, size);
     CopySwapped32(block, data, size);
     StreamBuffer::Commit(block, size, mode);
     last.assign(static_cast<const u8*>(data), static_cast<const u8*>(data) + size);

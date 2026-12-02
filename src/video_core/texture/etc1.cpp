@@ -124,4 +124,49 @@ Common::Vec3<u8> SampleETC1Subtile(u64 value, unsigned int x, unsigned int y) {
     return tile.GetRGB(x, y);
 }
 
+void DecodeETC1Subtile(u64 value, Common::Vec3<u8> out[16]) {
+    const ETC1Tile tile{value};
+    const bool flip = tile.flip;
+    // Base colour per half (x < 2 / x >= 2 after the flip), as GetRGB computes it
+    int base[2][3];
+    if (tile.differential_mode) {
+        const int r = static_cast<int>(tile.differential.r);
+        const int g = static_cast<int>(tile.differential.g);
+        const int b = static_cast<int>(tile.differential.b);
+        const int r2 = r + static_cast<int>(tile.differential.dr);
+        const int g2 = g + static_cast<int>(tile.differential.dg);
+        const int b2 = b + static_cast<int>(tile.differential.db);
+        base[0][0] = Common::Color::Convert5To8(r);
+        base[0][1] = Common::Color::Convert5To8(g);
+        base[0][2] = Common::Color::Convert5To8(b);
+        base[1][0] = Common::Color::Convert5To8(r2);
+        base[1][1] = Common::Color::Convert5To8(g2);
+        base[1][2] = Common::Color::Convert5To8(b2);
+    } else {
+        base[0][0] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.r1));
+        base[0][1] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.g1));
+        base[0][2] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.b1));
+        base[1][0] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.r2));
+        base[1][1] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.g2));
+        base[1][2] = Common::Color::Convert4To8(static_cast<u8>(tile.separate.b2));
+    }
+    const unsigned table[2] = {static_cast<unsigned>(tile.table_index_1.Value()),
+                               static_cast<unsigned>(tile.table_index_2.Value())};
+    const u32 sub = static_cast<u32>(tile.table_subindexes.Value());
+    const u32 neg = static_cast<u32>(tile.negation_flags.Value());
+    for (unsigned x = 0; x < 4; x++) {
+        for (unsigned y = 0; y < 4; y++) {
+            const unsigned texel = 4 * x + y;
+            const unsigned half = (flip ? y : x) >= 2;
+            int modifier = etc1_modifier_table[table[half]][(sub >> texel) & 1];
+            if ((neg >> texel) & 1)
+                modifier *= -1;
+            out[texel] = Common::Vec3<int>{std::clamp(base[half][0] + modifier, 0, 255),
+                                           std::clamp(base[half][1] + modifier, 0, 255),
+                                           std::clamp(base[half][2] + modifier, 0, 255)}
+                             .Cast<u8>();
+        }
+    }
+}
+
 } // namespace Pica::Texture

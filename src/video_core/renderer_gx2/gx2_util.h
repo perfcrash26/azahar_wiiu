@@ -150,6 +150,8 @@ inline u32 g_state_epoch = 0;
 void SetStateCache(bool on);
 /// pipememo=1 (A/B): pipeline lookups skipped when the fragment registers did not change
 void SetPipelineMemo(bool on);
+/// pipedirty=1 (A/B): the memo trusts PicaCore::fs_memo_dirty instead of comparing 0x1C0 registers
+void SetPipelineDirty(bool on);
 /// lutcache=1 (A/B): one light+fog LUT texture per distinct contents (updates rebind, no wait)
 void SetLutCache(bool on);
 bool BindCacheOn();
@@ -159,6 +161,8 @@ void ResetShaderBinds();
 void SetHardwareVertexShaders(bool on);
 /// hwaddr: also the deep-control-flow vertex shaders on GX2 (default off: CPU; they garble)
 void SetAddressProgramsOnGpu(bool on);
+/// hwnest: vertex shaders with nested indexed uniform reads (text) on the CPU
+void SetNestedIndexOnCpu(bool on);
 // glsldump: write each hardware vertex shader's GLSL to sd:/wiiu/citra/glsl/ (debug)
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD
@@ -169,6 +173,10 @@ void SetIntAttributes(bool on);
 void SetHwAccurateMul(bool on);
 // unireuse=0: rebuild the PICA uniform block every hardware draw (A/B)
 void SetUniformReuse(bool on);
+/// uniflags=1 (D7): the rasterizer's vs/fs uniform blocks rebind the previous copy when its dirty
+/// flags say unchanged, instead of comparing the whole block each draw (p53 GPUPROF: memcmp ~7.6%)
+void SetUniformFlags(bool on);
+bool UniformFlags();
 // unidelta=0: convert all 96 float uniforms for every new PICA uniform block (A/B)
 void SetUniformDelta(bool on);
 // hwlit=0: draws with lighting on stay on the CPU vertex path
@@ -185,10 +193,24 @@ void SetHwDebug(bool sync, bool invalidate, bool zclip);
 extern bool hw_debug_sync;
 extern bool hw_debug_invalidate;
 extern bool z_clip;
+/// strzero=1 (A/B): dcbz the uniform-block and index stream allocations before writing them too
+void SetStreamZero(bool on);
+extern bool stream_zero;
 /// Zeroes (dcbz) the 32-byte cache lines that lie wholly inside [ptr, ptr + size)
 inline void ZeroLines(void* ptr, u32 size) {
 #ifdef __WIIU__
     if (!zero_lines)
+        return;
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(ptr) + 31) & ~uintptr_t{31};
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(ptr) + size) & ~uintptr_t{31};
+    for (uintptr_t line = begin; line < end; line += 32)
+        asm volatile("dcbz 0,%0" : : "r"(line) : "memory");
+#endif
+}
+/// ZeroLines for the uniform and index streams (strzero)
+inline void ZeroStreamLines(void* ptr, u32 size) {
+#ifdef __WIIU__
+    if (!stream_zero)
         return;
     const uintptr_t begin = (reinterpret_cast<uintptr_t>(ptr) + 31) & ~uintptr_t{31};
     const uintptr_t end = (reinterpret_cast<uintptr_t>(ptr) + size) & ~uintptr_t{31};
@@ -202,6 +224,9 @@ void SetDirectVertices(bool on);
 /// gpuscissor=1 (measurement): every PICA draw scissored to one pixel, to see what the Wii U
 /// GPU's pixel work costs (pictures wrong)
 void SetTinyScissor(bool on);
+/// scissorlog=1: SCISSOR lines (PICA scissor mode/box, draw rect, viewport) on change
+void SetScissorLog(bool on);
+extern bool g_rt_flush; // rtflush: see NoteRendered (gx2_texture_runtime.h)
 /// lutsame (default on): LUT re-sends identical to the last written contents skip the GPU wait
 void SetLutSkipSame(bool on);
 

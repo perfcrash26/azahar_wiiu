@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <cstring>
+#include <chrono>
 #include <type_traits>
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
@@ -151,6 +153,7 @@ void RasterizerCache<T>::RunGarbageCollector() {
 
 template <class T>
 void RasterizerCache<T>::RemoveFramebuffers(SurfaceId surface_id) {
+    g_cache_gen++; // fbmemo: a framebuffer may go
     for (auto it = framebuffers.begin(); it != framebuffers.end();) {
         const auto& params = it->first;
         if (params.color_id == surface_id || params.depth_id == surface_id) {
@@ -717,6 +720,16 @@ typename T::Surface& RasterizerCache<T>::GetTextureCube(const TextureCubeConfig&
 template <class T>
 FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color_fb,
                                                                 bool using_depth_fb) {
+    // fbmemo: same registers and flags as the last lookup, no cache change since
+    const u32* reg_words = regs.reg_array.data();
+    if (g_fb_memo && fb_memo.gen == g_cache_gen && fb_memo.color == using_color_fb &&
+        fb_memo.depth == using_depth_fb && fb_memo.scale == resolution_scale_factor &&
+        std::memcmp(fb_memo.raster.data(), reg_words + 0x40, sizeof(fb_memo.raster)) == 0 &&
+        std::memcmp(fb_memo.fb.data(), reg_words + 0x100, sizeof(fb_memo.fb)) == 0) {
+        return FramebufferHelper<T>{this, &slot_framebuffers[fb_memo.fb_id],
+                                    regs.framebuffer.framebuffer.IsFlipped(), regs.rasterizer,
+                                    fb_memo.rect};
+    }
     const auto& config = regs.framebuffer.framebuffer;
 
     const s32 framebuffer_width = config.GetWidth();
@@ -802,6 +815,16 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
     auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
     if (new_framebuffer) {
         it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
+    }
+    if (g_fb_memo) {
+        fb_memo.gen = g_cache_gen;
+        fb_memo.color = using_color_fb;
+        fb_memo.depth = using_depth_fb;
+        fb_memo.scale = resolution_scale_factor;
+        fb_memo.fb_id = it->second;
+        fb_memo.rect = fb_rect;
+        std::memcpy(fb_memo.raster.data(), reg_words + 0x40, sizeof(fb_memo.raster));
+        std::memcpy(fb_memo.fb.data(), reg_words + 0x100, sizeof(fb_memo.fb));
     }
 
     return FramebufferHelper<T>{this, &slot_framebuffers[it->second],
@@ -982,6 +1005,11 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
         return;
     }
 
+    // Nothing invalid in the interval (the usual case per draw): no intersection set built
+    // (it allocated on every call, p71 D0d)
+    if (surface.IsRegionValid(validate_interval)) {
+        return;
+    }
     SurfaceRegions validate_regions = surface.invalid_regions & validate_interval;
 
     if (validate_regions.empty()) {
@@ -1059,8 +1087,11 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
 
     const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    const bool upmeas = WiiUMeas::g_upmeas;
+    const auto t0 = upmeas ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
+    const auto t1 = upmeas ? std::chrono::steady_clock::now() : t0;
 
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);
@@ -1077,6 +1108,15 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         .texture_level = surface.LevelOf(load_info.addr),
     };
     surface.Upload(upload, staging);
+    if (upmeas) [[unlikely]] {
+        const auto t2 = std::chrono::steady_clock::now();
+        const auto ns = [](auto d) {
+            return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+        };
+        WiiUMeas::Upload(load_info.addr, static_cast<u32>(upload_data.size()),
+                         static_cast<u32>(load_info.pixel_format), upload_data.data(), ns(t1 - t0),
+                         ns(t2 - t1), ns(t2.time_since_epoch()));
+    }
 }
 
 template <class T>
@@ -1266,6 +1306,7 @@ void RasterizerCache<T>::ClearAll(bool flush) {
 
     // Remove the whole cache without really looking at it.
     cached_pages -= flush_interval;
+    g_cache_gen++;
     dirty_regions.clear();
     page_table.clear();
 }
@@ -1316,7 +1357,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
     }
 
     // Reset dirty regions
-    dirty_regions -= flushed_intervals;
+    if (!flushed_intervals.empty()) {
+        g_cache_gen++;
+        dirty_regions -= flushed_intervals;
+    }
 }
 
 template <class T>
@@ -1331,6 +1375,18 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     }
 
     const SurfaceInterval invalid_interval(addr, addr + size);
+
+    // invmemo: the same draw target again with no cache change since: nothing to do (the
+    // backstop check still runs)
+    const u64 gen_in = g_cache_gen;
+    if (g_inv_memo && region_owner_id) {
+        for (const auto& m : last_invalidate) {
+            if (m.gen == gen_in && m.addr == addr && m.size == size && m.owner == region_owner_id) {
+                VideoCore::GpuWriteMap::CheckDirty(addr, size);
+                return;
+            }
+        }
+    }
 
     if (region_owner_id) {
         Surface& region_owner = slot_surfaces[region_owner_id];
@@ -1371,6 +1427,27 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
 
     for (const SurfaceId surface_id : remove_surfaces) {
         UnregisterSurface(surface_id);
+    }
+    g_cache_gen++; // dirty_regions changed
+    if (g_inv_memo && region_owner_id) {
+        // Keep the other entry if this call can't have changed what it depends on: it was current
+        // at entry, the intervals don't overlap and no surface was removed
+        const auto same = [&](const InvalidateMemo& m) {
+            return m.addr == addr && m.size == size && m.owner == region_owner_id;
+        };
+        const auto newer = [](const InvalidateMemo& a, const InvalidateMemo& b) {
+            return a.gen != ~0ULL && (b.gen == ~0ULL || a.gen > b.gen);
+        };
+        // Replace this target's own entry, else the older one
+        const u32 k = same(last_invalidate[0])   ? 1
+                      : same(last_invalidate[1]) ? 0
+                      : newer(last_invalidate[0], last_invalidate[1]) ? 0
+                                                                      : 1;
+        auto& keep = last_invalidate[k];
+        auto& slot = last_invalidate[k ^ 1];
+        const bool disjoint = keep.addr + keep.size <= addr || addr + size <= keep.addr;
+        keep.gen = keep.gen == gen_in && disjoint && remove_surfaces.empty() ? g_cache_gen : ~0ULL;
+        slot = {addr, size, region_owner_id, g_cache_gen};
     }
 }
 
@@ -1413,6 +1490,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
                "Trying to register an already registered surface");
 
     surface.flags |= SurfaceFlagBits::Registered;
+    g_cache_gen++;
     UpdatePagesCachedCount(surface.addr, surface.size, 1);
     ForEachPage(surface.addr, surface.size,
                 [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -1425,6 +1503,7 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
                "Trying to unregister an already unregistered surface");
 
     surface.flags &= ~SurfaceFlagBits::Registered;
+    g_cache_gen++;
     UpdatePagesCachedCount(surface.addr, surface.size, -1);
     ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {
         const auto page_it = page_table.find(page);

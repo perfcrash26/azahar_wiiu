@@ -8,6 +8,7 @@
 
 namespace Pica::Shader::Generator::GLSL {
 
+
 class FragmentModule {
 public:
     explicit FragmentModule(const FSConfig& config, const UserConfig& user, const Profile& profile);

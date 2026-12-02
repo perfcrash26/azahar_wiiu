@@ -15,6 +15,7 @@
 #include "common/wiiu_perf.h"
 #include "common/logging/log.h"
 #include "video_core/rasterizer_cache/rasterizer_cache.h"
+#include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
 #include "video_core/renderer_gx2/gx2_texture_runtime.h"
 #include "video_core/wiiu_meas.h"
@@ -240,9 +241,53 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
     return false;
 }
 
+bool g_rt_flush = false;
+
+namespace {
+// Colour targets drawn to since their last flush (a handful at a time)
+struct Rendered {
+    void* image;
+    u32 size;
+};
+std::vector<Rendered> rendered;
+} // namespace
+
+void NoteRendered(void* image, u32 size) {
+    if (!g_rt_flush || !image)
+        return;
+    for (const auto& r : rendered)
+        if (r.image == image)
+            return;
+    rendered.push_back({image, size});
+}
+
+void FlushIfRendered(const GX2Texture& texture) {
+    void* image = texture.surface.image;
+    for (std::size_t i = 0; i < rendered.size(); i++) {
+        if (rendered[i].image != image)
+            continue;
+        GX2Invalidate(static_cast<GX2InvalidateMode>(GX2_INVALIDATE_MODE_COLOR_BUFFER |
+                                                     GX2_INVALIDATE_MODE_TEXTURE),
+                      image, rendered[i].size);
+        rendered[i] = rendered.back();
+        rendered.pop_back();
+        return;
+    }
+}
+
 void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32>& src_rect,
                               Surface& dest, const Common::Rectangle<u32>& dst_rect,
                               const Common::Vec4f* fill_color) {
+    if (VideoCore::WipeLogActive()) {
+        LOG_INFO(Render, "WIPE vb {} quad {} src {:08x} {}x{} rect x {}-{} y {}-{} -> dst {:08x} {}x{} "
+                 "rect x {}-{} y {}-{} gx2 {}x{} pitch {} tile {}",
+                 VideoCore::XferVblank(), source ? "copy" : "fill", source ? source->addr : 0,
+                 source ? source->width : 0, source ? source->height : 0, src_rect.left,
+                 src_rect.right, src_rect.bottom, src_rect.top, dest.addr, dest.width,
+                 dest.height, dst_rect.left, dst_rect.right, dst_rect.bottom, dst_rect.top,
+                 dest.Texture().surface.width, dest.Texture().surface.height,
+                 dest.Texture().surface.pitch, static_cast<u32>(dest.Texture().surface.tileMode));
+    }
     context.MakeCurrent();
     g_state_epoch++;
 
@@ -275,6 +320,7 @@ void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32
     GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
 
     if (source) {
+        FlushIfRendered(source->Texture());
         copy_program.Bind();
         const bool scaled = src_rect.GetWidth() != dst_rect.GetWidth() ||
                             src_rect.GetHeight() != dst_rect.GetHeight();
@@ -289,6 +335,7 @@ void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32
     }
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
 }
 
@@ -306,6 +353,12 @@ void TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 void TextureRuntime::ClearDepth(Surface& surface, const VideoCore::TextureClear& clear) {
     // A quad rather than GX2ClearDepthStencilEx: that clears whole buffers only, and in Cemu its
     // result does not reach the depth buffer the next draw binds
+    if (VideoCore::WipeLogActive()) {
+        LOG_INFO(Render, "WIPE vb {} depthclear {:08x} {}x{} rect x {}-{} y {}-{} d {} s {}",
+                 VideoCore::XferVblank(), surface.addr, surface.width, surface.height,
+                 clear.texture_rect.left, clear.texture_rect.right, clear.texture_rect.bottom,
+                 clear.texture_rect.top, clear.value.depth, clear.value.stencil);
+    }
     context.MakeCurrent();
     g_state_epoch++;
     const auto& rect = clear.texture_rect;
@@ -489,6 +542,8 @@ void Surface::Release() {
         // The GPU may still reference this memory
         runtime->WaitIdle(TextureRuntime::WaitRelease);
     }
+    if (g_rt_flush && texture.surface.image)
+        FlushIfRendered(texture); // forget it (the memory is reused)
     FreeGPU(texture.surface.image);
     FreeGPU(depth_buffer.surface.image);
     texture.surface.image = nullptr;
@@ -519,6 +574,12 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         return;
     }
     runtime->WaitIdle(TextureRuntime::WaitUpload);
+    if (VideoCore::WipeLogActive()) {
+        LOG_INFO(Render, "WIPE vb {} upload {:08x} {}x{} tiled {} rect x {}-{} y {}-{}",
+                 VideoCore::XferVblank(), addr, width, height, is_tiled,
+                 upload.texture_rect.left, upload.texture_rect.right, upload.texture_rect.bottom,
+                 upload.texture_rect.top);
+    }
 
     const auto& rect = upload.texture_rect;
     const u32 row_bytes = rect.GetWidth() * 4;
@@ -548,6 +609,12 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         return;
     }
 
+    if (VideoCore::WipeLogActive()) {
+        LOG_INFO(Render, "WIPE vb {} download {:08x} {}x{} tiled {} rect x {}-{} y {}-{}",
+                 VideoCore::XferVblank(), addr, width, height, is_tiled,
+                 download.texture_rect.left, download.texture_rect.right,
+                 download.texture_rect.bottom, download.texture_rect.top);
+    }
     // Write the colour buffer cache back to memory, wait for it, then drop stale CPU cache lines
     u8* image = static_cast<u8*>(texture.surface.image);
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, image, texture.surface.imageSize);

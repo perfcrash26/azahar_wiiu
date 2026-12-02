@@ -27,6 +27,16 @@ constexpr u32 STREAM_BUFFER_SIZE = 8 * 1024 * 1024;
 
 /// Rasterizes on the Wii U GPU. Vertices are shaded on the CPU (PicaCore runs the PICA vertex
 /// shader and hands us triangles), fragments run Citra's generated GLSL compiled by CafeGLSL.
+/// texmemo (battery key): SyncTextureUnits keeps the last result when the texture-unit registers
+/// and VideoCore::g_cache_gen are unchanged (exact: the lookups are functions of those)
+extern bool g_tex_memo;
+/// vsmemo (battery key): the hardware vertex shader's key hash is reused when its config and
+/// extra state are byte-equal to the previous draw's (the hash is a function of those bytes)
+extern bool g_vs_memo;
+/// fetchmemo (battery key, C1): the fetch shader of the previous draw when the attribute stream
+/// layout bytes are the same (skips the layout hash and map lookup)
+extern bool g_fetch_memo;
+
 class RasterizerGX2 : public VideoCore::RasterizerAccelerated {
 public:
     explicit RasterizerGX2(Memory::MemorySystem& memory, Pica::PicaCore& pica,
@@ -86,7 +96,13 @@ private:
     /// when the pipeline isn't cached yet
     struct HwVertexShader {
         u64 hash;
-        std::function<std::string()> generate;
+        // GLSL generator, called synchronously by GetPipeline for a new pipeline (a function
+        // reference: no allocation per draw)
+        const void* gen_ctx;
+        std::string (*gen_fn)(const void*);
+        std::string generate() const {
+            return gen_fn(gen_ctx);
+        }
     };
 
     const Pipeline* GetPipeline(const HwVertexShader* hw = nullptr);
@@ -130,6 +146,10 @@ private:
 
     std::array<GX2Texture, 3> bound_textures{};
     std::array<GX2Sampler, 3> bound_samplers{};
+    // texmemo: texture-unit registers 0x80-0xAF and the cache generation of the last
+    // SyncTextureUnits (bound_* still hold its results)
+    std::array<u32, 0x30> tex_memo_regs{};
+    u64 tex_memo_gen = ~0ULL;
     GX2Sampler lut_sampler{};
     LutTexture lut_lf;
     LutTexture lut_rg;

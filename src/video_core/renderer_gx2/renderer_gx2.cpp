@@ -44,6 +44,7 @@ void RendererGX2::SetFrameskip(u32 frames) {
 }
 
 void RendererGX2::SwapBuffers() {
+    Pica::D0fFrame(); // D0f: command-list repeat sets rotate per presented frame (GPU thread)
     static int crumbs = 0;
     if (++crumbs <= 10) {
         LOG_INFO(Render, "CRUMB SwapBuffers {}", crumbs);

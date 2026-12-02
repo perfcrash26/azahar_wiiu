@@ -9,6 +9,9 @@
 
 namespace VideoCore {
 
+bool g_inv_memo = false;
+bool g_fb_memo = false;
+
 SurfaceBase::SurfaceBase(const SurfaceParams& params, const SurfaceFlagBits& initial_flag_bits)
     : SurfaceParams{params}, flags(initial_flag_bits) {}
 

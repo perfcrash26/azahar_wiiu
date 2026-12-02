@@ -129,6 +129,8 @@ if (ENABLE_SOFTWARE_RENDERER)
 endif()
 if (ENABLE_WIIU AND NOT CITRA_WIIU_REF)
     target_sources(video_core PRIVATE
+        renderer_gx2/gx2_keys.cpp
+        renderer_gx2/gx2_keys.h
         renderer_gx2/gx2_lut.cpp
         renderer_gx2/gx2_lut.h
         renderer_gx2/gx2_pipeline.cpp

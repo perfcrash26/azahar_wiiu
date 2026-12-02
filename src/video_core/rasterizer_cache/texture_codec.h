@@ -203,6 +203,36 @@ constexpr void MortonCopyTile(u32 stride, std::span<u8> tile_buffer, std::span<u
     constexpr bool is_compressed = format == PixelFormat::ETC1 || format == PixelFormat::ETC1A4;
     constexpr bool is_4bit = format == PixelFormat::I4 || format == PixelFormat::A4;
 
+    if constexpr (morton_to_linear && is_compressed) {
+        // U1: each 4x4 subtile decoded once (DecodePixelETC1 decoded the block for every texel)
+        constexpr bool has_alpha = format == PixelFormat::ETC1A4;
+        constexpr std::size_t subtile_size = has_alpha ? 16 : 8;
+        for (u32 s = 0; s < 4; s++) {
+            const u8* subtile_ptr = tile_buffer.data() + s * subtile_size;
+            u64 packed_alpha = 0;
+            if constexpr (has_alpha) {
+                u64_le alpha_le;
+                std::memcpy(&alpha_le, subtile_ptr, sizeof(u64));
+                packed_alpha = alpha_le;
+                subtile_ptr += sizeof(u64);
+            }
+            Common::Vec3<u8> rgb[16];
+            Pica::Texture::DecodeETC1Subtile(MakeInt<u64_le>(subtile_ptr), rgb);
+            const u32 x0 = (s & 1) * 4, y0 = (s >> 1) * 4;
+            for (u32 y = 0; y < 4; y++) {
+                for (u32 x = 0; x < 4; x++) {
+                    u8* dest = linear_buffer.data() +
+                               ((7 - (y0 + y)) * stride + x0 + x) * linear_bytes_per_pixel;
+                    std::memcpy(dest, rgb[4 * x + y].AsArray(), 3);
+                    dest[3] = has_alpha ? Common::Color::Convert4To8(
+                                              (packed_alpha >> (4 * (x * 4 + y))) & 0xF)
+                                        : 255;
+                }
+            }
+        }
+        return;
+    }
+
     for (u32 y = 0; y < 8; y++) {
         for (u32 x = 0; x < 8; x++) {
             const auto tiled_pixel = tile_buffer.subspan(

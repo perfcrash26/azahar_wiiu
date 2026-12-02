@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <array>
+
 #include <functional>
 #include <list>
 #include <optional>
@@ -225,6 +227,21 @@ private:
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
     SurfaceMap dirty_regions;
+    struct InvalidateMemo {
+        PAddr addr = 0;
+        u32 size = 0;
+        SurfaceId owner{};
+        u64 gen = ~0ULL;
+    };
+    std::array<InvalidateMemo, 2> last_invalidate{}; ///< invmemo: a draw's colour and depth targets
+    struct FramebufferMemo {
+        u64 gen = ~0ULL;
+        bool color = false, depth = false;
+        u32 scale = 0;
+        FramebufferId fb_id{};
+        Common::Rectangle<u32> rect{};
+        std::array<u32, 0x40> raster{}, fb{}; ///< PICA registers 0x40-0x7F and 0x100-0x13F
+    } fb_memo; ///< fbmemo
     PageMap cached_pages;
     u32 resolution_scale_factor;
     FramebufferParams fb_params;

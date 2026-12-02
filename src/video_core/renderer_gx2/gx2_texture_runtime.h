@@ -25,6 +25,13 @@ namespace GX2 {
 
 class Surface;
 
+/// rtflush=1 (NSMB2 wipe strip): GX2 colour writes sit in the CB cache until flushed, and a
+/// texture fetch from that surface reads memory. Real hardware then samples stale rows for the
+/// last tiles drawn (Cemu is coherent). NoteRendered() records a colour target;
+/// FlushIfRendered() writes it back and drops stale texture lines before it is sampled.
+void NoteRendered(void* image, u32 size);
+void FlushIfRendered(const GX2Texture& texture);
+
 /// The GX2 context the backend draws with. SDL keeps its own and restores it before each of its
 /// draws, so every backend entry point that records GPU commands calls MakeCurrent() first.
 class Context {

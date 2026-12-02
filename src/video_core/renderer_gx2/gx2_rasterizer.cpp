@@ -17,6 +17,7 @@
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/gpu.h"
 #include "video_core/rasterizer_cache/rasterizer_cache.h"
 #include "common/hash.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
@@ -38,6 +39,7 @@ namespace GX2 {
 
 namespace {
 bool tiny_scissor = false; // gpuscissor=1
+bool scissor_log = false;  // scissorlog=1: SCISSOR lines when the scissor/draw rect changes
 bool state_cache = false;   // statecache=1 (W8)
 
 // Per-draw GX2 state calls skipped when their arguments are the ones last sent since anything else
@@ -253,8 +255,17 @@ void RasterizerGX2::TickFrame() {
 
 
 
+bool g_tex_memo = false;
+bool g_vs_memo = false;
+bool g_fetch_memo = false;
+
 void RasterizerGX2::SyncTextureUnits() {
     using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
+    const u32* tex_regs = &regs.reg_array[0x80];
+    if (g_tex_memo && tex_memo_gen == VideoCore::g_cache_gen &&
+        std::memcmp(tex_memo_regs.data(), tex_regs, sizeof(tex_memo_regs)) == 0) {
+        return;
+    }
 
     // Copies, not references: later cache lookups may move surfaces around
     const auto& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
@@ -277,6 +288,10 @@ void RasterizerGX2::SyncTextureUnits() {
         }
         bound_samplers[i] = res_cache.GetSampler(texture.config).Handle();
         bound_textures[i] = res_cache.GetTextureSurface(texture).Texture();
+    }
+    if (g_tex_memo) {
+        tex_memo_gen = VideoCore::g_cache_gen;
+        std::memcpy(tex_memo_regs.data(), tex_regs, sizeof(tex_memo_regs));
     }
 }
 
@@ -372,12 +387,16 @@ void RasterizerGX2::UploadUniforms(const Pipeline& pipeline) {
     vs_uniforms.flip_viewport = vs_uniforms.flip_viewport ? 0 : 1;
     // Unchanged data rebinds the previous copy (CachedBlock)
     if (pipeline.vs_block >= 0) {
-        u8* block = vs_block_cache.Get(stream, &vs_uniforms, sizeof(vs_uniforms),
+        u8* block = UniformFlags() && !vs_data_dirty ? vs_block_cache.Reuse(stream) : nullptr;
+        if (!block)
+            block = vs_block_cache.Get(stream, &vs_uniforms, sizeof(vs_uniforms),
                                        GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
         GX2SetVertexUniformBlock(pipeline.vs_block, sizeof(vs_uniforms), block);
     }
     if (pipeline.fs_block >= 0) {
-        u8* block = fs_block_cache.Get(stream, &fs_data, sizeof(fs_data),
+        u8* block = UniformFlags() && !fs_data_dirty ? fs_block_cache.Reuse(stream) : nullptr;
+        if (!block)
+            block = fs_block_cache.Get(stream, &fs_data, sizeof(fs_data),
                                        GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
         GX2SetPixelUniformBlock(pipeline.fs_block, sizeof(fs_data), block);
     }
@@ -463,6 +482,104 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const HwVertexShader* hw
     CRUMB("luts done");
 
     const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
+    if (scissor_log) {
+        // Left strip (NSMB2 wipe): the PICA scissor mode and box (surface coordinates, tested
+        // in the fragment shader against gl_FragCoord) and the hardware draw rect, on change
+        static u32 last[9]{};
+        static u64 scissor_draws = 0;
+        scissor_draws++;
+        const auto dr = fb_helper.DrawRect();
+        const auto vp = fb_helper.Viewport();
+        const u32 now[9] = {static_cast<u32>(regs.rasterizer.scissor_test.mode.Value()),
+                            static_cast<u32>(scissor_x1), static_cast<u32>(scissor_y1),
+                            static_cast<u32>(scissor_x2), static_cast<u32>(scissor_y2),
+                            dr.left, dr.bottom, dr.right, dr.top};
+        if (std::memcmp(now, last, sizeof(now)) != 0) {
+            std::memcpy(last, now, sizeof(now));
+            LOG_INFO(Render, "SCISSOR draw {} mode {} box x {}-{} y {}-{} drawrect x {}-{} y {}-{} viewport {},{} {}x{}",
+                     scissor_draws, now[0], now[1], now[3], now[2], now[4], now[5], now[7],
+                     now[6], now[8], vp.x, vp.y, vp.width, vp.height);
+        }
+    }
+    if (VideoCore::WipeLogActive()) {
+        // wipelog=1 (NSMB2 wipe strip): every draw's target, state, texture 0 and NDC bounds
+        const auto dr = fb_helper.DrawRect();
+        const auto vp = fb_helper.Viewport();
+        const auto& om = regs.framebuffer.output_merger;
+        const auto& fbr = regs.framebuffer.framebuffer;
+        u32 cw = 0, ch = 0, ca = 0, dw = 0, dh = 0, da = 0;
+        if (framebuffer->color_id) {
+            const auto& s = res_cache.GetSurface(framebuffer->color_id);
+            ca = s.addr, cw = s.width, ch = s.height;
+        }
+        if (framebuffer->depth_id) {
+            const auto& s = res_cache.GetSurface(framebuffer->depth_id);
+            da = s.addr, dw = s.width, dh = s.height;
+        }
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, wmin = 1e9f;
+        u32 nv = 0;
+        const auto bound = [&](const HardwareVertex* v, std::size_t n) {
+            for (std::size_t i = 0; i < n; i++, nv++) {
+                const float w = v[i].position.w;
+                wmin = std::min(wmin, w);
+                if (w == 0.0f)
+                    continue;
+                x0 = std::min(x0, v[i].position.x / w), x1 = std::max(x1, v[i].position.x / w);
+                y0 = std::min(y0, v[i].position.y / w), y1 = std::max(y1, v[i].position.y / w);
+            }
+        };
+        for (const auto& c : vertex_chunks)
+            bound(reinterpret_cast<const HardwareVertex*>(c.data), c.count);
+        bound(vertex_batch.data(), vertex_batch.size());
+        if (nv <= 6) {
+            // Small draws (quads): every vertex, clip position and texcoord 0
+            const auto dump = [&](const HardwareVertex* v, std::size_t n) {
+                for (std::size_t i = 0; i < n; i++) {
+                    LOG_INFO(Render, "WIPE3 pos {:.4f} {:.4f} {:.4f} {:.4f} tc0 {:.4f} {:.4f} col {:.3f} {:.3f}",
+                             v[i].position.x, v[i].position.y, v[i].position.z, v[i].position.w,
+                             v[i].tex_coord0.x, v[i].tex_coord0.y, v[i].color.x, v[i].color.w);
+                }
+            };
+            for (const auto& c : vertex_chunks)
+                dump(reinterpret_cast<const HardwareVertex*>(c.data), c.count);
+            dump(vertex_batch.data(), vertex_batch.size());
+        }
+        const auto t0 = regs.texturing.GetTextures()[0];
+        u32 blend_raw;
+        std::memcpy(&blend_raw, &om.alpha_blending, sizeof(blend_raw));
+        // Two lines: the console log cuts lines at ~256 characters
+        LOG_INFO(Render,
+                 "WIPE vb {} draw hw {} fb {:08x} {}x{} flip {} color {:08x} {}x{} depth {:08x} "
+                 "{}x{} dr x {}-{} y {}-{} vp {},{} {}x{} sc {} {}-{} {}-{}",
+                 VideoCore::XferVblank(), hw != nullptr, fbr.GetColorBufferPhysicalAddress(),
+                 fbr.GetWidth(), fbr.GetHeight(), fbr.IsFlipped(), ca, cw, ch, da, dw, dh, dr.left,
+                 dr.right, dr.bottom, dr.top, vp.x, vp.y, vp.width, vp.height,
+                 static_cast<u32>(regs.rasterizer.scissor_test.mode.Value()), scissor_x1,
+                 scissor_x2, scissor_y1, scissor_y2);
+        LOG_INFO(Render,
+                 "WIPE2 st {} f{} {:02x}/{:02x}/{:02x} op {:03x} z {} f{} w{} at {} f{} {:02x} "
+                 "mask {:x} bl {} {:08x} t0 {} {:08x} {}x{} f{} wr {}/{} b {:08x} "
+                 "v {} x {:.3f}..{:.3f} y {:.3f}..{:.3f} w {:.3f}",
+                 static_cast<u32>(om.stencil_test.enable),
+                 static_cast<u32>(om.stencil_test.func.Value()),
+                 static_cast<u32>(om.stencil_test.reference_value),
+                 static_cast<u32>(om.stencil_test.input_mask),
+                 static_cast<u32>(om.stencil_test.write_mask), om.stencil_test.raw_op & 0xfff,
+                 static_cast<u32>(om.depth_test_enable),
+                 static_cast<u32>(om.depth_test_func.Value()),
+                 static_cast<u32>(om.depth_write_enable), static_cast<u32>(om.alpha_test.enable),
+                 static_cast<u32>(om.alpha_test.func.Value()),
+                 static_cast<u32>(om.alpha_test.ref), (om.depth_color_mask >> 8) & 0xf,
+                 static_cast<u32>(om.alphablend_enable), blend_raw, t0.enabled,
+                 t0.config.GetPhysicalAddress(), static_cast<u32>(t0.config.width),
+                 static_cast<u32>(t0.config.height), static_cast<u32>(t0.format),
+                 static_cast<u32>(t0.config.wrap_s.Value()),
+                 static_cast<u32>(t0.config.wrap_t.Value()), t0.config.border_color.raw, nv, x0,
+                 x1, y0, y1, wmin);
+    }
+    if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
+        fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2)
+        fs_data_dirty = true; // (uniflags: the scissor isn't in the PICA dirty tracking)
     fs_data.scissor_x1 = scissor_x1;
     fs_data.scissor_x2 = scissor_x2;
     fs_data.scissor_y1 = scissor_y1;
@@ -520,6 +637,14 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const HwVertexShader* hw
         }
     }
     UploadUniforms(*pipeline);
+    if (g_rt_flush) {
+        // Render to texture: write back a sampled surface's CB cache lines before the fetch
+        for (u32 i = 0; i < 3; i++)
+            if (pipeline->textures[i] >= 0)
+                FlushIfRendered(bound_textures[i]);
+        const GX2ColorBuffer* color = framebuffer->Color();
+        NoteRendered(color->surface.image, color->surface.imageSize);
+    }
 
     return pipeline;
 }
@@ -542,6 +667,10 @@ void SetStateCache(bool on) {
     state_cache = on;
 }
 
+void SetScissorLog(bool on) {
+    scissor_log = on;
+}
+
 void SetTinyScissor(bool on) {
     tiny_scissor = on;
 }
@@ -558,6 +687,11 @@ bool z_clip = true;
 void SetZeroLines(bool on) {
     zero_lines = on;
     LOG_INFO(Render, "GX2 stream line zeroing {}", on ? "on" : "off");
+}
+
+bool stream_zero = false;
+void SetStreamZero(bool on) {
+    stream_zero = on;
 }
 
 void SetHwDebug(bool sync, bool invalidate, bool zclip) {
