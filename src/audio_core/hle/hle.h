@@ -24,6 +24,13 @@ class MemorySystem;
 
 namespace AudioCore {
 
+/// dspasync: each audio frame is computed on core 0 while the emulation thread runs on; any
+/// guest access to the DSP shared memory, DSP service call or the next tick waits for it first.
+/// Set before the DspHle is created.
+extern bool g_dsp_async;
+/// Emulation thread: waits for an audio frame in flight (before reading the audio hash)
+void DspSync();
+
 class DspHle final : public DspInterface {
 public:
     explicit DspHle(Core::System& system);
@@ -43,8 +50,9 @@ public:
     void LoadComponent(std::span<const u8> buffer) override;
     void UnloadComponent() override;
 
-private:
     struct Impl;
+
+private:
     friend struct Impl;
     std::unique_ptr<Impl> impl;
 

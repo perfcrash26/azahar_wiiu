@@ -3,6 +3,12 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#ifdef __WIIU__
+#include <coreinit/thread.h>
+#endif
 
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/base_object.hpp>
@@ -32,6 +38,8 @@
 using InterruptType = Service::DSP::InterruptType;
 
 namespace AudioCore {
+
+bool g_dsp_async = false;
 
 DspHle::DspHle(Core::System& system) : DspHle(system, system.Memory(), system.CoreTiming()) {}
 
@@ -82,6 +90,37 @@ private:
     bool Tick();
     void AudioTickCallback(s64 cycles_late);
 
+public:
+    // dspasync (see g_dsp_async). Join: emulation thread, waits for the frame in flight
+    enum class JoinCause { Tick, Memory, Service, Sync, Count };
+    void Join(JoinCause cause);
+    void JoinConst(JoinCause cause) const {
+        const_cast<Impl*>(this)->Join(cause);
+    }
+
+private:
+    void StartWorker();
+    void StopWorker();
+    void WorkerLoop();
+    Memory::MemorySystem& memory_system;
+    bool async = false;
+    bool pending = false; // emulation thread: a frame is in flight, the trap is on
+    std::mutex job_mutex;
+    std::condition_variable job_cv, done_cv;
+    bool job_go = false, job_done = true, job_quit = false;
+    u64 async_ticks = 0, async_waits = 0;
+    std::array<u64, static_cast<std::size_t>(JoinCause::Count)> joins{};
+#ifdef __WIIU__
+    OSThread worker_thread;
+    alignas(16) std::array<u8, 256 * 1024> worker_stack;
+    static int WorkerMain(int, const char** argv) {
+        reinterpret_cast<Impl*>(const_cast<char**>(argv))->WorkerLoop();
+        return 0;
+    }
+#else
+    std::thread worker;
+#endif
+
     DspState dsp_state = DspState::Off;
     std::array<std::vector<u8>, num_dsp_pipe> pipe_data{};
 
@@ -110,6 +149,7 @@ private:
 
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
+        Join(JoinCause::Sync);
         ar& boost::serialization::make_binary_object(backup_dsp_memory.raw_memory.data(),
                                                      backup_dsp_memory.raw_memory.size());
         ar & dsp_state;
@@ -122,7 +162,7 @@ private:
 };
 
 DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& timing)
-    : parent(parent_), core_timing(timing) {
+    : memory_system(memory), parent(parent_), core_timing(timing) {
     dsp_memory = reinterpret_cast<HLE::DspMemory*>(memory.GetDspMemory(0));
     dsp_memory->raw_memory.fill(0);
 
@@ -136,10 +176,93 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
             this->AudioTickCallback(cycles_late);
         });
     core_timing.ScheduleEvent(audio_frame_ticks, tick_event);
+    if (g_dsp_async)
+        StartWorker();
 }
 
 DspHle::Impl::~Impl() {
+    StopWorker();
     core_timing.UnscheduleEvent(tick_event, 0);
+}
+
+namespace {
+DspHle::Impl* g_async_impl = nullptr;
+} // namespace
+
+void DspHle::Impl::StartWorker() {
+    memory_system.SetDspJoin(
+        [](void* ctx) { static_cast<Impl*>(ctx)->Join(JoinCause::Memory); }, this);
+#ifdef __WIIU__
+    // Core 0 (the emulation thread is on core 1, the GPU thread on core 2); priority 15, above
+    // the emulation thread's 16, so a frame isn't left waiting behind other core-0 work
+    if (!OSCreateThread(&worker_thread, WorkerMain, 0, reinterpret_cast<char*>(this),
+                        worker_stack.data() + worker_stack.size(), worker_stack.size(), 15,
+                        OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
+        LOG_ERROR(Audio_DSP, "dspasync: worker not created, DSP stays on the emulation thread");
+        memory_system.SetDspJoin(nullptr, nullptr);
+        return;
+    }
+    OSSetThreadName(&worker_thread, "Citra DSP");
+    OSResumeThread(&worker_thread);
+#else
+    worker = std::thread([this] { WorkerLoop(); });
+#endif
+    async = true;
+    g_async_impl = this;
+    LOG_INFO(Audio_DSP, "dspasync: audio frames computed on core 0");
+}
+
+void DspHle::Impl::StopWorker() {
+    if (!async)
+        return;
+    Join(JoinCause::Sync);
+    {
+        std::scoped_lock lock{job_mutex};
+        job_quit = true;
+    }
+    job_cv.notify_one();
+#ifdef __WIIU__
+    int result = 0;
+    OSJoinThread(&worker_thread, &result);
+#else
+    worker.join();
+#endif
+    memory_system.SetDspJoin(nullptr, nullptr);
+    async = false;
+    if (g_async_impl == this)
+        g_async_impl = nullptr;
+}
+
+void DspHle::Impl::WorkerLoop() {
+    std::unique_lock lock{job_mutex};
+    for (;;) {
+        job_cv.wait(lock, [this] { return job_go || job_quit; });
+        if (job_quit)
+            return;
+        job_go = false;
+        lock.unlock();
+        StereoFrame16 frame = GenerateCurrentFrame();
+        parent.OutputFrame(std::move(frame));
+        lock.lock();
+        job_done = true;
+        done_cv.notify_one();
+    }
+}
+
+void DspHle::Impl::Join(JoinCause cause) {
+    if (!pending)
+        return;
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Dsp);
+    joins[static_cast<std::size_t>(cause)]++;
+    {
+        std::unique_lock lock{job_mutex};
+        if (!job_done) {
+            async_waits++;
+            done_cv.wait(lock, [this] { return job_done; });
+        }
+    }
+    pending = false;
+    memory_system.DspTrap(false);
 }
 
 DspState DspHle::Impl::GetDspState() const {
@@ -451,6 +574,24 @@ bool DspHle::Impl::Tick() {
     if (is_on) {
         StereoFrame16 current_frame = {};
 
+        if (async) {
+            // The guest sees the frame's results exactly as before: until the join, every access
+            // to the shared memory (and every DSP call) waits for it
+            memory_system.DspTrap(true);
+            {
+                std::scoped_lock lock{job_mutex};
+                job_done = false;
+                job_go = true;
+            }
+            job_cv.notify_one();
+            pending = true;
+            if (++async_ticks % 400 == 0) // ~2 s of emulated audio
+                LOG_INFO(Audio_DSP,
+                         "dspasync: {} frames, joins tick {} memory {} service {} sync {}, waited {}",
+                         async_ticks, joins[0], joins[1], joins[2], joins[3], async_waits);
+            return is_on;
+        }
+
         // TODO: Check dsp::DSP semaphore (which indicates emulated application has finished writing
         // to shared memory region)
         current_frame = GenerateCurrentFrame();
@@ -462,6 +603,7 @@ bool DspHle::Impl::Tick() {
 }
 
 void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
+    Join(JoinCause::Tick);
     if (Tick()) {
         // TODO(merry): Signal all the other interrupts as appropriate.
         interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
@@ -482,10 +624,12 @@ DspHle::DspHle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
 DspHle::~DspHle() = default;
 
 u16 DspHle::RecvData(u32 register_number) {
+    impl->Join(Impl::JoinCause::Service);
     return impl->RecvData(register_number);
 }
 
 bool DspHle::RecvDataIsReady(u32 register_number) const {
+    impl->JoinConst(Impl::JoinCause::Service);
     return impl->RecvDataIsReady(register_number);
 }
 
@@ -494,19 +638,23 @@ void DspHle::SetSemaphore(u16 semaphore_value) {
 }
 
 std::vector<u8> DspHle::PipeRead(DspPipe pipe_number, std::size_t length) {
+    impl->Join(Impl::JoinCause::Service);
     return impl->PipeRead(pipe_number, length);
 }
 
 size_t DspHle::GetPipeReadableSize(DspPipe pipe_number) const {
+    impl->JoinConst(Impl::JoinCause::Service);
     return impl->GetPipeReadableSize(pipe_number);
 }
 
 void DspHle::PipeWrite(DspPipe pipe_number, std::span<const u8> buffer) {
+    impl->Join(Impl::JoinCause::Service);
     impl->PipeWrite(pipe_number, buffer);
 }
 
 void DspHle::SetInterruptHandler(
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> handler) {
+    impl->Join(Impl::JoinCause::Service);
     impl->SetInterruptHandler(handler);
 };
 
@@ -525,6 +673,11 @@ void DspHle::LoadComponent(std::span<const u8> component_data) {
 
 void DspHle::UnloadComponent() {
     // Do nothing
+}
+
+void DspSync() {
+    if (g_async_impl)
+        g_async_impl->Join(DspHle::Impl::JoinCause::Sync);
 }
 
 } // namespace AudioCore
