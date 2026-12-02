@@ -475,6 +475,18 @@ int main(int argc, char** argv) {
         }
         OSSleepTicks(OSMillisecondsToTicks(10));
     }
+    // HOME -> Close: the app thread shuts the emulation down, but that can stop for good once the
+    // foreground is gone (the console stayed black after Close, Exp2): give it 5 s, then end the
+    // process anyway (ProcUI is EXITING, so that returns to the Wii U Menu)
+    if (procui_exiting) {
+        for (int ms = 0; ms < 5000 && !OSIsThreadTerminated(&AppThread::thread); ms += 10)
+            OSSleepTicks(OSMillisecondsToTicks(10));
+        if (!OSIsThreadTerminated(&AppThread::thread)) {
+            static const char msg[] = "CITRA_HOME_QUIT_TIMEOUT app thread still running after 5 s";
+            udplog_raw(msg, sizeof(msg) - 1);
+            QuickExit(0);
+        }
+    }
     int result = 0;
     OSJoinThread(&AppThread::thread, &result);
     // SDL is gone (GX2 shut down on core 2): its foreground callbacks must not run now
@@ -761,6 +773,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 }
             }
         }
+        WiiUPerf::SetPhase("run-loop-done");
         WiiUPerf::Shutdown(); // sampler alarm and spinners off before anything is torn down
         if (const u32 frames = window.EmulatedFrames(); frames > 0) {
             WiiUPerf::Report(frames, true);
