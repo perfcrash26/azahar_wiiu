@@ -457,6 +457,7 @@ void EmuWindow_WiiU::SetTouch(bool down, int x, int y) {
 }
 
 void EmuWindow_WiiU::PollEvents() {
+    polled_at = input_frames.load();
     // The software renderer fills its screen buffers right before EndFrame polls us
     Present();
 
@@ -496,6 +497,10 @@ void EmuWindow_WiiU::PollEvents() {
         fps_ticks = now;
     }
 
+    PollInput();
+}
+
+void EmuWindow_WiiU::PollInput() {
     if (native) {
         // ProcUI (HOME menu pauses inside, as the SDL path's background wait does)
         const u32 before = GX2Output::Ticks();
@@ -594,6 +599,19 @@ void EmuWindow_WiiU::OnVBlank() {
         ResetAudioHash();
     if (InputWiiU::ScriptOnly())
         StepInput(input_frames, false);
+    // Plain app: no frame for 6 vblanks (~0.1 s): read the controllers and answer HOME anyway, on
+    // the thread that normally polls (the GPU thread's queue, or here without it)
+    else if (input_frames - polled_at >= 6 && !idle_poll_queued.exchange(true)) {
+        auto poll = [this] {
+            polled_at = input_frames.load();
+            PollInput();
+            idle_poll_queued = false;
+        };
+        if (VideoCore::GpuThread::Enabled())
+            VideoCore::GpuThread::Push(poll);
+        else
+            poll();
+    }
 }
 
 namespace AudioCore {

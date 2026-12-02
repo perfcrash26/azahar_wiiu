@@ -67,12 +67,15 @@ public:
     void SetFrame(u32 frame) {
         emulated_frames = frame;
         input_frames = frame;
+        polled_at = frame;
     }
 
 private:
     void Checkpoint();
     void OnVBlank();
     void StepInput(u32 frame, bool finger);
+    /// HOME and the controllers (plain app): PollEvents' input half, without a new frame
+    void PollInput();
 
     struct Output {
         SDL_Window* window = nullptr;
@@ -116,7 +119,12 @@ private:
     u32 frame_count = 0;
     u32 fps_ticks = 0;
     u32 emulated_frames = 0; // presents (GPU thread when it is on)
-    u32 input_frames = 0;    // vblanks (emulation thread)
+    std::atomic<u32> input_frames{0}; // vblanks (emulation thread)
+    // Idle input (plain app): the vblank of the last input poll, and whether one is queued. A game
+    // waiting for a button without drawing (Pokemon OR's first-run prompt) presents no frames, so
+    // PollEvents never ran: A and HOME were never read and the console sat black
+    std::atomic<u32> polled_at{0};
+    std::atomic<bool> idle_poll_queued{false};
     u32 perf_ticks = 0;
     std::vector<u32> hash_frames;
     u32 stop_at = 0;

@@ -29,6 +29,7 @@
 #include "citra_wiiu/battery.h"
 #include "citra_wiiu/emu_window_wiiu.h"
 #include "citra_wiiu/fastmem_tools.h"
+#include "citra_wiiu/guest_threads.h"
 #include "citra_wiiu/gx2_output.h"
 #include "citra_wiiu/input_script.h"
 #include "citra_wiiu/input_wiiu.h"
@@ -742,6 +743,8 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 load_ms = start_ms;
                 u32 fmprobe_frame = static_cast<u32>(std::strtoul(Key("fmprobe").c_str(), nullptr, 10));
                 u32 fmcount_frame = 0;
+                u32 stall_frame = ~0u, stall_ms = 0, stall_dumps = 0;
+                u32 threaddump_frame = static_cast<u32>(std::strtoul(Key("threaddump").c_str(), nullptr, 10));
                 const auto run_loop = [&] {
                 if (Fastmem::g_base && Fastmem::g_debug)
                     Fastmem::SelfTest("emulation thread"); // fmdebug: the JIT's core too
@@ -766,6 +769,22 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     if (fmprobe_frame && window.EmulatedFrames() >= fmprobe_frame) {
                         fmprobe_frame = 0;
                         FastmemTools::FastmemProbe(system);
+                    }
+                    // threaddump=<frame>: one GUESTTHREAD dump at that frame (debug)
+                    if (threaddump_frame && window.EmulatedFrames() >= threaddump_frame) {
+                        threaddump_frame = 0;
+                        GuestThreads::Dump(system, "threaddump");
+                    }
+                    // A stall (no new frame for 10 s, then 40 s, then 160 s): which emulated
+                    // threads wait on what (GUESTTHREAD lines)
+                    if (const u32 f = window.EmulatedFrames(); f != stall_frame) {
+                        stall_frame = f;
+                        stall_ms = GX2Output::Ticks();
+                        stall_dumps = 0;
+                    } else if (stall_dumps < 3 &&
+                               GX2Output::Ticks() - stall_ms >= 10000u << (stall_dumps * 2)) {
+                        GuestThreads::Dump(system, "no new frame");
+                        stall_dumps++;
                     }
                     const auto run_status = system.RunLoop();
                     if (run_status == Core::System::ResultStatus::ShutdownRequested)

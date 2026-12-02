@@ -17,6 +17,8 @@ add_executable(citra_wiiu
     input_wiiu.h
     fastmem_tools.cpp
     fastmem_tools.h
+    guest_threads.cpp
+    guest_threads.h
     main.cpp
     picker.cpp
     picker.h
