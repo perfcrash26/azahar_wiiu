@@ -11,7 +11,9 @@
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
+#include <unordered_set>
 #include "video_core/pica/pica_core.h"
+#include "video_core/gpu_thread.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/pica/vertex_workers.h"
@@ -20,6 +22,38 @@
 #include "video_core/shader/shader.h"
 
 namespace Pica {
+
+// D0 (battery key d0=1): PICA register writes by id: fast-path words, slow-path commands (words
+// incl. extra data) and their inclusive time (a draw trigger includes its draw)
+bool g_d0 = false;
+u32 d0_fast[RegsInternal::NUM_REGS];
+u32 d0_slow[RegsInternal::NUM_REGS];
+u32 d0_slow_words[RegsInternal::NUM_REGS];
+u64 d0_slow_ticks[RegsInternal::NUM_REGS];
+namespace {
+#ifdef __WIIU__
+static u64 D0Now() {
+    return WiiUPerf::Now();
+}
+#else
+static u64 D0Now() {
+    return 0;
+}
+#endif
+struct D0Timer {
+    u32 id;
+    u32 words;
+    u64 start;
+    D0Timer(u32 id_, u32 words_) : id(id_), words(words_), start(g_d0 ? D0Now() : 0) {}
+    ~D0Timer() {
+        if (!g_d0 || id >= RegsInternal::NUM_REGS)
+            return;
+        d0_slow[id]++;
+        d0_slow_words[id] += words;
+        d0_slow_ticks[id] += D0Now() - start;
+    }
+};
+} // namespace
 
 u64 not_accelerated = 0, not_accelerated_vertices = 0;
 
@@ -79,6 +113,7 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
       shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())} {
     InitializeRegs();
     dirty_regs.SetAllDirty();
+    fs_memo_dirty = true;
 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
@@ -219,6 +254,47 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
     0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff,
 };
 
+extern bool g_d0;
+D0fTotals d0f;
+bool d0f_draw_static = false;
+namespace {
+std::unordered_set<u64> d0f_prev, d0f_cur;
+bool d0f_cur_rep = false;
+} // namespace
+void D0fListBegin(const u32* words, u32 count) {
+    if (!g_d0 || !words || !count)
+        return;
+    const u64 h = Common::ComputeHash64(words, count * 4) ^ (static_cast<u64>(count) << 40);
+    d0f_cur_rep = d0f_prev.count(h) != 0;
+    d0f_cur.insert(h);
+    d0f.lists++;
+    d0f.words += count;
+    if (d0f_cur_rep) {
+        d0f.lists_rep++;
+        d0f.words_rep += count;
+    }
+}
+void D0fDraw() {
+    if (!g_d0)
+        return;
+    d0f.draws++;
+    if (d0f_cur_rep) {
+        d0f.draws_rep++;
+        d0f.draws_rep_static += d0f_draw_static;
+    }
+    d0f_draw_static = false;
+}
+void D0fFrame() {
+    if (!g_d0)
+        return;
+    d0f.frames++;
+    d0f_prev.swap(d0f_cur);
+    d0f_cur.clear();
+}
+void D0fReset() {
+    d0f = {};
+}
+
 /**
  * This is the main loop for processing GPU command lists. On Azahar, it's the most
  * CPU expensive function (excluding the inner Draw calls) due to applications submitting
@@ -280,6 +356,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         preloaded.clear();
         cmd_list.Reset(list, head, size);
     }
+    D0fListBegin(cmd_list.head, cmd_list.length);
 
     bool stop_requested = false;
     bool skip_fast_path = false;
@@ -329,9 +406,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                     delay_generator.AddCommands(run);
                     for (u32 i = 0; i < run; ++i) {
                         const u32 id = ids[i];
+                        if (g_d0) [[unlikely]]
+                            d0_fast[id]++;
                         const u32 write_mask = ExpandBitsToBytes[masks[i]];
-                        regs.internal.reg_array[id] =
-                            (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
+                        const u32 old = regs.internal.reg_array[id];
+                        regs.internal.reg_array[id] = (old & ~write_mask) | (values[i] & write_mask);
+                        if (regs.internal.reg_array[id] != old && InFsMemo(id))
+                            fs_memo_dirty = true;
                         dirty_regs.Set(id);
                     }
                     cmd_list.current_index = index;
@@ -351,6 +432,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
 
         // Write to the requested PICA register.
         WiiUPerf::Scope regs_scope(WiiUPerf::Sub::GpuRegs);
+        D0Timer d0_timer(header.cmd_id, 1 + header.extra_data_length);
         WriteInternalReg(header.cmd_id, value, header.parameter_mask, stop_requested);
 
         // Write any extra paramters as well.
@@ -394,6 +476,18 @@ static bool any_byte_match(u32 a, u32 b) {
 
 // Handle registers which our backend support batch writes.
 void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
+    if (d6_decode && D6Effect(id)) {
+        dirty_regs.Set(PICA_REG_INDEX(vs.uniform_setup));
+        dirty_regs.Set(PICA_REG_INDEX(gs.uniform_setup));
+        dirty_regs.Set(PICA_REG_INDEX(lighting.lut_config));
+    }
+    if (d6_decode && !D6Effect(id)) {
+        VideoCore::GpuThread::D6SpecialBatch(*this, id, values, count);
+        if (id == PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]) ||
+            id == PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]) ||
+            id == PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]))
+            return; // immediate-mode vertices: the draw thread's instance
+    }
     switch (id) {
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]):
@@ -463,6 +557,8 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
             for (u32 i = 0; i < range->count; ++i) {
                 const u32 idx = range->first_index + i;
                 gs_setup.uniforms.f[idx] = vs_setup.uniforms.f[idx];
+                if (d6_decode)
+                    d6_gs_mirror[idx >> 6] |= u64{1} << (idx & 63);
             }
         }
         break;
@@ -594,7 +690,36 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
 // Handle special registers. This function should also include the
 // registers that support batch processing can be submitted
 // individually.
+void PicaCore::D6ApplyUniform(u32 which, u32 index, const void* value) {
+    auto& setup = which == 0 ? vs_setup : gs_setup;
+    std::memcpy(&setup.uniforms.f[index], value, sizeof(setup.uniforms.f[index]));
+    if (which < 2) {
+        setup.uniforms_dirty = true;
+        setup.f_dirty[index >> 6] |= u64{1} << (index & 63);
+    }
+}
+
+void PicaCore::D6ApplyLut(u32 table, const u32* words) {
+    for (u32 i = 0; i < lighting.luts[table].size(); i++)
+        lighting.luts[table][i].raw = words[i];
+    lighting.lut_dirty |= 1u << table;
+}
+
 void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
+    if (d6_decode && D6Effect(id)) {
+        // their index registers advance in the handlers below: send them as words
+        dirty_regs.Set(PICA_REG_INDEX(vs.uniform_setup));
+        dirty_regs.Set(PICA_REG_INDEX(gs.uniform_setup));
+        dirty_regs.Set(PICA_REG_INDEX(lighting.lut_config));
+    }
+    // D6: everything but IRQ requests, command-buffer jumps and draws also runs on the draw
+    // thread's instance, from the same register state (sent first)
+    if (d6_decode && !D6Effect(id) && id != PICA_REG_INDEX(irq_request) &&
+        id != PICA_REG_INDEX(pipeline.command_buffer.trigger[0]) &&
+        id != PICA_REG_INDEX(pipeline.command_buffer.trigger[1]) &&
+        id != PICA_REG_INDEX(pipeline.trigger_draw) &&
+        id != PICA_REG_INDEX(pipeline.trigger_draw_indexed))
+        VideoCore::GpuThread::D6Special(*this, id, value);
     switch (id) {
     // Trigger IRQ
     case PICA_REG_INDEX(irq_request):
@@ -628,7 +753,8 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]):
-        SubmitImmediate(value);
+        if (!d6_decode) // D6: default attributes / immediate-mode vertices: the draw thread's
+            SubmitImmediate(value);
         break;
 
     case PICA_REG_INDEX(pipeline.gpu_mode):
@@ -653,6 +779,7 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
             preloaded_sub.clear();
             cmd_list.Reset(addr, head, size);
         }
+        D0fListBegin(cmd_list.head, cmd_list.length);
         break;
     }
 
@@ -660,7 +787,15 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(pipeline.trigger_draw):
     case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
         const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
-        DrawArrays(is_indexed);
+        if (d6_decode) {
+            // the draw runs on the draw thread; its vertices count here (P3D delay)
+            delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
+                                        regs.internal.pipeline.triangle_topology);
+            VideoCore::GpuThread::D6Draw(*this, is_indexed);
+        } else {
+            DrawArrays(is_indexed);
+        }
+        D0fDraw();
         break;
     }
 
@@ -766,6 +901,8 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         if (!regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No && index) {
             gs_setup.uniforms.f[index.value()] = vs_setup.uniforms.f[index.value()];
+            if (d6_decode)
+                d6_gs_mirror[index.value() >> 6] |= u64{1} << (index.value() & 63);
         }
         break;
     }
@@ -902,8 +1039,12 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
     const u32 write_mask = ExpandBitsToBytes[mask];
     // Only write the last value to the register array.
     // Batch handlers should take this in mind.
-    regs.internal.reg_array[id] =
-        (regs.internal.reg_array[id] & ~write_mask) | (values[count - 1] & write_mask);
+    {
+        const u32 old = regs.internal.reg_array[id];
+        regs.internal.reg_array[id] = (old & ~write_mask) | (values[count - 1] & write_mask);
+        if (regs.internal.reg_array[id] != old && InFsMemo(id))
+            fs_memo_dirty = true;
+    }
     dirty_regs.Set(id);
 
     if (reg_impl_flags_lut[id].SupportsBatch()) {
@@ -956,9 +1097,14 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
             // Verified in MSVC that vectorization is happening.
             u32* __restrict batch_dst = dst + offset;
             const u32* __restrict batch_src = values + offset;
+            bool memo_changed = false;
             for (u32 i = 0; i < batch_count; ++i) {
-                batch_dst[i] = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+                const u32 v = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+                memo_changed |= v != batch_dst[i] && InFsMemo(reg + i);
+                batch_dst[i] = v;
             }
+            if (memo_changed)
+                fs_memo_dirty = true;
 
             dirty_regs.SetRange(reg, batch_count);
             offset += batch_count;
@@ -989,6 +1135,8 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
     const u32 old_value = regs.internal.reg_array[id];
     const u32 write_mask = ExpandBitsToBytes[mask];
     regs.internal.reg_array[id] = (old_value & ~write_mask) | (value & write_mask);
+    if (regs.internal.reg_array[id] != old_value && InFsMemo(id))
+        fs_memo_dirty = true;
 
     if (debug_context) [[unlikely]] {
         // Track register write.
@@ -1082,6 +1230,13 @@ void PicaCore::DrawImmediate() {
 
 void PicaCore::DrawArrays(bool is_indexed) {
     MICROPROFILE_SCOPE(GPU_Drawing);
+    // vtxguard: the emulation thread copies what draws not begun yet will read
+    VideoCore::GpuThread::DrawBegin();
+    struct DrawEnd {
+        ~DrawEnd() {
+            VideoCore::GpuThread::DrawEnd();
+        }
+    } draw_end;
 
     // Track vertex in the debug recorder.
     if (debug_context) {

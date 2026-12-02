@@ -38,6 +38,13 @@ class Process;
 
 namespace VideoCore {
 
+/// xferlog: XFER lines for fills/transfers/copies between these vblanks (gpu.cpp)
+extern u32 g_xfer_first, g_xfer_last;
+/// wipelog=1 (with xferlog's window): WIPE lines for draws, cache quads, uploads and downloads
+extern bool g_wipe_log;
+bool WipeLogActive();
+u32 XferVblank();
+
 /// P3 sizing: CPU-side calls into the GPU per vblank window (logged every 300 vblanks):
 /// 0 memory flush, 1 invalidate, 2 flush+invalidate, 3 Execute, 4 WriteReg, 5 ReadReg,
 /// 6 buffer swap/colour fill, 7 command lists
@@ -101,6 +108,11 @@ public:
 
     /// Returns an immutable reference to the PICA GPU.
     [[nodiscard]] const Pica::PicaCore& PicaCore() const;
+
+    /// D6: the rasterizer's PicaCore (the draw thread's), and the one for the calling thread
+    /// (the decode instance on the decode thread, else the draw thread's)
+    Pica::PicaCore& DrawPica();
+    Pica::PicaCore& ExecPica();
 
     /// Returns a mutable reference to the GSP command debugger.
     [[nodiscard]] GraphicsDebugger& Debugger();

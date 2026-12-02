@@ -10,6 +10,8 @@
 #include "common/common_types.h"
 #include "common/swap.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
+#include <array>
+#include <utility>
 #include "video_core/pica/dirty_regs.h"
 #include "video_core/pica/geometry_pipeline.h"
 #include "video_core/pica/packed_attribute.h"
@@ -140,6 +142,44 @@ public:
     bool ffwd = false;
 
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
+
+    /// D6 (battery key d6=1): this instance only decodes command lists (on the decode thread):
+    /// draws and the special register writes go to the draw thread's instance as packets
+    /// (GpuThread::D6*), with the register words changed since the last packet (dirty_regs)
+    bool d6_decode = false;
+    /// D6, the draw thread's instance: applies a packet
+    void D6ApplyReg(u32 id, u32 value) {
+        const u32 old = regs.internal.reg_array[id];
+        regs.internal.reg_array[id] = value;
+        if (value != old && InFsMemo(id))
+            fs_memo_dirty = true;
+        dirty_regs.Set(id);
+    }
+    void D6RunSpecial(u32 id, u32 value) {
+        bool stop = false;
+        HandleSpecialReg(id, value, stop);
+    }
+    void D6RunSpecialBatch(u32 id, const u32* values, u32 count) {
+        HandleSpecialRegBatch(id, values, count);
+    }
+    void D6RunDraw(bool is_indexed) {
+        DrawArrays(is_indexed);
+    }
+    /// D6 stage 2: float uniforms and the lighting LUTs are written on the decode instance only;
+    /// their effects (the changed values) reach the draw thread's instance as packets
+    static constexpr bool D6Effect(u32 id) {
+        return (id >= PICA_REG_INDEX(vs.uniform_setup.set_value[0]) &&
+                id <= PICA_REG_INDEX(vs.uniform_setup.set_value[7])) ||
+               (id >= PICA_REG_INDEX(gs.uniform_setup.set_value[0]) &&
+                id <= PICA_REG_INDEX(gs.uniform_setup.set_value[7])) ||
+               (id >= PICA_REG_INDEX(lighting.lut_data[0]) &&
+                id <= PICA_REG_INDEX(lighting.lut_data[7]));
+    }
+    /// decode instance: GS uniforms copied from VS ones (no dirty flags in the original path)
+    std::array<u64, 2> d6_gs_mirror{};
+    /// which: 0 VS (sets f_dirty / uniforms_dirty), 1 GS written, 2 GS mirrored (value only)
+    void D6ApplyUniform(u32 which, u32 index, const void* value);
+    void D6ApplyLut(u32 table, const u32* words);
 
     void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
 
@@ -392,6 +432,26 @@ public:
     RegsLcd regs_lcd{};
     Regs regs{};
     DirtyRegs dirty_regs{};
+    /// pipedirty (GX2 pipeline memo): set when a write changes a register the fragment config reads
+    /// (0x40-0x1FF without the LUT index/data ports), or the register file is reset
+    bool fs_memo_dirty = true;
+    /// The registers FSConfig reads, as [lo, hi) ranges: 0x40-0x1FF without the LUT index/data
+    /// ports (proctex 0xAF-0xB7, fog 0xE6-0xEF, lighting 0x1C5-0x1CF) and without the texture
+    /// units' border colour, size, LOD, address, cube addresses and format (0x81-0x82, 0x84-0x8A,
+    /// 0x8E, 0x91-0x92, 0x94-0x96, 0x99-0x9A, 0x9C-0x9E): FSConfig reads only their config words
+    static constexpr std::pair<u32, u32> FsMemoRanges[] = {
+        {0x40, 0x81}, {0x83, 0x84}, {0x8B, 0x8E}, {0x8F, 0x91}, {0x93, 0x94}, {0x97, 0x99},
+        {0x9B, 0x9C}, {0x9F, 0xAF}, {0xB8, 0xE6}, {0xF0, 0x1C5}, {0x1D0, 0x200}};
+    static constexpr std::array<bool, 0x200> FsMemoTable = [] {
+        std::array<bool, 0x200> t{};
+        for (const auto& [lo, hi] : FsMemoRanges)
+            for (u32 r = lo; r < hi; r++)
+                t[r] = true;
+        return t;
+    }();
+    static constexpr bool InFsMemo(u32 r) {
+        return r < 0x200 && FsMemoTable[r];
+    }
     GeometryShaderUnit gs_unit;
     ShaderSetup vs_setup;
     ShaderSetup gs_setup;
@@ -429,6 +489,7 @@ private:
         ar & cmd_list;
         if (Archive::is_loading::value) {
             dirty_regs.SetAllDirty();
+            fs_memo_dirty = true;
         }
     }
 
@@ -454,5 +515,19 @@ private:
 };
 
 #define GPU_REG_INDEX(field_name) (offsetof(Pica::PicaCore::Regs, field_name) / sizeof(u32))
+
+/// D0f (d0=1, 2026-11-29, GPU thread only): command lists (top-level and jumped-to sub-lists) whose
+/// words equal a list executed in the previous presented frame, and the draws inside them (and of
+/// those, draws whose vertex + index data the CPU did not write: replay candidates)
+struct D0fTotals {
+    u64 frames = 0, lists = 0, lists_rep = 0, words = 0, words_rep = 0;
+    u64 draws = 0, draws_rep = 0, draws_rep_static = 0;
+};
+extern D0fTotals d0f;
+extern bool d0f_draw_static; ///< set by the hardware draw path for the draw just made
+void D0fListBegin(const u32* words, u32 count);
+void D0fDraw();
+void D0fFrame();
+void D0fReset();
 
 } // namespace Pica

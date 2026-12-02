@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <sstream>
 #include "common/archives.h"
 #include "common/settings.h"
 #include "common/swap.h"
 #include <bit>
+#include <chrono>
 #include <cstring>
 #include "common/wiiu_perf.h"
 #include "common/hacks/hack_manager.h"
@@ -56,8 +58,19 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
 
-    // Bind the rasterizer to the PICA GPU
-    impl->pica.BindRasterizer(impl->rasterizer);
+    // Bind the rasterizer to the PICA GPU (D6: the draw thread's instance; the other one only
+    // decodes command lists)
+    DrawPica().BindRasterizer(impl->rasterizer);
+    if (GpuThread::g_d6)
+        GpuThread::D6Start(impl->pica, impl->pica_draw);
+}
+
+Pica::PicaCore& GPU::DrawPica() {
+    return GpuThread::g_d6 ? impl->pica_draw : impl->pica;
+}
+
+Pica::PicaCore& GPU::ExecPica() {
+    return GpuThread::g_d6 && !GpuThread::OnDecodeThread() ? impl->pica_draw : impl->pica;
 }
 
 GPU::~GPU() = default;
@@ -102,13 +115,14 @@ void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
     // With the GPU thread on, interrupts raised there go to the emulation thread's mailbox
     GpuThread::SetInterruptTarget(handler);
     auto routed = [handler](Service::GSP::InterruptId id, u64 delay) {
-        if (GpuThread::Enabled() && GpuThread::OnGpuThread())
+        if (GpuThread::Enabled() && (GpuThread::OnGpuThread() || GpuThread::OnDecodeThread()))
             GpuThread::PostInterrupt(id, delay);
         else
             handler(id, delay);
     };
     impl->signal_interrupt = routed;
     impl->pica.SetInterruptHandler(impl->signal_interrupt);
+    impl->pica_draw.SetInterruptHandler(impl->signal_interrupt);
 }
 
 void GPU::FlushRegion(PAddr addr, u32 size) {
@@ -128,10 +142,23 @@ void GPU::ClearAll(bool flush) {
 void GPU::Execute(const Service::GSP::Command& command) {
     p3_calls[3]++;
     if (GpuThread::Enabled() && !GpuThread::OnGpuThread()) {
+        static const char* const kPhase[] = {"mark", "predict", "push"};
+        auto t0 = WiiUMeas::g_on ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
+        const auto lap = [&](u32 phase) {
+            if (!WiiUMeas::g_on)
+                return;
+            const auto t1 = std::chrono::steady_clock::now();
+            WiiUMeas::Service(kPhase, "gpu.exec", kPhase[phase], phase * 16 + static_cast<u32>(command.id.Value()),
+                              std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+            t0 = t1;
+        };
         MarkGpuWrites(command);
+        lap(0);
         // DMA copies through the process that queued it
         auto process = impl->system.Kernel().GetCurrentProcess();
         const bool predicted = GpuThread::Predicting() && irq_predictor.Predict(command, *this, impl->pica, impl->memory);
+        lap(1);
         if (predicted && command.id == Service::GSP::CommandId::SubmitCmdList) {
             // The GPU thread may run this after the game has rewritten the list
             GpuThread::Push(
@@ -143,11 +170,14 @@ void GPU::Execute(const Service::GSP::Command& command) {
                     impl->pica.preloaded_sub.assign(std::make_move_iterator(subs.begin()),
                                                     std::make_move_iterator(subs.end()));
                     ExecuteOn(command, *process);
-                });
+                },
+                false, false, true);
+            lap(2);
             return;
         }
         GpuThread::Push([this, command, process] { ExecuteOn(command, *process); }, false,
-                        !predicted);
+                        !predicted, command.id == Service::GSP::CommandId::SubmitCmdList);
+        lap(2);
         return;
     }
     ExecuteOn(command, *impl->system.Kernel().GetCurrentProcess());
@@ -196,7 +226,7 @@ void GPU::MarkGpuWrites(const Service::GSP::Command& command) {
 
 void GPU::ExecuteOn(const Service::GSP::Command& command, Kernel::Process& process) {
     using Service::GSP::CommandId;
-    auto& regs = impl->pica.regs;
+    auto& regs = ExecPica().regs;
 
     switch (command.id) {
     case CommandId::RequestDma: {
@@ -329,7 +359,7 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
     }
 
     // Update framebuffer properties.
-    auto& framebuffer = impl->pica.regs.framebuffer_config[screen_id];
+    auto& framebuffer = ExecPica().regs.framebuffer_config[screen_id];
     if (info.active_fb == 0) {
         framebuffer.address_left1 = phys_address_left;
         framebuffer.address_right1 = phys_address_right;
@@ -355,7 +385,7 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
     // Wii U frameskip: a top-screen swap ends a game frame (games at 30 fps swap every other
     // VBlank, so counting VBlanks would skip none or all of their draws). Only a swap to another
     // buffer counts: some games re-swap the same one every VBlank.
-    auto& pica = impl->pica;
+    auto& pica = ExecPica();
     if (screen_id == 0 && pica.frameskip != 0) {
         static PAddr last_shown = 0;
         const PAddr shown =
@@ -385,8 +415,8 @@ void GPU::SetColorFill(const Pica::ColorFill& fill) {
         GpuThread::Push([this, fill] { SetColorFill(fill); });
         return;
     }
-    impl->pica.regs_lcd.color_fill_top = fill;
-    impl->pica.regs_lcd.color_fill_bottom = fill;
+    ExecPica().regs_lcd.color_fill_top = fill;
+    ExecPica().regs_lcd.color_fill_bottom = fill;
 }
 
 u32 GPU::ReadReg(VAddr addr) {
@@ -398,7 +428,7 @@ u32 GPU::ReadReg(VAddr addr) {
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::RegsLcd::NumIds());
-        return impl->pica.regs_lcd[index];
+        return ExecPica().regs_lcd[index];
     }
     case VADDR_GPU:
     case VADDR_GPU + 0x1000: {
@@ -406,7 +436,7 @@ u32 GPU::ReadReg(VAddr addr) {
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::PicaCore::Regs::NUM_REGS);
-        return impl->pica.regs.reg_array[index];
+        return ExecPica().regs.reg_array[index];
     }
     default:
         UNREACHABLE_MSG("Read from unknown GPU address {:#08X}", addr);
@@ -435,7 +465,7 @@ void GPU::WriteReg(VAddr addr, u32 data) {
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::RegsLcd::NumIds());
-        impl->pica.regs_lcd[index] = data;
+        ExecPica().regs_lcd[index] = data;
         break;
     }
     case VADDR_GPU:
@@ -445,7 +475,7 @@ void GPU::WriteReg(VAddr addr, u32 data) {
 
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::PicaCore::Regs::NUM_REGS);
-        impl->pica.regs.reg_array[index] = data;
+        ExecPica().regs.reg_array[index] = data;
         {
             // Direct writes to the screen format/stride/address (the FBINFO question)
             static u32 logged = 0;
@@ -497,11 +527,11 @@ VideoCore::RendererBase& GPU::Renderer() {
 }
 
 Pica::PicaCore& GPU::PicaCore() {
-    return impl->pica;
+    return DrawPica(); // D6: the rasterizer's (frameskip / ffwd flags, renderer state)
 }
 
 const Pica::PicaCore& GPU::PicaCore() const {
-    return impl->pica;
+    return GpuThread::g_d6 ? impl->pica_draw : impl->pica;
 }
 
 GraphicsDebugger& GPU::Debugger() {
@@ -530,7 +560,7 @@ void GPU::ApplyPerProgramSettings(u64 program_ID) {
 
 void GPU::SubmitCmdList(u32 index) {
     // Check if a command list was triggered.
-    auto& config = impl->pica.regs.internal.pipeline.command_buffer;
+    auto& config = ExecPica().regs.internal.pipeline.command_buffer;
     if (!config.trigger[index]) {
         return;
     }
@@ -542,22 +572,42 @@ void GPU::SubmitCmdList(u32 index) {
     // Forward command list processing to the PICA core.
     const PAddr addr = config.GetPhysicalAddress(index);
     const u32 size = config.GetSize(index);
-    impl->pica.ProcessCmdList(addr, size,
+    ExecPica().ProcessCmdList(addr, size,
                               !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size));
     config.trigger[index] = 0;
 }
 
+// xferlog=<first>,<last> (NSMB2 wipe strip): XFER lines for every fill / display transfer /
+// texture copy between those vblanks: addresses, sizes, accelerated or software
+u32 g_xfer_first = 0, g_xfer_last = 0;
+static u32 xfer_vblank = 0;
+static bool XferLog() {
+    return g_xfer_last && xfer_vblank >= g_xfer_first && xfer_vblank <= g_xfer_last;
+}
+bool g_wipe_log = false;
+bool WipeLogActive() {
+    return g_wipe_log && XferLog();
+}
+u32 XferVblank() {
+    return xfer_vblank;
+}
+
 void GPU::MemoryFill(u32 index, u32 intr_index) {
     // Check if a memory fill was triggered.
-    auto& config = impl->pica.regs.memory_fill_config[index];
+    auto& config = ExecPica().regs.memory_fill_config[index];
     if (!config.trigger) {
         return;
     }
 
     // Perform memory fill.
-    if (!impl->rasterizer->AccelerateFill(config)) {
+    const bool fill_hw = impl->rasterizer->AccelerateFill(config);
+    if (!fill_hw) {
         impl->sw_blitter->MemoryFill(config);
     }
+    if (XferLog())
+        LOG_INFO(HW_GPU, "XFER vblank {} fill {} {:08x}-{:08x} value {:08x} width {}", xfer_vblank,
+                 fill_hw ? "hw" : "sw", config.GetStartAddress(), config.GetEndAddress(),
+                 config.value_32bit, config.fill_24bit ? 24 : config.fill_32bit ? 32 : 16);
 
     // Treat fill as texture transfer from VRAM
     u64 delay = DelayGenerator::CalculateDelayNanoseconds(
@@ -582,7 +632,7 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
 
 void GPU::MemoryTransfer() {
     // Check if a transfer was triggered.
-    auto& config = impl->pica.regs.display_transfer_config;
+    auto& config = ExecPica().regs.display_transfer_config;
     if (!config.trigger.Value()) {
         return;
     }
@@ -598,18 +648,34 @@ void GPU::MemoryTransfer() {
     u64 delay{};
     // Perform memory transfer
     if (config.is_texture_copy) {
-        if (!impl->rasterizer->AccelerateTextureCopy(config)) {
+        const bool copy_hw = impl->rasterizer->AccelerateTextureCopy(config);
+        if (!copy_hw) {
             impl->sw_blitter->TextureCopy(config);
         }
+        if (XferLog())
+            LOG_INFO(HW_GPU, "XFER vblank {} texcopy {} {:08x} -> {:08x} size {} in {}/{} out {}/{}",
+                     xfer_vblank, copy_hw ? "hw" : "sw", config.GetPhysicalInputAddress(),
+                     config.GetPhysicalOutputAddress(), config.texture_copy.size,
+                     config.texture_copy.input_width.Value(), config.texture_copy.input_gap.Value(),
+                     config.texture_copy.output_width.Value(), config.texture_copy.output_gap.Value());
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.texture_copy.size);
     } else {
         if (right_eye_disabler->ShouldAllowDisplayTransfer(config.GetPhysicalInputAddress(),
                                                            config.input_height)) {
-            if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
+            const bool xfer_hw = impl->rasterizer->AccelerateDisplayTransfer(config);
+            if (!xfer_hw) {
                 impl->sw_blitter->DisplayTransfer(config);
             }
+            if (XferLog())
+                LOG_INFO(HW_GPU, "XFER vblank {} display {} {:08x} {}x{} fmt {} -> {:08x} {}x{} fmt {} flip {} scale {}",
+                         xfer_vblank, xfer_hw ? "hw" : "sw", config.GetPhysicalInputAddress(),
+                         config.input_width.Value(), config.input_height.Value(),
+                         static_cast<u32>(config.input_format.Value()), config.GetPhysicalOutputAddress(),
+                         config.output_width.Value(), config.output_height.Value(),
+                         static_cast<u32>(config.output_format.Value()), config.flip_vertically.Value(),
+                         static_cast<u32>(config.scaling.Value()));
         }
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
@@ -622,6 +688,7 @@ void GPU::MemoryTransfer() {
 }
 
 void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
+    xfer_vblank++;
     if (vblank_hook)
         vblank_hook();
     // Signal to GSP that GPU interrupt has occurred
@@ -662,11 +729,11 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
 
     // Create a new renderer
     impl->renderer =
-        VideoCore::CreateRenderer(emu_window, secondary_window, impl->pica, impl->system);
+        VideoCore::CreateRenderer(emu_window, secondary_window, DrawPica(), impl->system);
     impl->rasterizer = impl->renderer->Rasterizer();
 
     // Rebind the rasterizer to the PICA GPU
-    impl->pica.BindRasterizer(impl->rasterizer);
+    DrawPica().BindRasterizer(impl->rasterizer);
 
     // Update the sw_blitter with the new rasterizer
     impl->sw_blitter = std::make_unique<SwRenderer::SwBlitter>(impl->memory, impl->rasterizer);
@@ -680,20 +747,21 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
     }
 
     // Mark ALL GPU registers as dirty so current state gets uploaded to new renderer
-    impl->pica.dirty_regs.SetAllDirty();
+    DrawPica().dirty_regs.SetAllDirty();
+    DrawPica().fs_memo_dirty = true;
 
     // Also mark shader setups as dirty so uniforms get re-uploaded and
     // stale pointers to the old rasterizer's JIT cache are cleared.
-    impl->pica.vs_setup.uniforms_dirty = true;
-    impl->pica.vs_setup.f_dirty = {~u64{0}, ~u64{0}};
-    impl->pica.vs_setup.cached_shader = nullptr;
-    impl->pica.gs_setup.uniforms_dirty = true;
-    impl->pica.gs_setup.cached_shader = nullptr;
+    DrawPica().vs_setup.uniforms_dirty = true;
+    DrawPica().vs_setup.f_dirty = {~u64{0}, ~u64{0}};
+    DrawPica().vs_setup.cached_shader = nullptr;
+    DrawPica().gs_setup.uniforms_dirty = true;
+    DrawPica().gs_setup.cached_shader = nullptr;
 
     // Mark all cached LUT/table state in pica as dirty
-    impl->pica.lighting.lut_dirty = impl->pica.lighting.LutAllDirty;
-    impl->pica.fog.lut_dirty = true;
-    impl->pica.proctex.table_dirty = impl->pica.proctex.TableAllDirty;
+    DrawPica().lighting.lut_dirty = DrawPica().lighting.LutAllDirty;
+    DrawPica().fog.lut_dirty = true;
+    DrawPica().proctex.table_dirty = DrawPica().proctex.TableAllDirty;
 }
 
 void GPU::ReleaseRenderer() {
@@ -708,6 +776,23 @@ template <class Archive>
 void GPU::serialize(Archive& ar, const u32 file_version) {
     ar & impl->pica;
     irq_predictor.MarkStale();
+    if constexpr (Archive::is_loading::value) {
+        if (GpuThread::g_d6) {
+            // D6: the draw thread's instance starts from the same state (a copy through the same
+            // serializer), and the first packet brings every register over again
+            std::ostringstream os(std::ios::binary);
+            {
+                oarchive out{os};
+                out & impl->pica;
+            }
+            std::istringstream is(os.str(), std::ios::binary);
+            {
+                iarchive in{is};
+                in & impl->pica_draw;
+            }
+            impl->pica.dirty_regs.SetAllDirty();
+        }
+    }
 }
 
 SERIALIZE_IMPL(GPU)

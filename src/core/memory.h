@@ -95,6 +95,11 @@ struct PageTable {
             return refs[idx];
         }
 
+        /// dspasync trap: sets only the raw pointer (refs keeps the mapping); nullptr traps
+        void SetRaw(std::size_t idx, u8* value) {
+            raw[idx] = value;
+        }
+
     private:
         std::array<u8*, PAGE_TABLE_NUM_ENTRIES> raw;
         std::array<MemoryRef, PAGE_TABLE_NUM_ENTRIES> refs;
@@ -660,6 +665,29 @@ public:
      *               marked as cached or uncached.
      */
     void RasterizerMarkRegionCached(PAddr start, u32 size, bool cached);
+
+    /// vtxguard (emulation thread, predictirq): queued item `seq` will read [start, start + size)
+    /// on the GPU thread (vertex arrays, indices). CPU accesses to those pages take the slow
+    /// path, and a CPU write there first waits until the GPU thread has finished that item: the
+    /// game may rewrite vertex data once it has the (predicted) interrupt, the GPU thread may not
+    /// have read it yet (NSMB2's one-frame torn terrain, console p48-p50)
+    /// Returns true when the range touches a page the CPU wrote while it was guarded within the
+    /// last ~64 items ("hot": the caller copies the range now instead of guarding it)
+    bool GuardGpuRead(PAddr start, u32 size, u32 seq);
+    /// vtxguard (GPU thread): whether the CPU ever wrote a page of the range while it was guarded.
+    /// Such arrays aren't bound in place (GX2 would read them after the GPU thread is done).
+    bool GuardWritten(PAddr start, u32 size);
+    /// vtxguard (emulation thread): a value that changes whenever a page of the range may have
+    /// been written since it was guarded (bumped on every unmark); ~0u when a page can't be guarded
+    u32 GuardGeneration(PAddr start, u32 size);
+    /// vtxguard: changes on every unmark or remap (a range marked at the same epoch is still marked)
+    u32 GuardEpoch() const;
+
+    /// dspasync (emulation thread): while on, the DSP shared-memory pages have no pointer, so
+    /// every access takes the slow path, which first calls the join set by SetDspJoin (the join
+    /// waits for the DSP frame computed on another core and turns the trap off)
+    void DspTrap(bool on);
+    void SetDspJoin(void (*join)(void*), void* ctx);
 
     /// For a rasterizer-accessible PAddr, gets a list of all possible VAddr
     std::vector<VAddr> PhysicalToVirtualAddressForRasterizer(PAddr addr);

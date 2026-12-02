@@ -7,6 +7,7 @@
 #include <atomic>
 #include <csignal>
 #include <cstring>
+#include <mutex>
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/binary_object.hpp>
 #include "audio_core/dsp_interface.h"
@@ -28,6 +29,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
+#include "core/wiiu_fastmem.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/gpu_write_map.h"
 #include "video_core/wiiu_meas.h"
@@ -107,7 +109,13 @@ class MemorySystem::Impl {
 public:
     // Visual Studio would try to allocate these on compile time
     // if they are std::array which would exceed the memory limit.
-    std::unique_ptr<u8[]> fcram = std::make_unique<u8[]>(Memory::FCRAM_N3DS_SIZE);
+    // 128 KB-aligned (C4 fastmem maps it into a window in 128 KB blocks), zeroed as make_unique was
+    std::unique_ptr<u8[], void (*)(void*)> fcram{[] {
+        void* p = std::aligned_alloc(0x20000, Memory::FCRAM_N3DS_SIZE);
+        ASSERT(p);
+        std::memset(p, 0, Memory::FCRAM_N3DS_SIZE);
+        return static_cast<u8*>(p);
+    }(), std::free};
     std::unique_ptr<u8[]> vram = std::make_unique<u8[]>(Memory::VRAM_SIZE);
     std::unique_ptr<u8[]> n3ds_extra_ram = std::make_unique<u8[]>(Memory::N3DS_EXTRA_RAM_SIZE);
     std::unique_ptr<u8[]> dsp_ram = std::make_unique<u8[]>(Memory::DSP_RAM_SIZE);
@@ -116,6 +124,154 @@ public:
     std::shared_ptr<PageTable> current_page_table = nullptr;
     RasterizerCacheMarker cache_marker;
     std::vector<std::shared_ptr<PageTable>> page_table_list;
+
+    // dspasync: the shared-memory regions (DSP RAM 0x50000-0x80000) trapped while the DSP frame
+    // is computed on another core; a slow-path access there joins it first
+    static constexpr VAddr DspTrapBegin = DSP_RAM_VADDR + 0x50000;
+    static constexpr VAddr DspTrapEnd = DSP_RAM_VADDR + 0x80000;
+    bool dsp_trapped = false;
+    void (*dsp_join)(void*) = nullptr;
+    void* dsp_join_ctx = nullptr;
+    bool DspTrapHit(VAddr vaddr) {
+        if (!dsp_trapped || vaddr < DspTrapBegin || vaddr >= DspTrapEnd)
+            return false;
+        dsp_join(dsp_join_ctx); // calls DspTrap(false)
+        return true;
+    }
+    void DspTrapSet(bool on) {
+        if (on == dsp_trapped)
+            return;
+        dsp_trapped = on;
+        const u8* const begin = dsp_ram.get();
+        const u8* const end = begin + DSP_RAM_SIZE;
+        for (auto& page_table : page_table_list) {
+            for (VAddr v = DspTrapBegin; v < DspTrapEnd; v += CITRA_PAGE_SIZE) {
+                const std::size_t p = v >> CITRA_PAGE_BITS;
+                if (page_table->attributes[p] != PageType::Memory)
+                    continue;
+                // raw only: refs keeps the mapping (serialization, untrap)
+                u8* const mapped = const_cast<u8*>(page_table->pointers.Ref(p).GetPtr());
+                if (mapped < begin || mapped >= end)
+                    continue;
+                page_table->pointers.SetRaw(p, on ? nullptr : mapped);
+            }
+        }
+    }
+
+    // vtxguard: per physical page (FCRAM, then VRAM) the last queued item that reads it, 0 when
+    // unmarked. A marked page is RasterizerCachedMemory without a pointer in every page table
+    // (unless it was a watchpoint page). mark_mutex orders this against
+    // RasterizerMarkRegionCached on the GPU thread.
+    static constexpr u32 GuardFcramPages = FCRAM_N3DS_SIZE >> CITRA_PAGE_BITS;
+    static constexpr u32 GuardPages = GuardFcramPages + (VRAM_SIZE >> CITRA_PAGE_BITS);
+    std::unique_ptr<u32[]> guard_seq = std::make_unique<u32[]>(GuardPages);
+    // The item seq of the last CPU write that hit the page while an unfinished item read it
+    std::unique_ptr<u32[]> guard_hot = std::make_unique<u32[]>(GuardPages);
+    // Set once the CPU writes the page while it is guarded (sticky; read by the GPU thread)
+    std::unique_ptr<u8[]> guard_written = std::make_unique<u8[]>(GuardPages);
+    // Bumped whenever the page is unmarked: CPU writes go unseen until it is marked again
+    std::unique_ptr<u32[]> guard_gen = std::make_unique<u32[]>(GuardPages);
+    // Bumped on every unmark (and remap): unchanged since a range was marked = still all marked
+    u32 guard_epoch = 1;
+    std::atomic<bool> guard_any_written{false}; // any guard_written page (read by the GPU thread)
+    std::mutex mark_mutex;
+
+    static int GuardIndex(PAddr p) {
+        if (p >= FCRAM_PADDR && p < FCRAM_N3DS_PADDR_END)
+            return static_cast<int>((p - FCRAM_PADDR) >> CITRA_PAGE_BITS);
+        if (p >= VRAM_PADDR && p < VRAM_PADDR_END)
+            return static_cast<int>(GuardFcramPages + ((p - VRAM_PADDR) >> CITRA_PAGE_BITS));
+        return -1;
+    }
+    static int GuardIndexOfVirtual(VAddr v) {
+        if (v >= LINEAR_HEAP_VADDR && v < LINEAR_HEAP_VADDR_END)
+            return GuardIndex(FCRAM_PADDR + (v - LINEAR_HEAP_VADDR));
+        if (v >= NEW_LINEAR_HEAP_VADDR && v < NEW_LINEAR_HEAP_VADDR_END)
+            return GuardIndex(FCRAM_PADDR + (v - NEW_LINEAR_HEAP_VADDR));
+        if (v >= VRAM_VADDR && v < VRAM_VADDR_END)
+            return GuardIndex(VRAM_PADDR + (v - VRAM_VADDR));
+        return -1;
+    }
+    // The virtual pages of guard page i (the linear heaps, or VRAM); returns how many
+    static int GuardAliases(int i, VAddr out[2]) {
+        if (static_cast<u32>(i) >= GuardFcramPages) {
+            out[0] = VRAM_VADDR + ((i - GuardFcramPages) << CITRA_PAGE_BITS);
+            return 1;
+        }
+        const u32 offset = static_cast<u32>(i) << CITRA_PAGE_BITS;
+        int n = 0;
+        if (offset < LINEAR_HEAP_SIZE)
+            out[n++] = LINEAR_HEAP_VADDR + offset;
+        out[n++] = NEW_LINEAR_HEAP_VADDR + offset;
+        return n;
+    }
+
+    // Under mark_mutex: restores the pointers of guard page i where the rasterizer doesn't cache it
+    void GuardUnmarkLocked(int i) {
+        guard_seq[i] = 0;
+        guard_gen[i]++;
+        guard_epoch++;
+        VAddr aliases[2];
+        const int n = GuardAliases(i, aliases);
+        for (int a = 0; a < n; a++) {
+            if (cache_marker.IsCached(aliases[a]))
+                continue;
+            for (auto& page_table : page_table_list) {
+                PageType& type = page_table->attributes[aliases[a] >> CITRA_PAGE_BITS];
+                if (type != PageType::RasterizerCachedMemory)
+                    continue;
+                // Pointer before type, as in RasterizerMarkRegionCached
+                page_table->pointers[aliases[a] >> CITRA_PAGE_BITS] =
+                    GetPointerForRasterizerCache(aliases[a]);
+                std::atomic_thread_fence(std::memory_order_release);
+                type = PageType::Memory;
+                Fastmem::Touch(page_table.get(), aliases[a] >> CITRA_PAGE_BITS);
+            }
+        }
+        VideoCore::GpuThread::g_guard.unmarks++;
+    }
+
+    /// A slow-path CPU access to vaddr (emulation thread): when guard marks the page, a write
+    /// waits until the GPU thread has read it, and the page is unmarked once it has. True when
+    /// the rasterizer doesn't also cache the page: the caller then accesses it directly, without
+    /// the rasterizer flush.
+    bool GuardAccess(VAddr vaddr, bool write) {
+        if (!VideoCore::GpuThread::g_guard_on)
+            return false;
+        const int i = GuardIndexOfVirtual(vaddr);
+        if (i < 0)
+            return false;
+        if (guard_seq[i] == 0) // written only by this thread
+            return false;
+        if (VideoCore::GpuThread::OnGpuThread())
+            return !cache_marker.IsCached(vaddr);
+        auto& g = VideoCore::GpuThread::g_guard;
+        (write ? g.writes : g.reads)++;
+        // Reads leave the page marked: guard_seq may be older than the item that last marked the
+        // range (GuardGpuRead's fast path), so only the read ranges know who still reads it
+        if (!write)
+            return !cache_marker.IsCached(vaddr);
+        guard_written[i] = 1;
+        guard_any_written.store(true, std::memory_order_relaxed);
+        if (VideoCore::GpuThread::HasUnfinishedReads()) {
+            // The unfinished items that read the page get a copy of what they read
+            const PAddr page = static_cast<u32>(i) < GuardFcramPages
+                                   ? FCRAM_PADDR + (static_cast<u32>(i) << CITRA_PAGE_BITS)
+                                   : VRAM_PADDR + ((i - GuardFcramPages) << CITRA_PAGE_BITS);
+            if (VideoCore::GpuThread::CopyBeforeWrite(
+                    page, page + CITRA_PAGE_SIZE,
+                    [](void* ctx, PAddr a) -> const u8* {
+                        return static_cast<Impl*>(ctx)->system.Memory().GetPhysicalPointer(a);
+                    },
+                    this))
+                guard_hot[i] = static_cast<u32>(VideoCore::GpuThread::NextSeq());
+        }
+        {
+            std::scoped_lock lock{mark_mutex};
+            GuardUnmarkLocked(i);
+        }
+        return !cache_marker.IsCached(vaddr);
+    }
 
     std::shared_ptr<BackingMem> fcram_mem;
     std::shared_ptr<BackingMem> vram_mem;
@@ -200,6 +356,8 @@ public:
                 break;
             }
             case PageType::Memory: {
+                if (!page_table.pointers[page_index])
+                    DspTrapHit(current_vaddr);
                 DEBUG_ASSERT(page_table.pointers[page_index]);
 
                 const u8* src_ptr = page_table.pointers[page_index] + page_offset;
@@ -217,7 +375,8 @@ public:
             }
             case PageType::RasterizerCachedMemory:
             case PageType::RasterizerCachedMemoryWatchpoint: {
-                if constexpr (!UNSAFE) {
+                if (GuardAccess(current_vaddr, false)) {
+                } else if constexpr (!UNSAFE) {
                     RasterizerFlushVirtualRegion(current_vaddr, static_cast<u32>(copy_amount),
                                                  FlushMode::Flush);
                 }
@@ -258,6 +417,8 @@ public:
                 break;
             }
             case PageType::Memory: {
+                if (!page_table.pointers[page_index])
+                    DspTrapHit(current_vaddr);
                 DEBUG_ASSERT(page_table.pointers[page_index]);
 
                 u8* dest_ptr = page_table.pointers[page_index] + page_offset;
@@ -275,7 +436,8 @@ public:
             }
             case PageType::RasterizerCachedMemory:
             case PageType::RasterizerCachedMemoryWatchpoint: {
-                if constexpr (!UNSAFE) {
+                if (GuardAccess(current_vaddr, true)) {
+                } else if constexpr (!UNSAFE) {
                     RasterizerFlushVirtualRegion(current_vaddr, static_cast<u32>(copy_amount),
                                                  FlushMode::Invalidate);
                 }
@@ -455,6 +617,7 @@ SERIALIZE_IMPL(MemorySystem)
 
 void MemorySystem::SetCurrentPageTable(std::shared_ptr<PageTable> page_table) {
     impl->current_page_table = page_table;
+    Fastmem::Rebuild(page_table.get());
 }
 
 std::shared_ptr<PageTable> MemorySystem::GetCurrentPageTable() const {
@@ -492,6 +655,7 @@ void MemorySystem::RegisterWatchpoint(const Kernel::Process& process, VAddr addr
                 mem = page_table.pointers.Ref(page_index);
                 type = PageType::MemoryWatchpoint;
                 page_table.pointers[page_index] = nullptr;
+                Fastmem::Touch(&page_table, page_index);
                 break;
             case PageType::RasterizerCachedMemory:
                 mem = GetPointerForRasterizerCache(page_base);
@@ -532,6 +696,7 @@ void MemorySystem::UnregisterWatchpoint(const Kernel::Process& process, VAddr ad
                 case PageType::MemoryWatchpoint:
                     type = PageType::Memory;
                     page_table.pointers[page_index] = it->second.memory;
+                    Fastmem::Touch(&page_table, page_index);
                     break;
                 case PageType::RasterizerCachedMemoryWatchpoint:
                     type = PageType::RasterizerCachedMemory;
@@ -561,7 +726,9 @@ void MemorySystem::MapPages(PageTable& page_table, u32 base, u32 size, MemoryRef
                                      FlushMode::FlushAndInvalidate);
     }
 
+    impl->guard_epoch++; // vtxguard: remapped pages lose their marks
     u32 end = base + size;
+    const u32 fm_first = base;
     while (base != end) {
         ASSERT_MSG(base < PAGE_TABLE_NUM_ENTRIES, "out of range mapping at {:08X}", base);
 
@@ -578,6 +745,8 @@ void MemorySystem::MapPages(PageTable& page_table, u32 base, u32 size, MemoryRef
         if (memory != nullptr && memory.GetSize() > CITRA_PAGE_SIZE)
             memory += CITRA_PAGE_SIZE;
     }
+    for (u32 p = fm_first & ~31u; p < end; p += 32)
+        Fastmem::Touch(&page_table, p);
 }
 
 void MemorySystem::MapMemoryRegion(PageTable& page_table, VAddr base, u32 size, MemoryRef target) {
@@ -675,6 +844,8 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
         }
     }
     case PageType::Memory:
+        if (impl->DspTrapHit(vaddr))
+            return Read<T>(page_table, vaddr);
         ASSERT_MSG(false, "Mapped memory page without a pointer @ {:08X}", vaddr);
         break;
     case PageType::MemoryWatchpoint: {
@@ -694,7 +865,8 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
         return value;
     }
     [[likely]] case PageType::RasterizerCachedMemory: {
-        RasterizerFlushVirtualRegion(vaddr, read_size, FlushMode::Flush);
+        if (!impl->GuardAccess(vaddr, false))
+            RasterizerFlushVirtualRegion(vaddr, read_size, FlushMode::Flush);
 
         ReadType value;
         std::memcpy(&value, GetPointerForRasterizerCache(vaddr), read_size);
@@ -764,6 +936,10 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
         (void)UnmappedAccess<T>(vaddr, data, false);
         return;
     case PageType::Memory:
+        if (impl->DspTrapHit(vaddr)) {
+            Write<T>(page_table, vaddr, data);
+            return;
+        }
         ASSERT_MSG(false, "Mapped memory page without a pointer @ {:08X}", vaddr);
         break;
     case PageType::MemoryWatchpoint: {
@@ -782,7 +958,8 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
         break;
     }
     [[likely]] case PageType::RasterizerCachedMemory: {
-        RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
+        if (!impl->GuardAccess(vaddr, true))
+            RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         std::memcpy(GetPointerForRasterizerCache(vaddr), &data, sizeof(T));
         break;
     }
@@ -829,6 +1006,8 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         (void)UnmappedAccess<T>(vaddr, data, false);
         return true;
     case PageType::Memory:
+        if (impl->DspTrapHit(vaddr))
+            return WriteExclusive<T>(vaddr, data, expected);
         ASSERT_MSG(false, "Mapped memory page without a pointer @ {:08X}", vaddr);
         return true;
     case PageType::MemoryWatchpoint: {
@@ -850,7 +1029,8 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         return ret;
     }
     [[likely]] case PageType::RasterizerCachedMemory: {
-        RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
+        if (!impl->GuardAccess(vaddr, true))
+            RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(GetPointerForRasterizerCache(vaddr).GetPtr());
         return AtomicCompareAndSwapRaw(volatile_pointer, data, expected);
@@ -906,6 +1086,9 @@ u8* MemorySystem::GetPointer(const VAddr vaddr) {
         return GetPointerForRasterizerCache(vaddr);
     }
 
+    if (impl->DspTrapHit(vaddr))
+        return static_cast<u8*>(impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS]) +
+               (vaddr & CITRA_PAGE_MASK);
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x} at PC 0x{:08X}", vaddr, impl->GetPC());
     return nullptr;
 }
@@ -923,6 +1106,9 @@ const u8* MemorySystem::GetPointer(const VAddr vaddr) const {
         return GetPointerForRasterizerCache(vaddr);
     }
 
+    if (impl->DspTrapHit(vaddr))
+        return static_cast<u8*>(impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS]) +
+               (vaddr & CITRA_PAGE_MASK);
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x}", vaddr);
     return nullptr;
 }
@@ -963,6 +1149,11 @@ MemorySystem::PhysMemRegionInfo MemorySystem::GetPhysMemRegionInfo(PAddr address
 }
 
 u8* MemorySystem::GetPhysicalPointer(PAddr address) {
+    // vtxguard: the GPU thread reads what a queued draw saw before the CPU overwrote it
+    if (VideoCore::GpuThread::g_overlay_live.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (u8* copy = VideoCore::GpuThread::OverlayPointer(address))
+            return copy;
+    }
     auto target_mem = GetPhysMemRegionInfo(address);
 
     if (!target_mem.valid()) [[unlikely]] {
@@ -1009,6 +1200,98 @@ std::vector<VAddr> MemorySystem::PhysicalToVirtualAddressForRasterizer(PAddr add
     return {};
 }
 
+void MemorySystem::DspTrap(bool on) {
+    impl->DspTrapSet(on);
+}
+
+void MemorySystem::SetDspJoin(void (*join)(void*), void* ctx) {
+    impl->dsp_join = join;
+    impl->dsp_join_ctx = ctx;
+}
+
+u32 MemorySystem::GuardEpoch() const {
+    return impl->guard_epoch;
+}
+
+bool MemorySystem::GuardGpuRead(PAddr start, u32 size, u32 seq) {
+    if (size == 0 || seq == 0)
+        return false;
+    // Marked before, nothing unmarked since, not hot then: every page is still marked
+    struct RangeMark {
+        PAddr start;
+        u32 size, epoch;
+    };
+    static std::array<RangeMark, 8192> marks{};
+    RangeMark& m = marks[((start >> 4) ^ (size * 40503u)) & (marks.size() - 1)];
+    if (m.start == start && m.size == size && m.epoch == impl->guard_epoch) {
+        VideoCore::GpuThread::g_guard.range_hits++;
+        return false;
+    }
+    // One pass: mark, and note whether a page is hot (still marked then: a CPU write finds the
+    // range copied, no wait, and keeps it hot) or can't be guarded
+    constexpr u32 HotItems = 64;
+    bool hot = false, guardable = true;
+    const u64 end = static_cast<u64>(start) + size;
+    auto& g = VideoCore::GpuThread::g_guard;
+    g.ranges++;
+    std::scoped_lock lock{impl->mark_mutex};
+    for (u64 p = start & ~CITRA_PAGE_MASK; p < end; p += CITRA_PAGE_SIZE) {
+        const int i = Impl::GuardIndex(static_cast<PAddr>(p));
+        if (i < 0) {
+            guardable = false;
+            continue;
+        }
+        if (impl->guard_hot[i] != 0 && seq - impl->guard_hot[i] < HotItems)
+            hot = true;
+        u32& last = impl->guard_seq[i];
+        const bool marked = last != 0;
+        last = seq;
+        if (marked)
+            continue;
+        g.pages_marked++;
+        VAddr aliases[2];
+        const int n = Impl::GuardAliases(i, aliases);
+        for (int a = 0; a < n; a++) {
+            for (auto& page_table : impl->page_table_list) {
+                PageType& type = page_table->attributes[aliases[a] >> CITRA_PAGE_BITS];
+                if (type != PageType::Memory)
+                    continue; // unmapped, a watchpoint, or already rasterizer-cached
+                type = PageType::RasterizerCachedMemory;
+                std::atomic_thread_fence(std::memory_order_release);
+                page_table->pointers[aliases[a] >> CITRA_PAGE_BITS] = nullptr;
+                Fastmem::Touch(page_table.get(), aliases[a] >> CITRA_PAGE_BITS);
+            }
+        }
+    }
+    if (!hot && guardable)
+        m = {start, size, impl->guard_epoch};
+    return hot;
+}
+
+u32 MemorySystem::GuardGeneration(PAddr start, u32 size) {
+    const u64 end = static_cast<u64>(start) + size;
+    u32 sum = 0;
+    for (u64 p = start & ~CITRA_PAGE_MASK; p < end; p += CITRA_PAGE_SIZE) {
+        const int i = Impl::GuardIndex(static_cast<PAddr>(p));
+        if (i < 0 || impl->guard_seq[i] == 0)
+            return ~0u; // unguarded: writes would go unseen
+        sum += impl->guard_gen[i] * 2654435761u + static_cast<u32>(i);
+    }
+    return sum == ~0u ? 0 : sum;
+}
+
+bool MemorySystem::GuardWritten(PAddr start, u32 size) {
+    if (!impl->guard_any_written.load(std::memory_order_relaxed))
+        return false; // no guarded page written yet (MK7): skip the walk over big spans
+    const u64 end = static_cast<u64>(start) + size;
+    for (u64 p = start & ~CITRA_PAGE_MASK; p < end; p += CITRA_PAGE_SIZE) {
+        const int i = Impl::GuardIndex(static_cast<PAddr>(p));
+        if (i >= 0 && impl->guard_written[i])
+            return true;
+    }
+    return false;
+}
+
 void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached) {
     if (start == 0) {
         return;
@@ -1016,8 +1299,11 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
 
     u32 num_pages = ((start + size - 1) >> CITRA_PAGE_BITS) - (start >> CITRA_PAGE_BITS) + 1;
     PAddr paddr = start;
+    std::scoped_lock lock{impl->mark_mutex};
 
     for (unsigned i = 0; i < num_pages; ++i, paddr += CITRA_PAGE_SIZE) {
+        const int guard = Impl::GuardIndex(paddr);
+        const bool guarded = guard >= 0 && impl->guard_seq[guard] != 0;
         for (VAddr vaddr : PhysicalToVirtualAddressForRasterizer(paddr)) {
             impl->cache_marker.Mark(vaddr, cached);
             for (auto& page_table : impl->page_table_list) {
@@ -1037,6 +1323,10 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
                                         : PageType::RasterizerCachedMemoryWatchpoint;
                         std::atomic_thread_fence(std::memory_order_release);
                         page_table->pointers[vaddr >> CITRA_PAGE_BITS] = nullptr;
+                        Fastmem::Touch(page_table.get(), vaddr >> CITRA_PAGE_BITS);
+                        break;
+                    case PageType::RasterizerCachedMemory:
+                        // Already without a pointer: guarded (vtxguard)
                         break;
                     default:
                         UNREACHABLE();
@@ -1050,6 +1340,8 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
                         break;
                     case PageType::RasterizerCachedMemory:
                     case PageType::RasterizerCachedMemoryWatchpoint: {
+                        if (guarded && page_type == PageType::RasterizerCachedMemory)
+                            break; // stays without a pointer until the guard lets go
                         // Pointer before type: with the GPU thread on, the emulation thread
                         // may read both meanwhile and must never see Memory without a pointer
                         if (page_type == PageType::RasterizerCachedMemory) {
@@ -1060,6 +1352,7 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
                         page_type = (page_type == PageType::RasterizerCachedMemory)
                                         ? PageType::Memory
                                         : PageType::MemoryWatchpoint;
+                        Fastmem::Touch(page_table.get(), vaddr >> CITRA_PAGE_BITS);
                         break;
                     }
                     default:
@@ -1201,6 +1494,8 @@ void MemorySystem::ZeroBlock(const Kernel::Process& process, const VAddr dest_ad
             break;
         }
         case PageType::Memory: {
+            if (!page_table.pointers[page_index])
+                impl->DspTrapHit(current_vaddr);
             DEBUG_ASSERT(page_table.pointers[page_index]);
 
             u8* dest_ptr = page_table.pointers[page_index] + page_offset;
@@ -1261,6 +1556,8 @@ void MemorySystem::CopyBlock(const Kernel::Process& dest_process,
             break;
         }
         case PageType::Memory: {
+            if (!page_table.pointers[page_index])
+                impl->DspTrapHit(current_vaddr);
             DEBUG_ASSERT(page_table.pointers[page_index]);
             const u8* src_ptr = page_table.pointers[page_index] + page_offset;
             WriteBlock(dest_process, dest_addr, src_ptr, copy_amount);

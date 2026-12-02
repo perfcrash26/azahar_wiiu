@@ -26,6 +26,10 @@ namespace VideoCore {
 
 class GPU;
 
+/// predzero (default 1 since console p43): dcbz the fresh list copy's cache lines before filling them, so the stores
+/// don't first read each line from memory (p42: the copy is ~75% of Predict on the console)
+inline bool g_pred_zero = false;
+
 class IrqPredictor {
 public:
     /// Posts the interrupts `command` will raise (GpuThread::PostPredicted). False when it can't
