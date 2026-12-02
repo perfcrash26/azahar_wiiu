@@ -305,6 +305,8 @@ int main(int argc, char** argv) {
             InputScript::Load(content + input);
         // gputhread=1: P3, GPU work on this thread and the emulation on a second one
         VideoCore::GpuThread::Enable(Battery::Flag("gputhread", false));
+        // d6=1 (with gputhread): PICA command lists decoded on a second GPU-side thread
+        VideoCore::GpuThread::g_d6 = Battery::Flag("gputhread", false) && Battery::Flag("d6", false);
         std::string path = Battery::Get("app").empty() ? sd_root + Battery::Get("game")
                                                        : content + Battery::Get("app");
         LOG_INFO(Frontend, "Loading {} (stop at frame {})", path, stop);
