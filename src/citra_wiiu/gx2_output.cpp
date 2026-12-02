@@ -30,6 +30,7 @@
 #include <proc_ui/procui.h>
 #include <sysapp/launch.h>
 #include "citra_wiiu/gx2_output.h"
+#include "citra_wiiu/udplog.h"
 #include "common/logging/log.h"
 #include "common/wiiu_perf.h"
 #include "video_core/renderer_gx2/gx2_util.h"
@@ -449,7 +450,12 @@ bool ProcessMessages() {
         if (state == HomeQuitNow) {
             exiting = true;
             LOG_INFO(Frontend, "Quit from the HOME menu");
-            return false;
+            // The foreground (and the MEM1 our buffers lived in) belongs to the system now: one
+            // more GX2 call from this thread froze the console (p94: a fill right after Close).
+            // This thread stops here for good; main() ends the process (QuickExit)
+            udplog_raw("[citra procui] gx2 thread parked", 32);
+            for (;;)
+                OSSleepTicks(OSSecondsToTicks(1));
         }
         AcquireForeground();
         home_state = HomeNone;
