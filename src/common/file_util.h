@@ -299,7 +299,7 @@ enum class DirectorySeparator {
     DirectorySeparator directory_separator = DirectorySeparator::ForwardSlash);
 
 #ifdef __WIIU__
-extern bool g_resize_by_writing; ///< battery key noresize=1 (see IOFile::Resize)
+extern bool g_resize_by_writing; ///< battery key noresize (default 1, see IOFile::Resize)
 #endif
 
 class IOFileBase;

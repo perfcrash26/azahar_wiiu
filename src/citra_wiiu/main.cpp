@@ -312,8 +312,11 @@ static void ApplyDefaultSettings() {
     // whenever emulated time gets ahead, though the console runs MK7 well below full speed
     if (!Key("framelimit").empty())
         values.frame_limit.SetValue(std::atof(Key("framelimit").c_str()));
-    // noresize=1 (Cemu tests): files grow by writing zeros instead of ftruncate
-    FileUtil::g_resize_by_writing = KeyOn("noresize", false);
+    // noresize (default 1): files grow by writing zeros. wut's ftruncate seeks to the new length
+    // first, which fails past the end of a file on the console (Pokemon OR's first-run extdata:
+    // "the SD card couldn't be recognized"), and Cemu's Linux host FS asserts on it.
+    // noresize=0: ftruncate (A/B)
+    FileUtil::g_resize_by_writing = KeyOn("noresize", true);
     if (!Key("limitlag").empty())
         Core::FrameLimiter::max_lag_override =
             std::chrono::milliseconds(std::atoi(Key("limitlag").c_str()));

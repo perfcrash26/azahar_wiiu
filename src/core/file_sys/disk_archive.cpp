@@ -32,7 +32,14 @@ ResultVal<std::size_t> DiskFile::Write(const u64 offset, const std::size_t lengt
     if (!mode.write_flag)
         return ResultInvalidOpenFlags;
 
+#ifdef __WIIU__
+    // wut can't seek past the end of a file (FSASetPosFile fails) and the write would land at the
+    // old position: grow the file with zeros up to the offset first
+    if (!file->Seek(offset, SEEK_SET) && file->Resize(offset))
+        file->Seek(offset, SEEK_SET);
+#else
     file->Seek(offset, SEEK_SET);
+#endif
     std::size_t written = file->WriteBytes(buffer, length);
     if (flush)
         file->Flush();

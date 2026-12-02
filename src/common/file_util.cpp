@@ -1658,9 +1658,10 @@ bool IOFileBase::ExtendNewFile(u64 size) {
 }
 
 #ifdef __WIIU__
-// Battery key noresize=1 (Cemu tests): grow files by writing zeros. Cemu's Linux host FS has no
-// SetEndOfFile (an assert), so ftruncate killed Cemu when SM3DL made its first save
-bool g_resize_by_writing = false;
+// Grow files by writing zeros (battery key noresize, default 1): wut's ftruncate seeks to the new
+// length first, which fails past the end of a file on the console, and Cemu's Linux host FS has no
+// SetEndOfFile (an assert: ftruncate killed Cemu when SM3DL made its first save)
+bool g_resize_by_writing = true;
 #endif
 
 bool IOFile::Resize(u64 size) {
