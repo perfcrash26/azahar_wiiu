@@ -35,6 +35,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     Pica::Shader::Generator::GLSL::SetFlatJumps(k.On("flatjmp", true));
     SetAddressProgramsOnCpu(k.On("addrcpu", false));
     SetFetch8888(k.On("fetch8888", false));
+    SetCpuVertexShaders(k.Get("cpuvs"));
     SetDumpVertexGlsl(k.On("glsldump", false));
     SetGlslVariant(k.Get("glslvar"));
     SetIntAttributes(k.On("intattr", true));

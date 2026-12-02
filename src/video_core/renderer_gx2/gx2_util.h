@@ -168,6 +168,8 @@ void SetNestedIndexOnCpu(bool on);
 void SetAddressProgramsOnCpu(bool on);
 /// fetch8888: 2-element byte attributes fetched as 8_8_8_8 (extra components masked off)
 void SetFetch8888(bool on);
+/// cpuvs: comma-separated shader configuration hashes (hex) that draw on the CPU (debug)
+void SetCpuVertexShaders(const std::string& list);
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD
 void SetGlslVariant(const std::string& name);

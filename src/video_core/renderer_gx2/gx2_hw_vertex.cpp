@@ -62,6 +62,7 @@ u64 cpu_gs = 0, cpu_lighting = 0, cpu_shadow = 0;
 // the CPU unless the battery key hwaddr=1 is set (A/B)
 bool address_programs_on_gpu = false;
 bool address_programs_cpu = false; // addrcpu=1
+std::vector<u64> cpu_vs_hashes;    // cpuvs=
 bool dump_vertex_glsl = false;
 bool int_attributes = false;
 bool hw_accurate_mul = true;
@@ -266,6 +267,17 @@ void SetIntAttributes(bool on) {
     int_attributes = on;
 }
 
+void SetCpuVertexShaders(const std::string& list) {
+    cpu_vs_hashes.clear();
+    for (std::size_t pos = 0; pos < list.size();) {
+        const std::size_t end = std::min(list.find(',', pos), list.size());
+        cpu_vs_hashes.push_back(std::strtoull(list.substr(pos, end - pos).c_str(), nullptr, 16));
+        pos = end + 1;
+    }
+    if (!cpu_vs_hashes.empty())
+        LOG_INFO(Render, "GX2 cpuvs: {} shader configurations on the CPU", cpu_vs_hashes.size());
+}
+
 void SetFetch8888(bool on) {
     fetch_8_8_as_8888 = on;
     LOG_INFO(Render, "GX2 2-byte attributes fetched as 8_8_8_8 {}", on ? "on" : "off");
@@ -429,6 +441,13 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
             memo_vs_hash = vs_hash;
             memo_vs_valid = true;
         }
+    }
+    // cpuvs=<hash>[,<hash>...] (debug): these shader configurations (the hash in glsldump's file
+    // names, after the program) draw on the CPU, to find which one draws wrong on the console
+    if (!cpu_vs_hashes.empty() &&
+        std::find(cpu_vs_hashes.begin(), cpu_vs_hashes.end(), vs_hash) != cpu_vs_hashes.end()) {
+        hw_addr_cpu++;
+        return false;
     }
     const HwVertexShader hw{
         vs_hash,
