@@ -61,6 +61,7 @@ u64 cpu_gs = 0, cpu_lighting = 0, cpu_shadow = 0;
 // NSMB2's skinned models: 6) come out garbled on GX2, in Cemu and on the console, so they stay on
 // the CPU unless the battery key hwaddr=1 is set (A/B)
 bool address_programs_on_gpu = false;
+bool address_programs_cpu = false; // addrcpu=1
 bool dump_vertex_glsl = false;
 bool int_attributes = false;
 bool hw_accurate_mul = true;
@@ -260,6 +261,11 @@ void SetIntAttributes(bool on) {
     int_attributes = on;
 }
 
+void SetAddressProgramsOnCpu(bool on) {
+    address_programs_cpu = on;
+    LOG_INFO(Render, "GX2 all address-register programs on the CPU {}", on ? "on" : "off");
+}
+
 void SetDumpVertexGlsl(bool on) {
     dump_vertex_glsl = on;
     if (on)
@@ -421,6 +427,14 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
     // No pipeline yet (compiling in the background, or no GLSL): the CPU path draws this one
     const Pipeline* compiled = GetPipeline(&hw);
     if (!compiled) {
+        return false;
+    }
+    // addrcpu=1 (A/B): every program with address-register (MOVA/LOOP) uniform reads draws on the
+    // CPU. NSMB2's skinned program compiles with stack depth 2 since flatjmp, so the DeepStack rule
+    // below no longer catches it; its two-bone blends (the intro's Koopalings) are wrong on the
+    // console GPU
+    if (address_programs_cpu && UsesAddressRegisters(setup)) {
+        hw_addr_cpu++;
         return false;
     }
     // hwnest=1: text shaders with nested indexed uniform reads draw on the CPU (console glyphs)

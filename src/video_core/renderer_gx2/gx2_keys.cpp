@@ -33,6 +33,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     GX2::SetAddressProgramsOnGpu(k.On("hwaddr", false));
     SetNestedIndexOnCpu(k.On("hwnest", true)); // p79/p80: fixes the console missing glyphs
     Pica::Shader::Generator::GLSL::SetFlatJumps(k.On("flatjmp", true));
+    SetAddressProgramsOnCpu(k.On("addrcpu", false));
     SetDumpVertexGlsl(k.On("glsldump", false));
     SetGlslVariant(k.Get("glslvar"));
     SetIntAttributes(k.On("intattr", true));
