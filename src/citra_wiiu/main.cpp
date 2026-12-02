@@ -448,20 +448,36 @@ int main(int argc, char** argv) {
     // HOME: the GX2 thread frees the foreground (GX2Output::HomeRelease), we tell ProcUI, then
     // wait for the foreground again (resume) or ProcUI's exit (quit)
     bool procui_exiting = false;
+    // Every ProcUI status change goes to the UDP log (HOME -> Close debugging)
+    const auto note = [](const char* what) {
+        char line[96];
+        const int n = std::snprintf(line, sizeof(line), "[citra procui] %s", what);
+        if (n > 0)
+            udplog_raw(line, n);
+    };
     while (!AppThread::done) {
         if (ProcUIProcessMessages(TRUE) == PROCUI_STATUS_RELEASE_FOREGROUND) {
+            note("release-foreground: waiting for the GX2 thread");
             // Never hand the foreground back while GX2 still uses it: wait for the GX2 thread
             // (it answers at its next frame; HOME during loading waits for the first one)
             while (GX2Output::Active() && !AppThread::done && !GX2Output::HomeRelease(100)) {
             }
+            note("gx2 released; ProcUIDrawDoneRelease");
             ProcUIDrawDoneRelease();
-            for (;;) {
+            for (ProcUIStatus last = PROCUI_STATUS_RELEASE_FOREGROUND;;) {
                 const ProcUIStatus status = ProcUIProcessMessages(TRUE);
+                if (status != last) {
+                    char what[48];
+                    std::snprintf(what, sizeof(what), "background status %d", static_cast<int>(status));
+                    note(what);
+                    last = status;
+                }
                 if (status == PROCUI_STATUS_IN_FOREGROUND) {
                     GX2Output::HomeResume();
                     break;
                 }
                 if (status == PROCUI_STATUS_EXITING) {
+                    note("exiting: HomeQuit");
                     procui_exiting = true;
                     GX2Output::HomeQuit();
                     break;

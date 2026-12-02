@@ -23,6 +23,7 @@
 #include "common/logging/log.h"
 #include "common/wiiu_perf.h"
 #include "common/wiiu_home.h"
+#include <sys/stat.h>
 #include "core/memory.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
@@ -261,6 +262,8 @@ void SetIntAttributes(bool on) {
 
 void SetDumpVertexGlsl(bool on) {
     dump_vertex_glsl = on;
+    if (on)
+        mkdir(Common::WiiUHome("glsl").c_str(), 0777);
 }
 
 std::string glsl_variant;
@@ -379,7 +382,9 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                     source = std::move(text);
                 }
                 // Debug (glsldump=1): the GLSL of each hardware vertex shader, named by program
-                const std::string name = fmt::format("{}glsl/{:016x}-{:016x}.vert", WiiUHomeDir(),
+                // ("lit-": drawn with PICA lighting on)
+                const std::string name = fmt::format("{}glsl/{}{:016x}-{:016x}.vert", WiiUHomeDir(),
+                                                     regs.lighting.disable ? "" : "lit-",
                                                      setup.GetProgramCodeHash(),
                     Common::HashCombine(config.Hash(), Common::ComputeHash64(&extra, sizeof(extra))));
                 if (!dump_vertex_glsl) {
