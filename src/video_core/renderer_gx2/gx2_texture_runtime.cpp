@@ -73,6 +73,95 @@ void main() {
 }
 )";
 
+// etcgpu: decodes 3DS ETC1 / ETC1A4 tiles into the target surface, bit-exact with
+// texture_codec.h's MortonCopyTile (8x8 tiles, 2x2 subtiles of 4x4, rows bottom-up).
+// The raw bytes come as an RGBA8 texture, 1024 texels (4 bytes, byte order kept) per row.
+constexpr const char* ETC_PIXEL_SHADER = R"(#version 430 core
+in vec2 frag_texcoord;
+out vec4 color;
+layout(binding = 0) uniform sampler2D source;
+layout(binding = 0, std140) uniform etc_data {
+    vec4 etc_params; // width, height, 1 for ETC1A4, raw texture height
+};
+// Float arithmetic only (exact below 2^24): no integer ops for CafeGLSL / Cemu to trip over
+// 2^n for n in 0..15, exact (exp2 may be approximate); every divisor below is a power of two
+float Pow2(float n) {
+    return (mod(n, 2.0) > 0.5 ? 2.0 : 1.0) * (mod(floor(n / 2.0), 2.0) > 0.5 ? 4.0 : 1.0) *
+           (mod(floor(n / 4.0), 2.0) > 0.5 ? 16.0 : 1.0) * (floor(n / 8.0) > 0.5 ? 256.0 : 1.0);
+}
+float Low(float v, float bits) { return mod(v, Pow2(bits)); }
+float High(float v, float bits) { return floor(v / Pow2(bits)); }
+float Bit(float v, float bit) { return mod(floor(v / Pow2(bit)), 2.0); }
+// The 4 bytes of raw texel t (byte order kept: x = first byte)
+vec4 Texel(float t) {
+    vec2 p = vec2(mod(t, 1024.0), floor(t / 1024.0));
+    return floor(texture(source, (p + 0.5) / vec2(1024.0, etc_params.w)) * 255.0 + 0.5);
+}
+float Modifier(float table, float which) {
+    float lo = table < 4.0 ? (table < 2.0 ? (table < 1.0 ? 2.0 : 5.0) : (table < 3.0 ? 9.0 : 13.0))
+                           : (table < 6.0 ? (table < 5.0 ? 18.0 : 24.0) : (table < 7.0 ? 33.0 : 47.0));
+    float hi = table < 4.0 ? (table < 2.0 ? (table < 1.0 ? 8.0 : 17.0) : (table < 3.0 ? 29.0 : 42.0))
+                           : (table < 6.0 ? (table < 5.0 ? 60.0 : 80.0) : (table < 7.0 ? 106.0 : 183.0));
+    return which > 0.5 ? hi : lo;
+}
+float Signed3(float v) { return v >= 4.0 ? v - 8.0 : v; }
+float Five(float v) {
+    float u = mod(v + 256.0, 256.0); // u8 wrap, as Convert5To8(u8)
+    return mod(u * 8.0 + floor(u / 4.0), 256.0);
+}
+void main() {
+    float width = etc_params.x;
+    float height = etc_params.y;
+    float alpha_mode = etc_params.z;
+    // +0.25: pixel centres may sit on integers or half-integers; interpolation can land a hair
+    // below either, and the texel must not depend on it
+    float x = floor(frag_texcoord.x + 0.25);
+    float y = height - 1.0 - floor(frag_texcoord.y + 0.25);
+    float tile = floor(y / 8.0) * floor(width / 8.0) + floor(x / 8.0);
+    float ix = mod(x, 8.0);
+    float iy = mod(y, 8.0);
+    float subtile = floor(ix / 4.0) + 2.0 * floor(iy / 4.0);
+    float sub_bytes = alpha_mode > 0.5 ? 16.0 : 8.0;
+    float offset = tile * sub_bytes * 4.0 + subtile * sub_bytes; // bytes
+    float xs = mod(ix, 4.0);
+    float ys = mod(iy, 4.0);
+    float texel = 4.0 * xs + ys;
+    float a = 255.0;
+    if (alpha_mode > 0.5) {
+        float n = xs * 4.0 + ys; // nibble n: byte n / 2, low nibble when n is even
+        vec4 w = Texel(offset / 4.0 + floor(n / 8.0));
+        float k = mod(floor(n / 2.0), 4.0);
+        float byte = k < 2.0 ? (k < 1.0 ? w.x : w.y) : (k < 3.0 ? w.z : w.w);
+        a = (mod(n, 2.0) < 0.5 ? Low(byte, 4.0) : High(byte, 4.0)) * 17.0;
+        offset += 8.0;
+    }
+    vec4 c0 = Texel(offset / 4.0);       // bits 0-31: table subindexes, negation flags
+    vec4 c1 = Texel(offset / 4.0 + 1.0); // bits 32-63
+    float sub = c0.x + 256.0 * c0.y;
+    float neg = c0.z + 256.0 * c0.w;
+    float flip = Bit(c1.x, 0.0);
+    float diff = Bit(c1.x, 1.0);
+    float half_index = (flip > 0.5 ? ys : xs) >= 2.0 ? 1.0 : 0.0;
+    float table = half_index > 0.5 ? mod(High(c1.x, 2.0), 8.0) : High(c1.x, 5.0);
+    float m = Modifier(table, Bit(sub, texel));
+    if (Bit(neg, texel) > 0.5)
+        m = -m;
+    vec3 base;
+    if (diff > 0.5) {
+        vec3 c = vec3(High(c1.w, 3.0), High(c1.z, 3.0), High(c1.y, 3.0));
+        if (half_index > 0.5)
+            c += vec3(Signed3(Low(c1.w, 3.0)), Signed3(Low(c1.z, 3.0)), Signed3(Low(c1.y, 3.0)));
+        base = vec3(Five(c.x), Five(c.y), Five(c.z));
+    } else {
+        vec3 c = half_index > 0.5 ? vec3(Low(c1.w, 4.0), Low(c1.z, 4.0), Low(c1.y, 4.0))
+                                  : vec3(High(c1.w, 4.0), High(c1.z, 4.0), High(c1.y, 4.0));
+        base = c * 17.0;
+    }
+    vec3 rgb = clamp(base + m, 0.0, 255.0);
+    color = vec4(rgb, a) / 255.0;
+}
+)";
+
 constexpr VertexAttrib QUAD_ATTRIBS[] = {
     {"position", 0, 2},
     {"texcoord", 8, 2},
@@ -188,6 +277,7 @@ TextureRuntime::~TextureRuntime() {
     copy_program.Release();
     fill_program.Release();
     depth_program.Release();
+    etc_program.Release();
     FreeGPU(dummy_color.surface.image);
 }
 
@@ -242,6 +332,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool g_rt_flush = false;
+bool g_etc_gpu = true;
 bool g_exp_uniskip = false, g_exp_funiskip = false, g_exp_lutskip = false, g_exp_cpuvsskip = false;
 
 namespace {
@@ -338,6 +429,105 @@ void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
     NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
+}
+
+bool TextureRuntime::DecodeEtcOnGpu(Surface& dest, const Common::Rectangle<u32>& rect, u32 width,
+                                    u32 height, bool alpha, std::span<const u8> data) {
+    if (!g_etc_gpu)
+        return false;
+    if (!etc_tried) {
+        etc_tried = true;
+        std::string log;
+        etc_program = CompileProgram(QUAD_VERTEX_SHADER, ETC_PIXEL_SHADER, QUAD_ATTRIBS, log);
+        if (etc_program) {
+            etc_sampler = SamplerLocation(etc_program.pixel, "source");
+            etc_block = UniformBlockLocation(etc_program.pixel, "etc_data");
+        } else {
+            LOG_ERROR(Render, "GX2: ETC1 decode shader failed, CPU decode: {}", log);
+        }
+        if (etc_program && (etc_sampler < 0 || etc_block < 0)) {
+            LOG_ERROR(Render, "GX2: ETC1 decode shader: sampler {} block {}", etc_sampler, etc_block);
+            etc_program.Release();
+        }
+        LOG_INFO(Render, "GX2 ETC1 decode on the GPU {} (sampler {} block {})",
+                 etc_program ? "on" : "off", etc_sampler, etc_block);
+    }
+    if (!etc_program || dest.IsDepth() || !dest.Texture().surface.image || width % 8 ||
+        height % 8 || rect.GetWidth() != width || rect.GetHeight() != height)
+        return false;
+    const u32 tile_bytes = alpha ? 64 : 32;
+    const u32 size = (width / 8) * (height / 8) * tile_bytes;
+    if (data.size() < size)
+        return false;
+    static int logged = 0;
+    if (logged < 8) {
+        logged++;
+        LOG_INFO(Render, "ETCGPU {}x{} alpha {} rect l{} b{} r{} t{} surface {}x{} bytes {}", width,
+                 height, alpha, rect.left, rect.bottom, rect.right, rect.top, dest.width,
+                 dest.height, size);
+    }
+    // The raw bytes as an RGBA8 texture, RawWidth texels (4 bytes) per row
+    constexpr u32 RawWidth = 1024;
+    const u32 words = size / 4;
+    GX2Texture raw{};
+    GX2Surface& s = raw.surface;
+    s.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+    s.width = RawWidth;
+    s.height = (words + RawWidth - 1) / RawWidth;
+    s.depth = 1;
+    s.mipLevels = 1;
+    s.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+    s.aa = GX2_AA_MODE1X;
+    s.use = GX2_SURFACE_USE_TEXTURE;
+    s.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+    GX2CalcSurfaceSizeAndAlignment(&s);
+    if (s.pitch != RawWidth || s.imageSize > 1024 * 1024)
+        return false;
+    u8* image = stream.Allocate(s.imageSize, s.alignment);
+    std::memcpy(image, data.data(), size);
+    StreamBuffer::Commit(image, s.imageSize, GX2_INVALIDATE_MODE_TEXTURE);
+    s.image = image;
+    raw.viewFirstMip = 0;
+    raw.viewNumMips = 1;
+    raw.viewFirstSlice = 0;
+    raw.viewNumSlices = 1;
+    raw.compMap = 0x00010203;
+    GX2InitTextureRegs(&raw);
+
+    context.MakeCurrent();
+    g_state_epoch++;
+    // frag_texcoord = pixel position from (rect.left, rect.bottom): x right, y along memory rows
+    // (NDC y = +1 is the viewport's first row, as in DrawQuad)
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const float vertices[] = {-1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, w, 0.0f,
+                              1.0f, -1.0f, w, h,       -1.0f, -1.0f, 0.0f, h};
+    u8* vertex_data = stream.Allocate(sizeof(vertices), GX2_VERTEX_BUFFER_ALIGNMENT);
+    std::memcpy(vertex_data, vertices, sizeof(vertices));
+    StreamBuffer::Commit(vertex_data, sizeof(vertices), GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+
+    GX2SetColorBuffer(&dest.ColorBuffer(), GX2_RENDER_TARGET_0);
+    GX2SetViewport(static_cast<float>(rect.left), static_cast<float>(rect.bottom), w, h, 0.0f, 1.0f);
+    GX2SetScissor(rect.left, rect.bottom, width, height);
+    GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+    SetChannelMask(GX2_CHANNEL_MASK_RGBA);
+    GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+    etc_program.Bind();
+    GX2SetPixelTexture(&raw, etc_sampler);
+    GX2SetPixelSampler(&nearest_sampler, etc_sampler);
+    const float params[4] = {static_cast<float>(width), static_cast<float>(height),
+                             alpha ? 1.0f : 0.0f,
+                             static_cast<float>(s.height)};
+    u8* block = stream.Allocate(GX2_UNIFORM_BLOCK_ALIGNMENT, GX2_UNIFORM_BLOCK_ALIGNMENT);
+    CopySwapped32(block, params, sizeof(params));
+    StreamBuffer::Commit(block, sizeof(params), GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
+    GX2SetPixelUniformBlock(etc_block, sizeof(params), block);
+    GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
+    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
+    MarkBusy();
+    WiiUMeas::TexUpload(size);
+    return true;
 }
 
 void TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {

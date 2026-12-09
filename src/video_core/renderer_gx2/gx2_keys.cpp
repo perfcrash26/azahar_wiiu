@@ -50,6 +50,8 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     SetTinyScissor(k.On("gpuscissor", false));
     SetScissorLog(k.On("scissorlog", false));
     VideoCore::g_wipe_log = k.On("wipelog", false);
+    // ETC1/ETC1A4 decoded by a GX2 draw (p112: NSMB2 47.2 -> 48.8 fps, slow frames halved, exact)
+    g_etc_gpu = k.On("etcgpu", true);
     g_exp_uniskip = k.On("uniskip", false);
     g_exp_funiskip = k.On("funiskip", false);
     g_exp_lutskip = k.On("lutskip", false);

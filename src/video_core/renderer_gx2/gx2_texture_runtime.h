@@ -76,6 +76,11 @@ public:
     bool BlitTextures(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
     void GenerateMipmaps(Surface& surface);
 
+    /// etcgpu: decodes ETC1 (alpha: ETC1A4) tiles of width x height pixels into rect of dest on
+    /// the GPU. False when it can't (no shader, partial rows): the caller decodes on the CPU.
+    bool DecodeEtcOnGpu(Surface& dest, const Common::Rectangle<u32>& rect, u32 width, u32 height,
+                        bool alpha, std::span<const u8> data);
+
     /// Waits for the GPU before the CPU touches memory it may still be reading or writing.
     /// Waits for the GPU when it may be busy. site: who waits (meas=1 counts the real waits)
     enum WaitSite : u32 { WaitOther, WaitUpload, WaitLut, WaitRelease, WaitDownload, WaitSiteCount };
@@ -100,6 +105,10 @@ private:
     Program copy_program;
     Program fill_program;
     Program depth_program;
+    Program etc_program;
+    s32 etc_sampler{};
+    s32 etc_block{};
+    bool etc_tried{};
     s32 copy_sampler{};
     s32 fill_block{};
     s32 depth_block{};

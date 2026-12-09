@@ -1087,6 +1087,17 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
 
     const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    if constexpr (requires { runtime.DecodeEtcOnGpu(surface, Common::Rectangle<u32>{}, 0u, 0u,
+                                                      false, std::span<const u8>{}); }) {
+        // etcgpu: compressed level-0 tiles go to the GPU as they are (no CPU decode or copy)
+        const bool etc1 = load_info.pixel_format == PixelFormat::ETC1;
+        if ((etc1 || load_info.pixel_format == PixelFormat::ETC1A4) &&
+            surface.LevelOf(load_info.addr) == 0 &&
+            runtime.DecodeEtcOnGpu(surface, surface.GetSubRect(load_info), load_info.width,
+                                   load_info.height, !etc1, upload_data)) {
+            return;
+        }
+    }
     const bool upmeas = WiiUMeas::g_upmeas;
     const auto t0 = upmeas ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,

@@ -237,6 +237,7 @@ extern bool g_rt_flush; // rtflush: see NoteRendered (gx2_texture_runtime.h)
 // the previous draw is reused (no conversion / copy); funiskip = the same for the vertex/pixel data
 // blocks; lutskip = LUTs uploaded once; cpuvsskip = draws that would fall back to the CPU are dropped
 extern bool g_exp_uniskip, g_exp_funiskip, g_exp_lutskip, g_exp_cpuvsskip;
+extern bool g_etc_gpu;  // etcgpu: ETC1/ETC1A4 uploads decoded by a GX2 draw (TextureRuntime)
 /// lutsame (default on): LUT re-sends identical to the last written contents skip the GPU wait
 void SetLutSkipSame(bool on);
 
