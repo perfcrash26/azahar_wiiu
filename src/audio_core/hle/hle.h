@@ -32,6 +32,8 @@ extern bool g_dsp_async;
 extern bool g_dsp_inline;
 /// dspspin: the join spins on a flag instead of sleeping on the condition variable
 extern bool g_dsp_spin;
+/// dspprio=<n>: the core-0 worker's OS priority (default 15; AX's interrupt thread is 14)
+extern int g_dsp_prio;
 /// Emulation thread: waits for an audio frame in flight (before reading the audio hash)
 void DspSync();
 

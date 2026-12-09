@@ -26,6 +26,9 @@
 #include <sysapp/launch.h>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
+#include <malloc.h>
+#include <new>
+#include <csignal>
 #include "citra_wiiu/battery.h"
 #include "citra_wiiu/emu_window_wiiu.h"
 #include "citra_wiiu/fastmem_tools.h"
@@ -33,6 +36,7 @@
 #include "citra_wiiu/gx2_output.h"
 #include "citra_wiiu/input_script.h"
 #include "citra_wiiu/input_wiiu.h"
+#include "audio_core/wiiu_ax_sink.h"
 #include "citra_wiiu/picker.h"
 #include "citra_wiiu/udplog.h"
 #include "common/file_util.h"
@@ -394,8 +398,39 @@ struct ExitMarker {
 }
 } // namespace
 
+namespace {
+// Fatal-path markers (Pokemon OR "Abort called" at the title, 2026-12-03): the reason and the heap
+// before the app dies, over the UDP log (the normal log does not get flushed on an abort)
+void LogFatal(const char* what, const char* detail = "") {
+    char msg[256];
+    const struct mallinfo mi = mallinfo();
+    const int n = std::snprintf(msg, sizeof msg, "CITRA_FATAL %s %s heap_used=%uMB arena=%uMB", what, detail,
+                                static_cast<unsigned>(mi.uordblks >> 20), static_cast<unsigned>(mi.arena >> 20));
+    if (n > 0)
+        udplog_raw(msg, static_cast<std::size_t>(std::min<int>(n, sizeof msg - 1)));
+}
+} // namespace
+
 int main(int argc, char** argv) {
     udplog_init();
+    std::signal(SIGABRT, [](int) { LogFatal("abort (SIGABRT)"); });
+    std::set_new_handler([] {
+        LogFatal("operator new failed (out of memory)");
+        std::set_new_handler(nullptr); // the retry throws std::bad_alloc
+    });
+    std::set_terminate([] {
+        const char* what = "(no exception)";
+        try {
+            if (const auto e = std::current_exception())
+                std::rethrow_exception(e);
+        } catch (const std::exception& e) {
+            what = e.what();
+        } catch (...) {
+            what = "(not a std::exception)";
+        }
+        LogFatal("std::terminate", what);
+        std::abort();
+    });
     std::atexit([] {
         static const char msg[] = "CITRA_ATEXIT";
         udplog_raw(msg, sizeof(msg) - 1);
@@ -699,6 +734,10 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         AudioCore::g_dsp_inline = KeyOn("dspinline", false); // BB4 A/B
         AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
         Service::GSP::g_irq_extra_ns = 1000ull * std::strtoull(Key("irqdelay", "0").c_str(), nullptr, 10); // pa32 bet G
+        // pa7/pa8: AX (and its interrupt thread) on core 0, off the GPU thread's core: MK7 +5.1..5.9%,
+        // NSMB2 -1.2%, exact, no playback underruns. axcore=2: as before
+        AudioCore::g_ax_core = static_cast<int>(std::strtol(Key("axcore", "0").c_str(), nullptr, 10));
+        AudioCore::g_dsp_prio = static_cast<int>(std::strtol(Key("dspprio", "15").c_str(), nullptr, 10)); // pa8 A/B
         if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
             RingBench::Run();
         if (KeyOn("fmprobe", false)) // R1: misaligned byte-reversed accesses (alignment check removal)

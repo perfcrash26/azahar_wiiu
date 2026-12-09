@@ -301,6 +301,8 @@ u32 ButtonBit(const std::string& name) {
     return 0;
 }
 
+#ifdef CITRA_WIIU_GX2_FRONTEND
+#endif
 void Shutdown() {
     Input::UnregisterFactory<Input::ButtonDevice>("wiiu");
     Input::UnregisterFactory<Input::AnalogDevice>("wiiu");

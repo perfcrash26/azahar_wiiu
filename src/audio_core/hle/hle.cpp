@@ -44,6 +44,7 @@ namespace AudioCore {
 bool g_dsp_async = false;
 bool g_dsp_inline = false;
 bool g_dsp_spin = false;
+int g_dsp_prio = 15; // dspprio (pa8): the core-0 worker's priority (AX's interrupt thread is 14)
 
 DspHle::DspHle(Core::System& system) : DspHle(system, system.Memory(), system.CoreTiming()) {}
 
@@ -207,7 +208,7 @@ void DspHle::Impl::StartWorker() {
     // Core 0 (the emulation thread is on core 1, the GPU thread on core 2); priority 15, above
     // the emulation thread's 16, so a frame isn't left waiting behind other core-0 work
     if (!OSCreateThread(&worker_thread, WorkerMain, 0, reinterpret_cast<char*>(this),
-                        worker_stack.data() + worker_stack.size(), worker_stack.size(), 15,
+                        worker_stack.data() + worker_stack.size(), worker_stack.size(), g_dsp_prio,
                         OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
         LOG_ERROR(Audio_DSP, "dspasync: worker not created, DSP stays on the emulation thread");
         memory_system.SetDspJoin(nullptr, nullptr);

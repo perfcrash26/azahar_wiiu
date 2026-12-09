@@ -12,6 +12,9 @@ namespace AudioCore {
 
 /// Wii U audio straight through AX (the SDL-free frontend): two looping voices (left, right)
 /// on a ring the sink keeps a few tens of milliseconds ahead of playback
+/// axcore=<0|1|2>: the core AX (and its interrupt-service thread) runs on
+extern int g_ax_core;
+
 class WiiUAXSink final : public Sink {
 public:
     explicit WiiUAXSink(std::string_view device_id);

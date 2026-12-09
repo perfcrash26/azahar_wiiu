@@ -10,6 +10,7 @@
 #include <mutex>
 #include <thread>
 #include <coreinit/cache.h>
+#include <coreinit/core.h>
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -22,6 +23,43 @@
 #include "common/wiiu_perf.h"
 
 namespace AudioCore {
+
+/// axcore=<0|1|2> (pa7): the core AX is initialised (and quit) on. AX runs its interrupt-service
+/// thread ({SYS AX IST}, priority 14) on that core: on core 2 (the main thread's, default before
+/// pa7) it took ~1/3 of the GPU thread's core in MK7 (pa4 profile)
+int g_ax_core = 0;
+
+namespace {
+// Runs fn on a short-lived thread pinned to `core`, waits for it
+template <typename F>
+void RunOnCore(int core, F&& fn) {
+    if (core < 0 || core > 2 || static_cast<int>(OSGetCoreId()) == core) {
+        fn();
+        return;
+    }
+    struct Ctx {
+        F* fn;
+    } ctx{&fn};
+    static OSThread thread;
+    alignas(16) static u8 stack[64 * 1024];
+    const auto entry = [](int, const char** argv) -> int {
+        auto* c = reinterpret_cast<Ctx*>(argv);
+        (*c->fn)();
+        return 0;
+    };
+    const u32 affinity = core == 0 ? OS_THREAD_ATTRIB_AFFINITY_CPU0
+                         : core == 1 ? OS_THREAD_ATTRIB_AFFINITY_CPU1
+                                     : OS_THREAD_ATTRIB_AFFINITY_CPU2;
+    if (!OSCreateThread(&thread, entry, 0, reinterpret_cast<char*>(&ctx), stack + sizeof(stack),
+                        sizeof(stack), 16, static_cast<OSThreadAttributes>(affinity))) {
+        fn();
+        return;
+    }
+    OSResumeThread(&thread);
+    int result = 0;
+    OSJoinThread(&thread, &result);
+}
+} // namespace
 
 namespace {
 constexpr u32 RING_FRAMES = 4096; // per channel, ~125 ms at 32728 Hz
@@ -43,6 +81,8 @@ struct WiiUAXSink::Impl {
     // Level report every ~5 s, as the SDL sink's (starvation shows as peak 0)
     u64 stat_frames = 0, stat_calls = 0;
     int stat_peak = 0;
+    // pa8: playback catching up with the feeder (the ring ran dry: a glitch) and the lowest lead
+    u32 stat_overtaken = 0, stat_min_ahead = RING_FRAMES;
     double stat_sum_sq = 0;
 
     u32 PlayPos() {
@@ -79,9 +119,13 @@ struct WiiUAXSink::Impl {
         stat_frames += frames;
         stat_calls++;
         if (stat_frames >= 5ull * native_sample_rate) {
-            LOG_INFO(Audio_Sink, "audio: {} frames in {} callbacks, peak {}, rms {:.0f} (AX)",
-                     stat_frames, stat_calls, stat_peak,
-                     std::sqrt(stat_sum_sq / (stat_frames * 2)));
+            LOG_INFO(Audio_Sink,
+                     "audio: {} frames in {} callbacks, peak {}, rms {:.0f} (AX); ring ran dry {}x, lowest lead "
+                     "{} frames",
+                     stat_frames, stat_calls, stat_peak, std::sqrt(stat_sum_sq / (stat_frames * 2)),
+                     stat_overtaken, stat_min_ahead);
+            stat_overtaken = 0;
+            stat_min_ahead = RING_FRAMES;
             stat_frames = stat_calls = 0;
             stat_peak = 0;
             stat_sum_sq = 0;
@@ -92,7 +136,14 @@ struct WiiUAXSink::Impl {
         WiiUPerf::NoteThread("audio_cb");
         while (running.load(std::memory_order_relaxed)) {
             const u32 play = PlayPos();
-            const u32 ahead = (write_pos + RING_FRAMES - play) % RING_FRAMES;
+            u32 ahead = (write_pos + RING_FRAMES - play) % RING_FRAMES;
+            if (ahead > RING_FRAMES - AHEAD_FRAMES) {
+                // playback passed the write position: the ring ran dry (counted), restart just ahead
+                stat_overtaken++;
+                write_pos = play;
+                ahead = 0;
+            }
+            stat_min_ahead = std::min(stat_min_ahead, ahead);
             if (ahead < AHEAD_FRAMES) {
                 Fill(std::min(AHEAD_FRAMES - ahead, CHUNK_FRAMES));
                 continue;
@@ -104,10 +155,13 @@ struct WiiUAXSink::Impl {
 
 WiiUAXSink::WiiUAXSink(std::string_view) : impl(std::make_unique<Impl>()) {
     if (!AXIsInit()) {
-        AXInitParams params{};
-        params.renderer = AX_INIT_RENDERER_48KHZ;
-        params.pipeline = AX_INIT_PIPELINE_SINGLE;
-        AXInitWithParams(&params);
+        RunOnCore(g_ax_core, [] {
+            AXInitParams params{};
+            params.renderer = AX_INIT_RENDERER_48KHZ;
+            params.pipeline = AX_INIT_PIPELINE_SINGLE;
+            AXInitWithParams(&params);
+        });
+        LOG_INFO(Audio_Sink, "AX initialised on core {}", g_ax_core);
     }
     for (int c = 0; c < 2; c++) {
         impl->ring[c] = static_cast<s16*>(MEMAllocFromDefaultHeapEx(RING_FRAMES * sizeof(s16), 64));
@@ -168,7 +222,7 @@ WiiUAXSink::~WiiUAXSink() {
             AXFreeVoice(impl->voice[c]);
         }
     }
-    AXQuit();
+    RunOnCore(g_ax_core, [] { AXQuit(); });
     for (s16* channel : impl->ring)
         if (channel)
             MEMFreeToDefaultHeap(channel);
