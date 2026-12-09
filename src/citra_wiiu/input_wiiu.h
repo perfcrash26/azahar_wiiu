@@ -28,6 +28,10 @@ u32 ButtonBit(const std::string& name);
 /// SDL-free frontend: GamePad touch in 854x480 GamePad pixels (read by Poll); false if none
 bool Touch(int* x, int* y);
 
+/// Save-state hotkey: the left stick click (not mapped to any 3DS button) held, on any pad
+bool SaveHotkeyHeld();
+/// A short GamePad rumble (save-state confirmation)
+void Rumble();
 void Shutdown();
 
 } // namespace InputWiiU

@@ -60,6 +60,9 @@ public:
     /// a loaded state continues the frame count from the saved frame
     u32 save_at = 0;
     bool save_requested = false;
+    // Save-state hotkey (left stick click held ~1 s): a state named after the game and frame
+    bool hotkey_save = false;
+    u32 hotkey_frames = 0;
     /// Battery audio_from=<frame>: the audio hash and counters start over after that frame, so runs
     /// from a save state (made at that frame) and straight runs hash the same audio
     u32 audio_from = 0;

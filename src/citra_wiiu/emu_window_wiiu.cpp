@@ -468,6 +468,14 @@ void EmuWindow_WiiU::PollEvents() {
         Checkpoint();
     if (save_at && emulated_frames == save_at)
         save_requested = true;
+    if (InputWiiU::SaveHotkeyHeld()) {
+        if (++hotkey_frames == 60 && !save_requested) { // held ~1 s: once per press
+            save_requested = true;
+            hotkey_save = true;
+        }
+    } else {
+        hotkey_frames = 0;
+    }
     // GPU present skips the CPU screens; the frame before a checkpoint asks for them
     if (GX2::RendererGX2::GpuPresent() &&
         Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::GX2 &&

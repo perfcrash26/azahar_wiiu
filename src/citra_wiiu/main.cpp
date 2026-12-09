@@ -834,9 +834,22 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     save_file = Common::WiiUSdPath(Battery::Get("statefile"));
                 }
                 const auto save_state = [&] {
-                    if (!window.save_requested || save_file.empty())
+                    if (!window.save_requested)
                         return;
+                    std::string file = save_file;
+                    const bool hotkey = window.hotkey_save;
+                    if (hotkey) {
+                        // Save-state hotkey: sd:/wiiu/citra/states/<game>-<frame>.state
+                        std::string stem = path.substr(path.find_last_of('/') + 1);
+                        stem = stem.substr(0, stem.find_last_of('.'));
+                        const std::string dir = Common::WiiUSdPath("wiiu/citra/states");
+                        ::mkdir(dir.c_str(), 0777);
+                        file = dir + "/" + stem + "-" + std::to_string(window.EmulatedFrames()) + ".state";
+                        window.hotkey_save = false;
+                    }
                     window.save_requested = false;
+                    if (file.empty())
+                        return;
                     const u32 t0 = GX2Output::Ticks();
                     std::vector<u8> buffer;
                     try {
@@ -845,7 +858,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                         LOG_CRITICAL(Frontend, "STATE save failed: {}", e.what());
                     }
                     bool ok = !buffer.empty();
-                    if (std::FILE* f = ok ? std::fopen(save_file.c_str(), "wb") : nullptr) {
+                    if (std::FILE* f = ok ? std::fopen(file.c_str(), "wb") : nullptr) {
                         const u32 frame = window.EmulatedFrames();
                         ok = std::fwrite(&frame, 4, 1, f) == 1 &&
                              std::fwrite(buffer.data(), 1, buffer.size(), f) == buffer.size();
@@ -854,10 +867,14 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                         ok = false;
                     }
                     LOG_INFO(Frontend, "STATE saved {} bytes at frame {} to {}: {} ({} ms)",
-                             buffer.size(), window.EmulatedFrames(), save_file, ok,
+                             buffer.size(), window.EmulatedFrames(), file, ok,
                              GX2Output::Ticks() - t0);
-                    if (!ok)
+                    if (hotkey) {
+                        if (ok)
+                            InputWiiU::Rumble(); // confirmation on the GamePad
+                    } else if (!ok) {
                         status = "STATEFAIL";
+                    }
                 };
                 const u32 start_ms = GX2Output::Ticks();
                 load_ms = start_ms;
@@ -871,7 +888,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 while (window.IsOpen() && status != "STATEFAIL") {
                     if (!VideoCore::GpuThread::Enabled())
                         save_state();
-                    else if (window.save_requested && !save_file.empty())
+                    else if (window.save_requested && (!save_file.empty() || window.hotkey_save))
                         // With the GPU thread (JIT): save on it, the emulation thread waiting
                         // and the queue drained (rasterizer flushes run on their own thread)
                         VideoCore::GpuThread::RunSync([&] { save_state(); }, 3);

@@ -292,7 +292,7 @@ u32 ButtonBit(const std::string& name) {
         {"A", BtnA},       {"B", BtnB},         {"X", BtnX},       {"Y", BtnY},
         {"L", BtnL},       {"R", BtnR},         {"ZL", BtnZL},     {"ZR", BtnZR},
         {"UP", BtnUp},     {"DOWN", BtnDown},   {"LEFT", BtnLeft}, {"RIGHT", BtnRight},
-        {"START", BtnPlus}, {"SELECT", BtnMinus},
+        {"START", BtnPlus}, {"SELECT", BtnMinus}, {"LSTICK", BtnLStick}, // (the save-state hotkey)
     };
     for (const auto& [n, bit] : names) {
         if (name == n)
@@ -301,8 +301,18 @@ u32 ButtonBit(const std::string& name) {
     return 0;
 }
 
+bool SaveHotkeyHeld() {
+    return (buttons.load(std::memory_order_relaxed) >> BtnLStick) & 1;
+}
+
+void Rumble() {
 #ifdef CITRA_WIIU_GX2_FRONTEND
+    static u8 pattern[15] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    VPADControlMotor(VPAD_CHAN_0, pattern, 120); // ~0.25 s
 #endif
+}
+
 void Shutdown() {
     Input::UnregisterFactory<Input::ButtonDevice>("wiiu");
     Input::UnregisterFactory<Input::AnalogDevice>("wiiu");
