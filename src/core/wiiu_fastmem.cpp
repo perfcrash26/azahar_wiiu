@@ -2,7 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
 #include <mutex>
+#include <string>
+#include <utility>
 #include "common/logging/log.h"
 #include "core/memory.h"
 #include "core/wiiu_fastmem.h"
@@ -174,6 +177,81 @@ BOOL Dsi(OSContext* ctx) {
 #endif
 
 } // namespace
+
+#ifdef __WIIU__
+namespace {
+// fmprobe: misaligned byte-reversed accesses on Espresso (R1: can the JIT drop the per-access
+// alignment check?). A trap is counted and skipped instead of halting the app.
+volatile u32 probe_traps = 0;
+BOOL ProbeAlignment(OSContext* ctx) {
+    probe_traps = probe_traps + 1;
+    ctx->srr0 += 4;
+    return TRUE;
+}
+u32 Lwbrx(const u8* p) {
+    u32 v = 0xDEADBEEF;
+    asm volatile("lwbrx %0,0,%1" : "+r"(v) : "r"(p) : "memory");
+    return v;
+}
+u32 Lhbrx(const u8* p) {
+    u32 v = 0xDEADBEEF;
+    asm volatile("lhbrx %0,0,%1" : "+r"(v) : "r"(p) : "memory");
+    return v;
+}
+void Stwbrx(u8* p, u32 v) {
+    asm volatile("stwbrx %0,0,%1" : : "r"(v), "r"(p) : "memory");
+}
+void Sthbrx(u8* p, u32 v) {
+    asm volatile("sthbrx %0,0,%1" : : "r"(v), "r"(p) : "memory");
+}
+} // namespace
+
+void AlignProbe() {
+    auto* buf = static_cast<u8*>(std::aligned_alloc(4096, 3 * 4096));
+    if (!buf)
+        return;
+    for (u32 i = 0; i < 3 * 4096; i++)
+        buf[i] = static_cast<u8>(i * 7 + 1);
+    const auto prev =
+        OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ALIGNMENT, ProbeAlignment);
+    // offsets: in a line (1, 2, 3), across a 32-byte line (30), across a 4 KB page (4094)
+    static constexpr u32 offs[] = {1, 2, 3, 30, 4094};
+    std::string line;
+    for (u32 off : offs) {
+        const u32 t0 = probe_traps;
+        const u8* p = buf + 4096 + off;
+        const u32 want32 = p[0] | (p[1] << 8) | (p[2] << 16) | (u32{p[3]} << 24);
+        const u32 want16 = p[0] | (p[1] << 8);
+        const u32 got32 = Lwbrx(p), got16 = Lhbrx(p);
+        u8* q = buf + 4096 + off;
+        Stwbrx(q, 0x44332211u);
+        const bool st32 = q[0] == 0x11 && q[1] == 0x22 && q[2] == 0x33 && q[3] == 0x44;
+        Sthbrx(q, 0x6655u);
+        const bool st16 = q[0] == 0x55 && q[1] == 0x66;
+        line += fmt::format(" off{}: lwbrx {} lhbrx {} stwbrx {} sthbrx {} traps {};", off,
+                            got32 == want32 ? "ok" : "BAD", got16 == want16 ? "ok" : "BAD",
+                            st32 ? "ok" : "BAD", st16 ? "ok" : "BAD", probe_traps - t0);
+    }
+    // Cost: 1M loads aligned / misaligned in a line / across a line (time base ticks per load)
+    const auto time = [&](u32 off) {
+        const u8* p = buf + 4096 + off;
+        u32 sum = 0;
+        const u64 t0 = OSGetSystemTime();
+        for (u32 i = 0; i < 1000000; i++)
+            sum += Lwbrx(p + (i & 0x3C0)); // 16 lines, same alignment
+        const u64 dt = OSGetSystemTime() - t0;
+        return std::pair<double, u32>(double(dt) / 1e6, sum);
+    };
+    const auto a = time(0), m = time(1), x = time(30);
+    OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ALIGNMENT, prev);
+    LOG_INFO(HW_Memory, "FMPROBE misaligned byte-reversed accesses:{} traps total {}", line, probe_traps);
+    LOG_INFO(HW_Memory, "FMPROBE lwbrx cost (ticks per load incl. loop): aligned {:.2f}, misaligned in line {:.2f}, "
+             "across a line {:.2f} (sums {:x})", a.first, m.first, x.first, a.second ^ m.second ^ x.second);
+    std::free(buf);
+}
+#else
+void AlignProbe() {}
+#endif
 
 bool SelfTest(const char* where) {
 #ifdef __WIIU__

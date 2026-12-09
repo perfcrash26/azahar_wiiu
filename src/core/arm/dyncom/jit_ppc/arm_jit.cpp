@@ -80,6 +80,9 @@ bool g_cat_map = false;
 bool g_hoist = false;
 u32 g_pad = 0;          // jitpad=N: N nops after each guest instruction (code-size sensitivity test)
 bool g_pad_skip = false; // jitpadskip=1: a branch over the pad (size without the executed nops)
+u32 g_fm_reg = 0; // jitfmreg=1: the fastmem base in r25 (pool of 11) instead of reloaded per access; 2: pool of 11 only (Cemu test)
+bool g_fm_mask = false; // jitfmmask=1: fastmem address = guest address & 0x3FFFFFFF, no alignment / range branch (pa22: misaligned brx accesses never trap on Espresso)
+bool g_fm_check = false; // jitfmchk=1: fastmem stubs (faults, patched hot sites) try a page-table access before the C++ slow path
 bool g_fast_ldm = false;
 bool g_ldst_count = false;
 bool g_fmcount = false;
@@ -334,6 +337,7 @@ struct CountTotals {
     u64 entries = 0, arm = 0, ppc = 0;
     u64 lines_hot = 0, lines_packed = 0; // 32-byte lines holding executed words, vs those words packed
     u64 cat_words[6][2] = {}; // Bet A item 1: executed words per category, [1] = guest-state ld/st
+    u64 cat_op[6][64 + 1024] = {}; // R1: executed words per category by opcode (op 31: 64 + XO)
     // Bet A items 3/5/8/9: per region run x compile-time counts (write-back: stores per exit path)
     u64 spill = 0, evict = 0, first_load = 0, cond_cached = 0, cond_uncached = 0, cond_branch = 0,
         carry_in = 0;
@@ -640,6 +644,42 @@ void CountReport() {
                                 all ? 100.0 * (t.cat_words[k][0] + t.cat_words[k][1]) / all : 0.0,
                                 all ? 100.0 * t.cat_words[k][1] / all : 0.0);
         LOG_INFO(Core_ARM11, "JITCOUNT words % (all/state ld-st):{}", line);
+        // R1: the opcodes behind each category (% of all executed words), top 10 each
+        const auto op_name = [](u32 key) -> std::string {
+            static const std::pair<u32, const char*> names[] = {
+                {7, "mulli"}, {8, "subfic"}, {10, "cmpli"}, {11, "cmpi"}, {12, "addic"}, {13, "addic."},
+                {14, "addi"}, {15, "addis"}, {16, "bc"}, {18, "b"}, {20, "rlwimi"}, {21, "rlwinm"},
+                {23, "rlwnm"}, {24, "ori"}, {25, "oris"}, {26, "xori"}, {27, "xoris"}, {28, "andi."},
+                {29, "andis."}, {32, "lwz"}, {33, "lwzu"}, {34, "lbz"}, {36, "stw"}, {37, "stwu"},
+                {38, "stb"}, {40, "lhz"}, {44, "sth"}, {48, "lfs"}, {50, "lfd"}, {52, "stfs"},
+                {54, "stfd"}, {59, "fp-s"}, {63, "fp-d"},
+                {64 + 0, "cmp"}, {64 + 8, "subfc"}, {64 + 10, "addc"}, {64 + 11, "mulhwu"},
+                {64 + 19, "mfcr"}, {64 + 23, "lwzx"}, {64 + 24, "slw"}, {64 + 26, "cntlzw"},
+                {64 + 28, "and"}, {64 + 32, "cmpl"}, {64 + 40, "subf"}, {64 + 60, "andc"},
+                {64 + 75, "mulhw"}, {64 + 87, "lbzx"}, {64 + 104, "neg"}, {64 + 124, "nor"},
+                {64 + 136, "subfe"}, {64 + 138, "adde"}, {64 + 144, "mtcrf"}, {64 + 151, "stwx"},
+                {64 + 202, "addze"}, {64 + 215, "stbx"}, {64 + 235, "mullw"}, {64 + 266, "add"},
+                {64 + 279, "lhzx"}, {64 + 316, "xor"}, {64 + 339, "mfspr"}, {64 + 371, "mftb"},
+                {64 + 407, "sthx"}, {64 + 444, "or/mr"}, {64 + 467, "mtspr"}, {64 + 512, "mcrxr"},
+                {64 + 534, "lwbrx"}, {64 + 536, "srw"}, {64 + 662, "stwbrx"}, {64 + 790, "lhbrx"},
+                {64 + 792, "sraw"}, {64 + 824, "srawi"}, {64 + 918, "sthbrx"}, {64 + 922, "extsh"},
+                {64 + 954, "extsb"}, {64 + 522, "addco"}, {64 + 778, "addo"}};
+            for (const auto& [k, n] : names)
+                if (k == key)
+                    return n;
+            return key >= 64 ? fmt::format("x31/{}", key - 64) : fmt::format("op{}", key);
+        };
+        for (int k = 0; k < 6; k++) {
+            std::vector<std::pair<u64, u32>> ops;
+            for (u32 o = 0; o < 64 + 1024; o++)
+                if (t.cat_op[k][o])
+                    ops.emplace_back(t.cat_op[k][o], o);
+            std::sort(ops.rbegin(), ops.rend());
+            std::string top;
+            for (std::size_t i = 0; i < ops.size() && i < 10; i++)
+                top += fmt::format(" {} {:.2f}", op_name(ops[i].second), all ? 100.0 * ops[i].first / all : 0.0);
+            LOG_INFO(Core_ARM11, "JITCOUNT ops {}:{}", names[k], top);
+        }
     }
     if (t.entries) {
         const double e = double(t.entries), a = double(t.arm);
@@ -854,6 +894,10 @@ void Jit::CountFold(bool keep) {
                 const u32 op = w[0] >> 26, ra = (w[0] >> 16) & 31;
                 const bool state = ra == 31 && (op == 32 || op == 36 || op == 48 || op == 52 || op == 50 || op == 54);
                 t.cat_words[cat < 6 ? cat : 0][state ? 1 : 0] += c;
+                {
+                    const u32 op0 = w[0] >> 26;
+                    t.cat_op[cat < 6 ? cat : 0][op0 == 31 ? 64 + ((w[0] >> 1) & 1023) : op0] += c;
+                }
                 if (state) {
                     const u32 off = w[0] & 0xFFFF;
                     if (off < 16384)
@@ -966,6 +1010,7 @@ constexpr u32 MADDR = R29;
 constexpr u32 OLDBASE = R28;
 constexpr u32 BUDGET = R27;
 constexpr u32 BUDGET0 = R26;
+constexpr u32 FMBASE = R25; // jitfmreg: the fastmem base (the guest-register pool is then r14-r24)
 constexpr s32 FrameSize = 352; // back chain, LR word, r14-r31 at 8..79, scratch 80..95 (jitvfast),
                                 // tier-2 value slots 96..351
 
@@ -1187,8 +1232,20 @@ public:
                 Emitter::Bind(e.B(), c.back);
                 continue;
             }
-            if (c.site)
+            if (c.site && g_fm_check) {
+                // jitfmchk: faults and hot-site patches enter a page-table access first; only a
+                // page without a host pointer (guarded, rasterizer-cached, DSP RAM, unmapped) or a
+                // misaligned access goes on to the C++ slow path below
                 SiteAdd(c.site, e.Ptr(), c.pc);
+                u32 *to_slow1, *to_slow2;
+                CheckedAccess(c.width, c.write, c.reg, to_slow1, to_slow2);
+                Emitter::Bind(e.B(), c.back);
+                e.Bind(to_slow1);
+                if (to_slow2)
+                    e.Bind(to_slow2);
+            } else if (c.site) {
+                SiteAdd(c.site, e.Ptr(), c.pc);
+            }
             SetPC(c.pc);
             e.MR(R3, CPU);
             e.MR(R4, R5);
@@ -1219,6 +1276,8 @@ public:
         e.MR(BUDGET0, R4);
         e.MR(BUDGET, R4);
         e.LoadImm(PAGES, pages);
+        if (fm_reg)
+            e.LoadImm(FMBASE, Fastmem::g_base); // jitfmreg: kept for every linked region
         LoadFixed(); // C5: entered from C++
     }
 
@@ -1279,10 +1338,13 @@ public:
     // --- guest state cache: ARM r0-r14 and N/Z/C/V live in r14-r25 within a region. Loaded on
     // first use, written back on every exit path and before dyncom runs an instruction.
     // Conditional instructions run uncached (flushed first), so both paths agree at the join.
-    static constexpr u32 F_N = 16, F_Z = 17, F_C = 18, F_V = 19, GuestCount = 20, Pool = 12;
+    static constexpr u32 F_N = 16, F_Z = 17, F_C = 18, F_V = 19, GuestCount = 20, PoolMax = 12;
+    // jitfmreg: the fastmem base lives in r25 (the last pool register), so the pool is 11
+    u32 pool = PoolMax;
+    bool fm_reg = false;
     s8 host[GuestCount];
     bool dirty[GuestCount];
-    s8 owner[Pool];
+    s8 owner[PoolMax];
     u32 victim = 0;
     bool caching = true;
     // Dry run of a conditional instruction: records the guest state it touches, emits nothing
@@ -1295,7 +1357,7 @@ public:
     struct CacheState {
         s8 host[GuestCount];
         bool dirty[GuestCount];
-        s8 owner[Pool];
+        s8 owner[PoolMax];
         u32 victim;
         bool operator==(const CacheState& b) const {
             return std::equal(std::begin(host), std::end(host), std::begin(b.host)) &&
@@ -1328,6 +1390,9 @@ public:
         return (fixed >> g) & 1;
     }
     void Forget() {
+        fm_reg = g_fm_reg == 1 && !g_tier2 && Fastmem::g_base != 0;
+        pool = fm_reg || (g_fm_reg == 2 && !g_tier2) ? PoolMax - 1 : PoolMax;
+        victim %= pool;
         std::fill(std::begin(host), std::end(host), -1);
         std::fill(std::begin(dirty), std::end(dirty), false);
         std::fill(std::begin(owner), std::end(owner), -1);
@@ -1356,7 +1421,7 @@ public:
     /// jithoist: load these guest registers (in order) into the cache now, at most what leaves the
     /// pool room conditional instructions need
     void Preload(const u8* regs, u32 count) {
-        const u32 room = Pool - kfixed > 3 ? Pool - kfixed - 3 : 0;
+        const u32 room = pool - kfixed > 3 ? pool - kfixed - 3 : 0;
         u32 done = 0;
         for (u32 i = 0; i < count && done < room; i++) {
             if (IsFixed(regs[i]) || host[regs[i]] >= 0)
@@ -1373,13 +1438,13 @@ public:
         if (host[g] >= 0)
             return R14 + host[g];
         s32 slot = -1;
-        for (u32 i = 0; i < Pool && slot < 0; i++)
+        for (u32 i = 0; i < pool && slot < 0; i++)
             if (owner[i] < 0)
                 slot = static_cast<s32>(i);
         while (slot < 0) {
             if (victim >= kfixed && !(pinned & (1u << owner[victim])))
                 slot = static_cast<s32>(victim);
-            victim = (victim + 1) % Pool;
+            victim = (victim + 1) % pool;
         }
         if (owner[slot] >= 0) {
             const u32 old = static_cast<u32>(owner[slot]);
@@ -1571,7 +1636,7 @@ public:
         const u32 flags = CondFlags(cond);
         const u32 need = used | flags;
         // leave room (the C5 fixed slots are not in the pool): run it uncached
-        if (__builtin_popcount(need & ~fixed) > static_cast<int>(Pool - kfixed) - 3) {
+        if (__builtin_popcount(need & ~fixed) > static_cast<int>(pool - kfixed) - 3) {
             Flush();
             caching = false;
             u32* skip = CondSkip(cond);
@@ -3023,12 +3088,70 @@ private:
     bool FastmemOn(u32 pc) const {
         return Fastmem::g_base != 0 && !g_fmcount && !g_nofast.count(pc) && (recording || SiteRoom(e.Ptr()));
     }
-    void FastmemCheck(u32 width, u32*& slow1, u32*& slow2) {
-        e.RLWINM(R0, R5, 2, width == 4 ? 28 : width == 2 ? 29 : 30, 31, true);
-        slow1 = e.BC(EQ, false);
+    // Returns the index register for the access. jitfmmask: r0 = address & 0x3FFFFFFF, no branch
+    // (misaligned byte-reversed accesses are handled by Espresso, pa22; a page-crossing one into an
+    // unmapped block faults like any other -> the slow stub redoes it whole). The slow stub stays
+    // reachable through the fault site only.
+    u32 FastmemCheck(u32 width, u32*& slow1, u32*& slow2) {
         CatScope cat(*this, CatAddr);
         slow2 = nullptr;
-        e.LoadImm(R6, Fastmem::g_base);
+        if (g_fm_mask) {
+            e.RLWINM(R0, R5, 0, 2, 31);
+            slow1 = nullptr;
+        } else {
+            e.RLWINM(R0, R5, 2, width == 4 ? 28 : width == 2 ? 29 : 30, 31, true);
+            slow1 = e.BC(EQ, false);
+        }
+        if (!fm_reg)
+            e.LoadImm(R6, Fastmem::g_base);
+        return g_fm_mask ? R0 : R5;
+    }
+
+    // jitfmchk: page-table access for r5 (r6 = page pointer, r7 = offset; clobbers r0, r6, r7, cr0), the
+    // same checks as LookupChecks. Branches to to_slow1 (no host pointer) / to_slow2 (misaligned)
+    void CheckedAccess(u32 width, bool write, u32 reg, u32*& to_slow1, u32*& to_slow2) {
+        CatScope cat(*this, CatAddr);
+        e.RLWINM(R6, R5, 22, 10, 29);
+        e.LWZX(R6, PAGES, R6);
+        e.CMPWI(0, R6, 0);
+        to_slow1 = e.BC(EQ, true);
+        to_slow2 = nullptr;
+        if (width > 1) {
+            e.ANDI_(R0, R5, width - 1);
+            to_slow2 = e.BC(EQ, false);
+        }
+        e.RLWINM(R7, R5, 0, 20, 31);
+        if (write) {
+            if (width == 4)
+                e.STWBRX(reg, R6, R7);
+            else if (width == 2)
+                e.STHBRX(reg, R6, R7);
+            else
+                e.STBX(reg, R6, R7);
+        } else {
+            if (width == 4)
+                e.LWBRX(reg, R6, R7);
+            else if (width == 2)
+                e.LHBRX(reg, R6, R7);
+            else
+                e.LBZX(reg, R6, R7);
+        }
+    }
+    // A fastmem site's stub entry (inline slow paths): registers the site; with jitfmchk a checked
+    // access first, returning its branch past the slow path (bind it after the slow path)
+    u32* SiteEntry(u32* site, u32 pc, u32 width, bool write, u32 reg) {
+        if (!site)
+            return nullptr;
+        SiteAdd(site, e.Ptr(), pc);
+        if (!g_fm_check)
+            return nullptr;
+        u32 *to_slow1, *to_slow2;
+        CheckedAccess(width, write, reg, to_slow1, to_slow2);
+        u32* past = e.B();
+        e.Bind(to_slow1);
+        if (to_slow2)
+            e.Bind(to_slow2);
+        return past;
     }
 
     void EmitRead(u32 width, u32 pc, u32 dst = R8) {
@@ -3036,29 +3159,29 @@ private:
         const bool fm = FastmemOn(pc);
         u32 rb = R7;
         if (fm) {
-            FastmemCheck(width, slow1, slow2);
-            rb = R5;
+            rb = FastmemCheck(width, slow1, slow2);
         } else {
             LookupChecks(width, slow1, slow2);
         }
         u32* const site = fm && !recording ? e.Ptr() : nullptr;
+        const u32 ra = fm && fm_reg ? FMBASE : R6;
         if (width == 4)
-            e.LWBRX(dst, R6, rb);
+            e.LWBRX(dst, ra, rb);
         else if (width == 2)
-            e.LHBRX(dst, R6, rb);
+            e.LHBRX(dst, ra, rb);
         else
-            e.LBZX(dst, R6, rb);
+            e.LBZX(dst, ra, rb);
         if (Deferrable()) {
             cold.push_back(Cold{{slow1, slow2}, e.Ptr(), pc, width, false, dst, site});
             return;
         }
         u32* done = e.B();
         const u32* slow_from = e.Ptr();
-        e.Bind(slow1);
+        if (slow1)
+            e.Bind(slow1);
         if (slow2)
             e.Bind(slow2);
-        if (site)
-            SiteAdd(site, e.Ptr(), pc);
+        u32* const checked_done = SiteEntry(site, pc, width, false, dst);
         SetPC(pc);
         e.MR(R3, CPU);
         e.MR(R4, R5);
@@ -3068,6 +3191,8 @@ private:
         e.MR(dst, R3);
         SlowFrom(slow_from);
         e.Bind(done);
+        if (checked_done)
+            e.Bind(checked_done);
     }
 
     // Address in r5, value in src (default r8)
@@ -3076,29 +3201,29 @@ private:
         const bool fm = FastmemOn(pc);
         u32 rb = R7;
         if (fm) {
-            FastmemCheck(width, slow1, slow2);
-            rb = R5;
+            rb = FastmemCheck(width, slow1, slow2);
         } else {
             LookupChecks(width, slow1, slow2);
         }
         u32* const site = fm && !recording ? e.Ptr() : nullptr;
+        const u32 ra = fm && fm_reg ? FMBASE : R6;
         if (width == 4)
-            e.STWBRX(src, R6, rb);
+            e.STWBRX(src, ra, rb);
         else if (width == 2)
-            e.STHBRX(src, R6, rb);
+            e.STHBRX(src, ra, rb);
         else
-            e.STBX(src, R6, rb);
+            e.STBX(src, ra, rb);
         if (Deferrable()) {
             cold.push_back(Cold{{slow1, slow2}, e.Ptr(), pc, width, true, src, site});
             return;
         }
         u32* done = e.B();
         const u32* slow_from = e.Ptr();
-        e.Bind(slow1);
+        if (slow1)
+            e.Bind(slow1);
         if (slow2)
             e.Bind(slow2);
-        if (site)
-            SiteAdd(site, e.Ptr(), pc);
+        u32* const checked_done = SiteEntry(site, pc, width, true, src);
         SetPC(pc);
         e.MR(R3, CPU);
         e.MR(R4, R5);
@@ -3108,6 +3233,8 @@ private:
                                : reinterpret_cast<const void*>(&Write8));
         SlowFrom(slow_from);
         e.Bind(done);
+        if (checked_done)
+            e.Bind(checked_done);
     }
 
     // Base (r4) and offset (r10) -> address in r5, writeback done (dyncom's get_addr)
@@ -4190,10 +4317,16 @@ bool Jit::Classify(u32 host_pc, int& kind, int& cls, u32& guest) const {
 }
 
 void Jit::Link(u32* stub, const Slot& target) {
+    // The unlinked stub starts with "b <PC store + return>" (stub + 3); short budget goes there
+    if ((stub[0] >> 26) != 18)
+        return; // already linked
+    const s32 disp = static_cast<s32>(stub[0] << 6) >> 6 & ~3;
+    u32* const exit = stub + disp / 4;
+    if (exit - (stub + 1) >= 8192 || exit - (stub + 1) < -8192)
+        return; // out of bc range: stays unlinked (correct, slower)
     CodeMemory::BeginWrite();
     Emitter p(stub);
     p.CMPLWI(0, BUDGET, target.n);
-    u32* const exit = stub + 3;
     Emitter::Bind(p.BC(LT, true), exit);
     Emitter::Bind(p.B(), target.body);
     CodeMemory::EndWrite(stub, 12);

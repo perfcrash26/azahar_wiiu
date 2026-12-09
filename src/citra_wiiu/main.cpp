@@ -697,6 +697,8 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
         if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
             RingBench::Run();
+        if (KeyOn("fmprobe", false)) // R1: misaligned byte-reversed accesses (alignment check removal)
+            Fastmem::AlignProbe();
         if (path.empty()) {
             LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", WIIU_HOME());
             ret = 1;

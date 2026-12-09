@@ -299,6 +299,12 @@ extern bool g_cold;
 extern bool g_hoist;
 extern u32 g_pad;
 extern bool g_pad_skip;
+extern u32 g_fm_reg;
+/// jitfmmask=1: fastmem accesses mask the address to the 1 GB window instead of testing it (no branch)
+extern bool g_fm_mask;
+/// jitfmchk=1: a fastmem site's stub (entered on faults and from patched hot sites) does a page-table
+/// access first; only pages without a host pointer or misaligned accesses call the C++ slow path
+extern bool g_fm_check;
 /// jitvcold=1: VFP fallback calls out of line (the cold area after the region), not between fast paths
 extern bool g_vfp_cold;
 /// jitvaddr=1: single-word VLDR/VSTR address computed in one instruction (no MADDR moves)

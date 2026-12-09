@@ -36,6 +36,9 @@ bool Start(u8* fcram, u32 fcram_size, bool debug);
 /// The self-test alone (fmdebug: also on the emulation thread); true when the handler works
 bool SelfTest(const char* where);
 
+/// fmprobe=1: logs whether misaligned lwbrx/lhbrx/stwbrx/sthbrx work on this CPU (or trap) and their cost
+void AlignProbe();
+
 /// The current page table changed: remap every block (skipped when it is the same table, unless
 /// `force`: after a state load the same table holds new contents)
 void Rebuild(const Memory::PageTable* table, bool force = false);

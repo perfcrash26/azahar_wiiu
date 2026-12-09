@@ -32,6 +32,16 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     // code-size sensitivity (R1 gate): pad every compiled guest instruction
     g_pad = static_cast<u32>(std::clamp(std::atoi(k.Get("jitpad", "0").c_str()), 0, 16));
     g_pad_skip = g_pad && k.On("jitpadskip", false);
+    // R1 cut 2: the fastmem base kept in r25 (one word less per access, one guest register less
+    // cached). pa21 (exact): MK7 +2.3%, NSMB2 +1.3%; hot words per ARM 12.7 -> 11.5 with cut 1 (no gain alone)
+    g_fm_reg = static_cast<u32>(std::clamp(std::atoi(k.Get("jitfmreg", "1").c_str()), 0, 2));
+    // R1 cut 3: no alignment / window branch per fastmem access (pa22: misaligned lwbrx etc. never trap,
+    // cost 0.25-0.28 ticks either way); addresses >= 0x40000000 then alias the window (retail games: none). pa23 (exact): MK7 +1.3%, NSMB2 +2.3%
+    g_fm_mask = k.On("jitfmmask", true);
+    // pa24: Pokemon 4583 hot sites patched to the slow stub (20% of ARM time in 10 M C++ calls, 97% to
+    // normal memory); this sends them through the page table instead. pa25 (exact): NSMB2 +2.2%, MK7 +0.6%,
+    // Pokemon core-1 ARM time -22% (fps unchanged: the title is GPU-thread bound)
+    g_fm_check = k.On("jitfmchk", true);
     // p131/p134 (exact, hashes unchanged): with jitvaddr MK7 +0.9% play / +1.6% steady, NSMB2 +2.2%
     g_vfp_cold = k.On("jitvcold", true);
     g_vfp_addr = k.On("jitvaddr", true);

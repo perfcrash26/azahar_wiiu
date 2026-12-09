@@ -616,7 +616,7 @@ private:
     struct CacheState {
         s8 host[Compiler::GuestCount];
         bool dirty[Compiler::GuestCount];
-        s8 owner[Compiler::Pool];
+        s8 owner[Compiler::PoolMax];
         u32 victim;
     } snap{};
     void Snapshot(CacheState& s) const {
