@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -361,6 +362,35 @@ inline void Upload(u32 addr, u32 size, u32 format, const u8* data, u64 decode_ns
     LOG_INFO(HW_GPU, "UPMEAS by format (per s: uploads/KB/ms):{}", fmts);
     u = UploadStats{};
     u.window_ns = now_ns;
+}
+
+
+// lookmeas=1 (pa32, bet R): rasterizer-cache lookups on the GPU thread - framebuffer setup (fbmemo hits),
+// texture lookups, FindMatch calls and the surfaces each one visits, cache generation bumps, per 2 s
+inline bool g_lookmeas = false;
+struct LookStats {
+    u64 fb_calls = 0, fb_hits = 0, fb_ns = 0, tex_calls = 0, tex_ns = 0, find_calls = 0, find_visits = 0, find_ns = 0;
+};
+inline LookStats g_look;
+struct LookTimer {
+    u64& ns;
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    explicit LookTimer(u64& n) : ns(n) {}
+    ~LookTimer() {
+        ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - t0).count());
+    }
+};
+inline void LookReport(u64 frames, u64 cache_gen_delta, std::size_t surfaces) {
+    const LookStats& l = g_look;
+    const double f = frames ? double(frames) : 1.0;
+    LOG_INFO(HW_GPU,
+             "LOOKMEAS per frame: fb setup {:.1f} calls ({:.0f}% memo hits) {:.3f} ms; texture lookups {:.1f} {:.3f} ms; "
+             "FindMatch {:.1f} calls visiting {:.1f} surfaces each {:.3f} ms; cache gen bumps {:.0f}; surfaces alive {}",
+             l.fb_calls / f, l.fb_calls ? 100.0 * l.fb_hits / l.fb_calls : 0.0, l.fb_ns / 1e6 / f, l.tex_calls / f,
+             l.tex_ns / 1e6 / f, l.find_calls / f, l.find_calls ? double(l.find_visits) / l.find_calls : 0.0,
+             l.find_ns / 1e6 / f, cache_gen_delta / f, surfaces);
+    g_look = LookStats{};
 }
 
 } // namespace WiiUMeas

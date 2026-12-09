@@ -1759,6 +1759,10 @@ DISPATCH: {
                     budget = region->n;
                     ArmJitPPC::BenchBefore(cpu);
                 }
+                if (ArmJitPPC::g_dispstat) [[unlikely]] {
+                    ArmJitPPC::DispStat(cpu->Reg[15], 0, false);
+                    ArmJitPPC::DispRegionEnter(num_instrs);
+                }
                 const u32 t0 = ArmJitPPC::Tick();
                 const u32 ran = region->code(cpu, budget);
                 const u32 dt = ArmJitPPC::Tick() - t0;
@@ -1774,11 +1778,18 @@ DISPATCH: {
                     ArmJitPPC::TraceRun(cpu->Reg[15], nullptr, static_cast<int>(ran));
                 num_instrs += ran;
                 ArmJitPPC::g_stats.runs++;
+                if (ArmJitPPC::g_dispstat) [[unlikely]]
+                    ArmJitPPC::DispRegionReturn(num_instrs);
                 ArmJitPPC::g_stats.instrs += ran;
                 ArmJitPPC::g_stats.stops[region->stop]++;
                 goto DISPATCH;
             }
         }
+    }
+    if (cpu->jit && ArmJitPPC::g_dispstat) [[unlikely]] {
+        // dispstat: why dyncom runs this block (Thumb, or the slot: budget short, cold, uncompilable, another PC)
+        const u8 st = cpu->TFlag ? 9 : cpu->jit->PeekState(cpu->Reg[15]);
+        ArmJitPPC::DispStat(cpu->Reg[15], st == 9 ? 5 : st == 1 ? 1 : st == 0 ? 2 : st == 2 ? 3 : 4, cpu->TFlag);
     }
     if (cpu->jit && ArmJitPPC::g_count) [[unlikely]]
         ArmJitPPC::CountFallback(cpu->Reg[15], fallback_why,

@@ -139,6 +139,10 @@ static void MaybeLogStats() {
                  j.runs, j.instrs, j.interp[0], j.interp[1],
                  100.0 * j.instrs / std::max<u64>(j.instrs + j.interp[0] + j.interp[1], 1), j.total,
                  ArmJitPPC::StopReport());
+        if (ArmJitPPC::g_jit_dup)
+            LOG_INFO(Core_ARM11, "{}", ArmJitPPC::Jit::DupReport());
+        if (ArmJitPPC::g_dispstat)
+            LOG_INFO(Core_ARM11, "{}", ArmJitPPC::DispReport());
         {
             // C1 ledger (time base 62.15625 MHz): the ARM run time split into region code,
             // dyncom hand-backs (incl. the VFP fallback), memory slow paths, fastmem faults,

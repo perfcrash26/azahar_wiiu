@@ -7,6 +7,7 @@
 #include <vector>
 #include <sstream>
 #include "common/archives.h"
+#include "common/hash.h"
 #include "common/settings.h"
 #include "common/swap.h"
 #include <bit>
@@ -155,12 +156,58 @@ void GPU::Execute(const Service::GSP::Command& command) {
                               std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
             t0 = t1;
         };
+        // listmemo measurement (meas=1, pa28): is this list byte-identical to the last one at its address,
+        // and what do mark + predict cost for repeated vs new lists
+        const bool list_meas = WiiUMeas::g_on && command.id == Service::GSP::CommandId::SubmitCmdList;
+        auto lm0 = std::chrono::steady_clock::time_point{};
+        bool list_same = false;
+        u32 list_bytes = 0;
+        if (list_meas) {
+            struct Seen {
+                u32 addr, size;
+                u64 hash;
+            };
+            static std::array<Seen, 32> seen{};
+            static u32 seen_next = 0;
+            const u32 a = command.submit_gpu_cmdlist.address, sz = command.submit_gpu_cmdlist.size;
+            list_bytes = sz;
+            if (const u8* p = impl->memory.GetPhysicalPointer(VirtualToPhysicalAddress(a)); p && sz) {
+                const u64 h = Common::ComputeHash64<Common::HashAlgo64::CityHash>(p, sz);
+                Seen* hit = nullptr;
+                for (auto& s : seen)
+                    if (s.addr == a && s.size == sz)
+                        hit = &s;
+                list_same = hit && hit->hash == h;
+                if (hit)
+                    hit->hash = h;
+                else
+                    seen[seen_next++ % seen.size()] = {a, sz, h};
+            }
+            lm0 = std::chrono::steady_clock::now(); // the hash is not part of the measured cost
+        }
         MarkGpuWrites(command);
         lap(0);
         // DMA copies through the process that queued it
         auto process = impl->system.Kernel().GetCurrentProcess();
         const bool predicted = GpuThread::Predicting() && irq_predictor.Predict(command, *this, impl->pica, impl->memory);
         lap(1);
+        if (list_meas) {
+            static u64 n[2], bytes[2], ns[2];
+            static u32 calls = 0;
+            const u32 k = list_same ? 1 : 0;
+            n[k]++;
+            bytes[k] += list_bytes;
+            ns[k] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now() - lm0).count());
+            if (++calls % 600 == 0) {
+                LOG_INFO(HW_GPU,
+                         "LISTMEMO per 600 lists: same as the last list at that address {} ({} KB, mark+predict {:.0f} us each); "
+                         "new {} ({} KB, {:.0f} us each)",
+                         n[1], bytes[1] / 1024, n[1] ? ns[1] / 1e3 / n[1] : 0.0, n[0], bytes[0] / 1024,
+                         n[0] ? ns[0] / 1e3 / n[0] : 0.0);
+                n[0] = n[1] = bytes[0] = bytes[1] = ns[0] = ns[1] = 0;
+            }
+        }
         if (predicted && command.id == Service::GSP::CommandId::SubmitCmdList) {
             // The GPU thread may run this after the game has rewritten the list
             GpuThread::Push(

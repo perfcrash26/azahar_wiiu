@@ -83,6 +83,7 @@ bool g_pad_skip = false; // jitpadskip=1: a branch over the pad (size without th
 u32 g_fm_reg = 0; // jitfmreg=1: the fastmem base in r25 (pool of 11) instead of reloaded per access; 2: pool of 11 only (Cemu test)
 bool g_fm_mask = false; // jitfmmask=1: fastmem address = guest address & 0x3FFFFFFF, no alignment / range branch (pa22: misaligned brx accesses never trap on Espresso)
 bool g_fm_check = false; // jitfmchk=1: fastmem stubs (faults, patched hot sites) try a page-table access before the C++ slow path
+bool g_jit_dup = false; // jitdup=1: JITDUP line (guest instructions compiled into several regions)
 bool g_fast_ldm = false;
 bool g_ldst_count = false;
 bool g_fmcount = false;
@@ -3702,7 +3703,100 @@ static void RunFpExactTest(ARMul_State& cpu) {
 }
 #endif
 
+// dispstat (pa31): every pass through the C++ dispatch loop with the JIT on. reason: 0 a region runs (a
+// round trip: generated code came back to C++ and goes in again), 1 budget too short for the region, 2 cold
+// (not hot yet), 3 not compilable, 4 slot holds another PC, 5 Thumb. Times: from a region's return to the
+// next region's entry, split by whether dyncom ran instructions in between.
+bool g_dispstat = false;
+namespace {
+constexpr u32 kDispReasons = 6;
+u64 g_disp_n[kDispReasons];
+u64 g_gap_ticks[2], g_gap_n[2]; // [0] nothing in between (pure round trip), [1] dyncom ran
+u64 g_ret_instrs = 0;
+u32 g_ret_tick = 0;
+bool g_after_region = false;
+std::unordered_map<u32, u32> g_disp_pcs[2]; // [0] round-trip entries, [1] dyncom entries (cold/uncompilable/other)
+} // namespace
+
+void DispStat(u32 pc, u32 reason, bool) {
+    g_disp_n[std::min(reason, kDispReasons - 1)]++;
+    auto& m = g_disp_pcs[reason == 0 ? 0 : 1];
+    if (reason != 1 && (m.size() < 8192 || m.count(pc)))
+        m[pc]++;
+}
+void DispRegionReturn(u64 num_instrs) {
+    g_ret_tick = Tick();
+    g_ret_instrs = num_instrs;
+    g_after_region = true;
+}
+void DispRegionEnter(u64 num_instrs) {
+    if (!g_after_region)
+        return;
+    const u32 k = num_instrs != g_ret_instrs ? 1 : 0;
+    g_gap_ticks[k] += Tick() - g_ret_tick;
+    g_gap_n[k]++;
+    g_after_region = false;
+}
+std::string DispReport() {
+    static const char* const names[kDispReasons] = {"round-trip", "budget", "cold", "uncompilable", "other-pc", "thumb"};
+    std::string s = "DISPSTAT per window:";
+    for (u32 r = 0; r < kDispReasons; r++)
+        s += fmt::format(" {}={}", names[r], g_disp_n[r]);
+    constexpr double TicksPerUs = 62.15625;
+    for (u32 k = 0; k < 2; k++)
+        s += fmt::format("; {} {} x {:.2f} us", k ? "region->dyncom->region" : "region->region via C++", g_gap_n[k],
+                         g_gap_n[k] ? g_gap_ticks[k] / TicksPerUs / g_gap_n[k] : 0.0);
+    for (u32 k = 0; k < 2; k++) {
+        std::vector<std::pair<u32, u32>> v;
+        for (const auto& [pc, n] : g_disp_pcs[k])
+            v.emplace_back(n, pc);
+        std::sort(v.rbegin(), v.rend());
+        s += k ? "; top dyncom entries:" : "; top round-trip PCs:";
+        for (std::size_t i = 0; i < v.size() && i < 12; i++)
+            s += fmt::format(" {:08x}:{}", v[i].second, v[i].first);
+        g_disp_pcs[k].clear();
+    }
+    std::fill(std::begin(g_disp_n), std::end(g_disp_n), 0);
+    g_gap_ticks[0] = g_gap_ticks[1] = g_gap_n[0] = g_gap_n[1] = 0;
+    return s;
+}
+
+static std::vector<Jit*> g_jit_list; // jitdup
+
+std::string Jit::DupReport() {
+    // guest ARM code lives below 0x01000000 in these games: one bit per instruction word
+    constexpr u32 Words = 0x01000000 / 4;
+    static std::vector<u64> seen(Words / 64);
+    std::fill(seen.begin(), seen.end(), 0);
+    u64 regions = 0, total = 0, unique = 0, outside = 0;
+    for (Jit* j : g_jit_list)
+        for (const Slot& s : j->slots) {
+            if (s.state != 1 || s.pc == 0xffffffff)
+                continue;
+            regions++;
+            total += s.n;
+            for (u32 i = 0; i < s.n; i++) {
+                const u32 w = (s.pc >> 2) + i;
+                if (w >= Words) {
+                    outside++;
+                    continue;
+                }
+                u64& b = seen[w / 64];
+                const u64 m = 1ull << (w % 64);
+                if (!(b & m)) {
+                    b |= m;
+                    unique++;
+                }
+            }
+        }
+    return fmt::format("JITDUP regions {} guest instructions compiled {} unique {} (x{:.2f}), avg {:.1f} per region, "
+                       "{} above 16 MB",
+                       regions, total, unique, unique ? double(total) / double(unique) : 0.0,
+                       regions ? double(total) / double(regions) : 0.0, outside);
+}
+
 Jit::Jit(ARMul_State& cpu_) : cpu(cpu_), slots(SlotCount) {
+    g_jit_list.push_back(this);
     const std::size_t slice_bytes = (CodeMemory::Capacity() / SliceCores) & ~std::size_t{4095};
     code_start = static_cast<u32*>(CodeMemory::Alloc(slice_bytes, "ARM JIT core slice"));
     code_next = code_start;
@@ -4237,6 +4331,7 @@ void CountReportWindow() {
 }
 
 Jit::~Jit() {
+    std::erase(g_jit_list, this);
     if (counts) {
         // the 5 s window reports already have it: the big exit report coincided with exit hangs
         if (!count_windowed) {

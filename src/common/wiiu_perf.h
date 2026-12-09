@@ -64,6 +64,8 @@ void Init();
 // Before Init(): turn the idle spinners (per-core busy %) or the PC sampler off, to measure
 // what they cost, and the emulated frame at which they start (0 = at Init)
 void SetOptions(bool spinners, bool sampler, std::uint32_t start_frame);
+/// spinmask (pa32, bet X): which cores get an idle spinner (bit 0 = core 0); default all three
+extern std::uint32_t g_spin_mask;
 // slowms=N (battery): log the bucket breakdown of every frame of N ms or more (up to 300 per run)
 // instead of the default >= 60 ms and >= 1.5x the recent average (40 per run)
 void SetSlowFrameMs(std::uint32_t ms);

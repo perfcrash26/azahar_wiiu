@@ -110,6 +110,14 @@ RasterizerCache<T>::~RasterizerCache() {
 template <class T>
 void RasterizerCache<T>::TickFrame() {
     custom_tex_manager.TickFrame();
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        static u64 frames = 0, gen0 = g_cache_gen;
+        if (++frames >= 120) {
+            WiiUMeas::LookReport(frames, g_cache_gen - gen0, slot_surfaces.size());
+            frames = 0;
+            gen0 = g_cache_gen;
+        }
+    }
     RunGarbageCollector();
 
     const auto new_filter = Settings::values.texture_filter.GetValue();
@@ -573,6 +581,11 @@ typename T::Surface& RasterizerCache<T>::GetTextureSurface(
 template <class T>
 SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo& info,
                                                 u32 max_level) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.tex_calls++;
+        look_timer.emplace(WiiUMeas::g_look.tex_ns);
+    }
     if (info.physical_address == 0) [[unlikely]] {
         // Can occur when texture addr is null or its memory is unmapped/invalid
         // HACK: In this case, the correct behaviour for the PICA is to use the last
@@ -721,12 +734,19 @@ typename T::Surface& RasterizerCache<T>::GetTextureCube(const TextureCubeConfig&
 template <class T>
 FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color_fb,
                                                                 bool using_depth_fb) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.fb_calls++;
+        look_timer.emplace(WiiUMeas::g_look.fb_ns);
+    }
     // fbmemo: same registers and flags as the last lookup, no cache change since
     const u32* reg_words = regs.reg_array.data();
     if (g_fb_memo && fb_memo.gen == g_cache_gen && fb_memo.color == using_color_fb &&
         fb_memo.depth == using_depth_fb && fb_memo.scale == resolution_scale_factor &&
         std::memcmp(fb_memo.raster.data(), reg_words + 0x40, sizeof(fb_memo.raster)) == 0 &&
         std::memcmp(fb_memo.fb.data(), reg_words + 0x100, sizeof(fb_memo.fb)) == 0) {
+        if (WiiUMeas::g_lookmeas) [[unlikely]]
+            WiiUMeas::g_look.fb_hits++;
         return FramebufferHelper<T>{this, &slot_framebuffers[fb_memo.fb_id],
                                     regs.framebuffer.framebuffer.IsFlipped(), regs.rasterizer,
                                     fb_memo.rect};
@@ -908,12 +928,19 @@ template <class T>
 template <MatchFlags find_flags>
 SurfaceId RasterizerCache<T>::FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                                         std::optional<SurfaceInterval> validate_interval) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.find_calls++;
+        look_timer.emplace(WiiUMeas::g_look.find_ns);
+    }
     SurfaceId match_id{};
     bool match_valid = false;
     u32 match_scale = 0;
     SurfaceInterval match_interval{};
 
     ForEachSurfaceInRegion(params.addr, params.size, [&](SurfaceId surface_id, Surface& surface) {
+        if (WiiUMeas::g_lookmeas) [[unlikely]]
+            WiiUMeas::g_look.find_visits++;
         const bool res_scale_matched = match_scale_type == ScaleMatch::Exact
                                            ? (params.res_scale == surface.res_scale)
                                            : (params.res_scale <= surface.res_scale);

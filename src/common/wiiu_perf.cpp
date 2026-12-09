@@ -717,6 +717,7 @@ void StartWatchdog() {
 }
 
 bool opt_spinners = true, opt_sampler = true;
+std::uint32_t g_spin_mask = 7; // spinmask (pa32, bet X): which cores get an idle spinner (bit per core)
 std::uint32_t opt_start_frame = 600;
 std::uint32_t opt_slow_ms = 0; // slowms
 bool background_started = false, background_stopped = false;
@@ -748,6 +749,8 @@ void StartBackground() {
                                                      OS_THREAD_ATTRIB_AFFINITY_CPU1,
                                                      OS_THREAD_ATTRIB_AFFINITY_CPU2};
     for (int c = 0; c < NumCores && opt_spinners; c++) {
+        if (!((g_spin_mask >> c) & 1))
+            continue;
         if (!OSCreateThread(&spinner[c], SpinnerMain, c, nullptr,
                             spinner_stack[c] + sizeof(spinner_stack[c]), sizeof(spinner_stack[c]),
                             31, affinity[c] | OS_THREAD_ATTRIB_DETACHED)) {

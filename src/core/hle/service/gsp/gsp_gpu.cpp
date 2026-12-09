@@ -525,6 +525,10 @@ void GSP_GPU::SignalInterruptForThread(InterruptId interrupt_id, u32 thread_id, 
         }
     }
 
+    // irqdelay (bet G sweep): after the timing settings above (they zero the P3D delay by default)
+    if (interrupt_id == InterruptId::P3D)
+        wait_delay_ns += g_irq_extra_ns;
+
 #ifdef SHOW_AVERAGE_TIME_PER_FRAME
     track_average(false);
 #endif
@@ -621,6 +625,8 @@ void Service::GSP::GSP_GPU::ProcessPendingInterruptImpl(InterruptId interrupt_id
         queue_interrupt();
     }
 }
+
+u64 g_irq_extra_ns = 0; // irqdelay=N (pa32, bet G): N us added to every P3D interrupt's delivery delay
 
 void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
     if (nullptr == shared_memory) {

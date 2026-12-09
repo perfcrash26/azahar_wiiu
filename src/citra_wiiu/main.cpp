@@ -53,6 +53,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/wiiu_fastmem.h"
 #include "core/memory.h"
+#include "core/hle/service/gsp/gsp_gpu.h"
 #include "video_core/renderer_gx2/gx2_shader_cache.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
 #include "video_core/renderer_gx2/gx2_util.h"
@@ -697,6 +698,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         AudioCore::g_dsp_async = KeyOn("dspasync", true);
         AudioCore::g_dsp_inline = KeyOn("dspinline", false); // BB4 A/B
         AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
+        Service::GSP::g_irq_extra_ns = 1000ull * std::strtoull(Key("irqdelay", "0").c_str(), nullptr, 10); // pa32 bet G
         if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
             RingBench::Run();
         if (KeyOn("fmprobe", false)) // R1: misaligned byte-reversed accesses (alignment check removal)
@@ -726,6 +728,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 WiiUPerf::g_scopes = KeyOn("scopes", battery);
                 WiiUPerf::g_spin_c1_us = static_cast<std::uint32_t>(std::atoi(Key("c1spin", "0").c_str()));
                 WiiUPerf::g_spin_c2_us = static_cast<std::uint32_t>(std::atoi(Key("c2spin", "0").c_str()));
+                WiiUPerf::g_spin_mask = static_cast<std::uint32_t>(std::strtoul(Battery::Get("spinmask", "7").c_str(), nullptr, 10)); // pa32 bet X
                 WiiUPerf::SetOptions(
                     KeyOn("spinners", true),
                     KeyOn("sampler", true),

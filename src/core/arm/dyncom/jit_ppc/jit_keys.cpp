@@ -42,6 +42,8 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     // normal memory); this sends them through the page table instead. pa25 (exact): NSMB2 +2.2%, MK7 +0.6%,
     // Pokemon core-1 ARM time -22% (fps unchanged: the title is GPU-thread bound)
     g_fm_check = k.On("jitfmchk", true);
+    g_jit_dup = k.On("jitdup", false); // pa28: region overlap (duplication) per window
+    g_dispstat = k.On("dispstat", false); // pa31: C++ dispatch round trips
     // p131/p134 (exact, hashes unchanged): with jitvaddr MK7 +0.9% play / +1.6% steady, NSMB2 +2.2%
     g_vfp_cold = k.On("jitvcold", true);
     g_vfp_addr = k.On("jitvaddr", true);

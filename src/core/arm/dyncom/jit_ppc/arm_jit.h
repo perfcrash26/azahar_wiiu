@@ -132,6 +132,9 @@ class Jit {
 public:
     explicit Jit(ARMul_State& cpu);
     ~Jit();
+    /// jitdup=1 (pa28): how often guest instructions were compiled into more than one region (regions
+    /// overlap: each entry PC compiles its own straight-line run), over all JITs
+    static std::string DupReport();
 
     struct Slot {
         u32 pc = 0xffffffff;
@@ -146,6 +149,11 @@ public:
 #endif
     };
 
+    /// dispstat: the slot state for pc without counting (0 cold, 1 compiled, 2 not compilable, 3 another pc)
+    u8 PeekState(u32 pc) const {
+        const Slot& s = slots[(pc >> 2) & (SlotCount - 1)];
+        return s.pc == pc ? s.state : 3;
+    }
     /// The region for pc, compiling it once it is hot; nullptr when dyncom should run.
     const Slot* Lookup(u32 pc) {
         Slot& slot = slots[(pc >> 2) & (SlotCount - 1)];
@@ -305,6 +313,14 @@ extern bool g_fm_mask;
 /// jitfmchk=1: a fastmem site's stub (entered on faults and from patched hot sites) does a page-table
 /// access first; only pages without a host pointer or misaligned accesses call the C++ slow path
 extern bool g_fm_check;
+extern bool g_jit_dup;
+/// dispstat=1 (pa31): C++ dispatch round trips: why each one did not stay in generated code, what ran in
+/// between, their cost, and the guest PCs they land on (DISPSTAT lines per stats window)
+extern bool g_dispstat;
+void DispStat(u32 pc, u32 reason, bool thumb);
+void DispRegionReturn(u64 num_instrs);
+void DispRegionEnter(u64 num_instrs);
+std::string DispReport();
 /// jitvcold=1: VFP fallback calls out of line (the cold area after the region), not between fast paths
 extern bool g_vfp_cold;
 /// jitvaddr=1: single-word VLDR/VSTR address computed in one instruction (no MADDR moves)
