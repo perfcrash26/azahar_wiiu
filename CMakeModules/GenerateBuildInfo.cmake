@@ -35,6 +35,19 @@ macro(generate_build_info)
     endif()
     string(SUBSTRING "${GIT_REV}" 0 7 GIT_SHORT_REV)
 
+    # Build number (Wii U title menu): GIT-BUILD for release archives, else the commit count
+    set(BUILD_NUMBER "0")
+    if (EXISTS "${CMAKE_SOURCE_DIR}/GIT-BUILD")
+        file(READ "${CMAKE_SOURCE_DIR}/GIT-BUILD" BUILD_NUMBER)
+        string(STRIP "${BUILD_NUMBER}" BUILD_NUMBER)
+    elseif (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                        OUTPUT_VARIABLE BUILD_NUMBER OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if (NOT BUILD_NUMBER)
+            set(BUILD_NUMBER "0")
+        endif()
+    endif()
+
     # Set build version
     set(REPO_NAME "")
     set(BUILD_VERSION "0")

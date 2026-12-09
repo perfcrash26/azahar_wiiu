@@ -17,6 +17,7 @@
 #include "citra_wiiu/picker_font.h"
 #include "common/common_types.h"
 #include "common/logging/log.h"
+#include "common/scm_rev.h"
 
 namespace Picker {
 namespace {
@@ -157,10 +158,26 @@ std::string Shorten(const std::string& name, int cols) {
     return shown;
 }
 
+// "Azahar Exp3 (build 2734, 8622acc17)": the release tag (citra-exp3 -> Exp3; dev builds: "dev"), the build
+// number and the commit, so a photo of the menu says exactly which build is on the card
+std::string VersionTitle() {
+    std::string version = Common::g_build_version;
+    if (version.empty() || version == "0")
+        version = "dev";
+    else if (version.rfind("citra-", 0) == 0)
+        version = version.substr(6);
+    if (version.rfind("exp", 0) == 0)
+        version[0] = 'E';
+    std::string commit = Common::g_scm_rev; // full hash (GIT-COMMIT or git), or UNKNOWN
+    if (commit.size() > 9)
+        commit = commit.substr(0, 9);
+    return "Azahar " + version + " (build " + Common::g_build_number + ", " + commit + ")";
+}
+
 void Render(Canvas& canvas, const std::vector<std::string>& games, int selected, int top,
             const std::string& dir) {
     canvas.Clear();
-    canvas.Text(GLYPH_W, 8, "Azahar - choose a game", TITLE);
+    canvas.Text(GLYPH_W, 8, Shorten(VersionTitle() + " - choose a game", COLS), TITLE);
     if (games.empty()) {
         canvas.Text(GLYPH_W, LIST_Y, "No games found.", TEXT);
         canvas.Text(GLYPH_W, LIST_Y + 2 * ROW_H, "Put .cci, .cxi, .3ds or .3dsx files in", TEXT);
