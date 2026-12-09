@@ -71,7 +71,7 @@ void TraceRun(u32 pc, const void* code, int ran);
 using RegionFn = u32 (*)(ARMul_State* cpu, u32 budget);
 
 struct Stats {
-    u64 compiled = 0, failed = 0, code_bytes = 0, runs = 0, instrs = 0, flushes = 0, total = 0, via_dyncom = 0, links = 0;
+    u64 compiled = 0, failed = 0, code_bytes = 0, runs = 0, instrs = 0, flushes = 0, flush_skips = 0, total = 0, via_dyncom = 0, links = 0;
     u64 interp[2] = {}; // dyncom-run instructions: ARM, Thumb
     u64 evicted = 0;     // compiled regions dropped by a slot-table collision (recompiled later)
     u64 tier2 = 0, tier2_instrs = 0; // regions (and their instructions) built by the tier-2 backend
@@ -197,6 +197,9 @@ private:
     std::vector<Slot> slots;
     u32* code_start = nullptr; // this core's slice of the code memory
     u32* code_next = nullptr;
+    // code_next right after the dispatcher (empty code area): a Flush with nothing compiled since
+    // the last one is skipped (ldr:ro relocations invalidate once per patched word)
+    u32* code_empty = nullptr;
     u32* code_end = nullptr;
     u32* dispatcher = nullptr; // indirect exits: look up the next region, or return
     u32* dispatcher_end = nullptr;

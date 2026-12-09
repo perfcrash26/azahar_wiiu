@@ -3077,6 +3077,7 @@ Jit::Jit(ARMul_State& cpu_) : cpu(cpu_), slots(SlotCount) {
                  o.reg[0], o.reg[15], o.n, o.z, o.c, o.v, o.t, o.extreg, o.fpscr);
     }
     EmitDispatcher();
+    code_empty = code_next;
 #if defined(__WIIU__)
     if (g_fptest) {
         static bool done = false; // once per launch (the first core's JIT)
@@ -3259,6 +3260,12 @@ void Jit::Flush() {
     }
 #endif
     flush_pending = false;
+    if (code_next == code_empty && pending.empty() && !g_fmcount) {
+        // nothing compiled since the last flush: the slots hold only counters and
+        // not-compilable marks, no code to drop (8 MB of slots not refilled)
+        g_stats.flush_skips++;
+        return;
+    }
     CountFold(); // before the code is reused
     map_count = 0; // before the code is reused
     map_instr_next = 0;
@@ -3267,6 +3274,7 @@ void Jit::Flush() {
     SiteClear(code_start); // this JIT's fastmem sites point into the code being dropped
     code_next = code_start;
     EmitDispatcher();
+    code_empty = code_next;
     g_stats.flushes++;
 }
 

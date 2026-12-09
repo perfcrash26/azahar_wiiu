@@ -70,9 +70,9 @@ static void MaybeLogStats() {
     if (ArmJitPPC::g_enabled) {
         auto& j = ArmJitPPC::g_stats;
         LOG_INFO(Core_ARM11,
-                 "JIT regions compiled={} failed={} write-leaks={} via-dyncom={} links={} code={} KB flushes={} evicted={}; "
+                 "JIT regions compiled={} failed={} write-leaks={} via-dyncom={} links={} code={} KB flushes={} (skipped {}) evicted={}; "
                  "ran {} entries; instrs JIT {} dyncom ARM {} Thumb {} ({:.1f}% JIT); ticks {}{}",
-                 j.compiled, j.failed, j.write_leaks, j.via_dyncom, j.links, j.code_bytes / 1024, j.flushes, j.evicted,
+                 j.compiled, j.failed, j.write_leaks, j.via_dyncom, j.links, j.code_bytes / 1024, j.flushes, j.flush_skips, j.evicted,
                  j.runs, j.instrs, j.interp[0], j.interp[1],
                  100.0 * j.instrs / std::max<u64>(j.instrs + j.interp[0] + j.interp[1], 1), j.total,
                  ArmJitPPC::StopReport());
