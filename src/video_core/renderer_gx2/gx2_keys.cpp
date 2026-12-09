@@ -123,7 +123,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
         k.On("invmemo", true); // D2a: repeat draw-target invalidations skipped (p70 MK7 +4.4%)
     WiiUMeas::g_on = k.On("meas", false);
     WiiUMeas::g_upmeas = k.On("upmeas", false); // U1: texture upload volume, timing, repeats
-    WiiUMeas::g_texskip = k.On("texskip", true); // G1 (pa28, exact): Pokemon +11%, MK7/NSMB2 hashes identical
+    WiiUMeas::g_texskip = k.On("texskip", false); // G1 (pa28, exact): Pokemon +11%, MK7/NSMB2 hashes identical
     WiiUMeas::g_lookmeas = k.On("lookmeas", false); // pa32 bet R: rasterizer-cache lookup counters
     // P5 frameskip (GX2): frameskip=N draws one of every N + 1 frames
     {
