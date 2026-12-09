@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include "common/assert.h"
+#include <array>
 #include <bit>
 #include <condition_variable>
 #include <cstring>
@@ -174,6 +175,8 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     // p133: MK7 +3.2% (play), +2.2% (steady), NSMB2 +0.4%; hashes unchanged
     VideoCore::ListPool::g_on = k.On("predpool", true);
     VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
+    VideoCore::GpuWriteMap::inv_log = k.On("invlog", false);
+    VideoCore::GpuWriteMap::async_inv = k.On("asyncinv", true); // pa24-26: Pokemon +25%, MK7/NSMB2 +-0.3%, exact; Cemu 12/12 race-free
 }
 
 void Enable(bool on) {
@@ -1070,6 +1073,67 @@ void WaitCompleted(u64 seq) {
     g_guard.wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
                            std::chrono::steady_clock::now() - start)
                            .count();
+}
+
+// asyncinv page snapshots: the page as it was before the CPU wrote it, for the items queued up
+// to `limit`. An item with seq s uses the snapshot with the smallest limit >= s.
+namespace {
+struct PageSnap {
+    PAddr page;
+    u64 limit;
+    std::array<u8, 4096> data;
+};
+std::deque<PageSnap> snaps;
+std::mutex snap_mutex;
+} // namespace
+std::atomic<bool> g_snaps_live{false};
+
+void SnapshotPage(PAddr page, const u8* src) {
+    const u64 done = Completed();
+    std::scoped_lock lock{snap_mutex};
+    while (!snaps.empty() && snaps.front().limit <= done)
+        snaps.pop_front();
+    snaps.push_back({page, pushed, {}});
+    std::memcpy(snaps.back().data.data(), src, 4096);
+    g_snaps_live.store(true, std::memory_order_release);
+}
+
+// asyncinv race check: whether a snapshot applies to [addr, addr + size) for the running item (a GPU
+// read that bypasses PatchFromSnapshots would then see the CPU's newer bytes)
+std::atomic<u32> g_snap_misses{0};
+bool SnapshotApplies(PAddr addr, u32 size) {
+    if (!g_snaps_live.load(std::memory_order_acquire) || size == 0)
+        return false;
+    const u64 seq = current_seq;
+    std::scoped_lock lock{snap_mutex};
+    for (const auto& s : snaps)
+        if (s.limit >= seq && s.page < addr + size && s.page + 4096 > addr)
+            return true;
+    return false;
+}
+
+bool PatchFromSnapshots(PAddr addr, std::span<const u8> src, std::vector<u8>& out) {
+    const u64 seq = current_seq;
+    const PAddr end = addr + static_cast<u32>(src.size());
+    bool patched = false;
+    std::scoped_lock lock{snap_mutex};
+    for (PAddr page = addr & ~0xFFFu; page < end; page += 4096) {
+        const PageSnap* best = nullptr;
+        for (const auto& s : snaps)
+            if (s.page == page && s.limit >= seq && (!best || s.limit < best->limit))
+                best = &s;
+        if (!best)
+            continue;
+        if (!patched) {
+            out.assign(src.begin(), src.end());
+            patched = true;
+        }
+        const PAddr s = std::max(addr, page), e = std::min(end, page + 4096);
+        std::memcpy(out.data() + (s - addr), best->data.data() + (s - page), e - s);
+    }
+    if (snaps.empty())
+        g_snaps_live.store(false, std::memory_order_relaxed);
+    return patched;
 }
 
 } // namespace VideoCore::GpuThread

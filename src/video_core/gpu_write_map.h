@@ -50,6 +50,12 @@ inline void Mark(PAddr addr, u32 size) {
 /// flushclear=1: after a CPU read waited for the GPU thread (the queue drained, the page flushed),
 /// the page is clean until the next queued GPU work marks it again
 inline bool clear_after_sync = false;
+/// invlog=1 (diagnostic): CPU writes that wait for the GPU thread to invalidate cached pages, per page,
+/// logged every 5 s (core/memory.cpp)
+inline bool inv_log = false;
+/// asyncinv=1 (Pokemon A/B, default off): a CPU write to a rasterizer-cached page the GPU never
+/// writes queues the page invalidation behind pending GPU work instead of waiting for it (RunSync)
+inline bool async_inv = false;
 
 /// The pages wholly inside [addr, addr + size): unmarked
 inline void Clear(PAddr addr, u32 size) {

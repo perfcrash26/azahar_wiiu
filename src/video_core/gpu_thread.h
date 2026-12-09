@@ -19,6 +19,8 @@ class FeatureKeys;
 
 #include <atomic>
 #include <functional>
+#include <span>
+#include <vector>
 #include "common/common_types.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
 
@@ -99,6 +101,17 @@ void DrawEnd();
 bool CopyBeforeWrite(PAddr start, PAddr end, const u8* (*source)(void* ctx, PAddr), void* ctx);
 /// vtxguard: whether any queued or running item still has read ranges (emulation thread)
 bool HasUnfinishedReads();
+/// asyncinv: the CPU is about to write FCRAM page `page` (4 KB at src) while GPU work is queued;
+/// items queued so far read this copy when they upload surfaces from the page (emulation thread)
+void SnapshotPage(PAddr page, const u8* src);
+extern std::atomic<bool> g_snaps_live;
+/// GPU thread: [addr, addr + src.size()) as the running item must see it. False when no snapshot
+/// applies; otherwise `out` holds the patched copy
+bool PatchFromSnapshots(PAddr addr, std::span<const u8> src, std::vector<u8>& out);
+/// asyncinv race check (GPU thread): a snapshot applies to the range for the running item; g_snap_misses counts
+/// GPU reads that bypassed the snapshots (software transfer fallbacks), logged in the ASYNCINV line
+bool SnapshotApplies(PAddr addr, u32 size);
+extern std::atomic<u32> g_snap_misses;
 /// The GPU thread's copy of addr for the item it is running, or nullptr (any thread)
 u8* OverlayPointer(PAddr addr);
 extern std::atomic<bool> g_overlay_live; // the running item has copies

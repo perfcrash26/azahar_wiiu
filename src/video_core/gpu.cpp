@@ -699,6 +699,8 @@ void GPU::MemoryTransfer() {
     if (config.is_texture_copy) {
         const bool copy_hw = impl->rasterizer->AccelerateTextureCopy(config);
         if (!copy_hw) {
+            if (GpuThread::SnapshotApplies(config.GetPhysicalInputAddress(), config.texture_copy.size * 2)) [[unlikely]]
+                GpuThread::g_snap_misses.fetch_add(1, std::memory_order_relaxed);
             impl->sw_blitter->TextureCopy(config);
         }
         if (XferLog())
@@ -715,6 +717,9 @@ void GPU::MemoryTransfer() {
                                                            config.input_height)) {
             const bool xfer_hw = impl->rasterizer->AccelerateDisplayTransfer(config);
             if (!xfer_hw) {
+                if (GpuThread::SnapshotApplies(config.GetPhysicalInputAddress(),
+                                               config.input_width * config.input_height * 4)) [[unlikely]]
+                    GpuThread::g_snap_misses.fetch_add(1, std::memory_order_relaxed);
                 impl->sw_blitter->DisplayTransfer(config);
             }
             if (XferLog())

@@ -2,7 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include <bit>
+#include <vector>
 #include <array>
 #include <chrono>
 #include <atomic>
@@ -509,6 +511,55 @@ public:
         return needs;
     }
 
+    /// asyncinv: pages whose invalidation was queued, with the item sequence number (dedupe)
+    std::array<std::pair<VAddr, u64>, 8> async_recent{};
+    u32 async_next = 0;
+    u64 async_pushed = 0, async_deduped = 0, async_snapped = 0;
+
+    /// invlog=1: CPU accesses that waited for the GPU thread (RunSync, site 4), per 4 KB page and
+    /// mode, with the guest PC and whether the write map says the GPU may write the page
+    void InvLog(VAddr start, u32 size, u32 mode, u64 us) {
+        struct Entry {
+            u32 page, mode, pc, count, bytes, gpu_may_write;
+            u64 us;
+        };
+        static std::vector<Entry> entries;
+        static auto last = std::chrono::steady_clock::now();
+        static u64 total_us = 0, total = 0;
+        const u32 page = start & ~CITRA_PAGE_MASK;
+        const bool may = ReadNeedsGpu(start, size);
+        total++;
+        total_us += us;
+        auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) {
+            return e.page == page && e.mode == mode;
+        });
+        if (it == entries.end()) {
+            entries.push_back({page, mode, 0, 0, 0, 0, 0});
+            it = entries.end() - 1;
+        }
+        it->count++;
+        it->bytes += size;
+        it->us += us;
+        it->gpu_may_write += may;
+        it->pc = GetPC();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(5))
+            return;
+        std::sort(entries.begin(), entries.end(),
+                  [](const Entry& a, const Entry& b) { return a.us != b.us ? a.us > b.us : a.count > b.count; });
+        std::string text;
+        for (size_t i = 0; i < entries.size() && i < 16; i++) {
+            const Entry& e = entries[i];
+            text += fmt::format(" {:08x}/m{} n={} B={} us={} gpuw={} pc={:08x};", e.page, e.mode,
+                                e.count, e.bytes, e.us, e.gpu_may_write, e.pc);
+        }
+        LOG_INFO(HW_Memory, "INVLOG per 5 s: {} syncs {} ms, {} pages:{}", total, total_us / 1000,
+                 entries.size(), text);
+        entries.clear();
+        total = total_us = 0;
+        last = now;
+    }
+
     void RasterizerFlushVirtualRegion(VAddr start, u32 size, FlushMode mode) {
         // P3: the rasterizer cache belongs to the GPU thread; wait for it to get here
         if (VideoCore::GpuThread::Enabled() && !VideoCore::GpuThread::OnGpuThread()) {
@@ -533,6 +584,61 @@ public:
                 };
                 clear(LINEAR_HEAP_VADDR, LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
                 clear(NEW_LINEAR_HEAP_VADDR, NEW_LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
+                return;
+            }
+            if (mode == FlushMode::Invalidate && VideoCore::GpuWriteMap::async_inv &&
+                !ReadNeedsGpu(start, size)) {
+                // asyncinv: the GPU never writes these pages (write map), so no dirty surface
+                // can be lost; the queued invalidation runs after the work queued before it, as
+                // RunSync's would, but the CPU doesn't wait. Whole pages, one item per page
+                // until other work is queued (Pokemon OR: ~1,000 byte writes per 5 s on two pages)
+                const VAddr ps = start & ~CITRA_PAGE_MASK;
+                const VAddr pe = (start + size + CITRA_PAGE_MASK) & ~CITRA_PAGE_MASK;
+                const u64 last = VideoCore::GpuThread::NextSeq() - 1;
+                for (const auto& [page, seq] : async_recent)
+                    if (page == ps && seq == last && pe - ps == CITRA_PAGE_SIZE) {
+                        async_deduped++;
+                        return;
+                    }
+                // Items still queued read the pages as they were (surface uploads: PatchFromSnapshots)
+                if (VideoCore::GpuThread::Completed() < last) {
+                    for (VAddr p = ps; p < pe; p += CITRA_PAGE_SIZE) {
+                        PAddr pa = 0;
+                        if (p >= LINEAR_HEAP_VADDR && p < LINEAR_HEAP_VADDR_END)
+                            pa = FCRAM_PADDR + (p - LINEAR_HEAP_VADDR);
+                        else if (p >= NEW_LINEAR_HEAP_VADDR && p < NEW_LINEAR_HEAP_VADDR_END)
+                            pa = FCRAM_PADDR + (p - NEW_LINEAR_HEAP_VADDR);
+                        if (pa)
+                            VideoCore::GpuThread::SnapshotPage(pa, GetPointerForRasterizerCache(p));
+                    }
+                    async_snapped++;
+                }
+                VideoCore::GpuThread::Push(
+                    [this, ps, pe] { RasterizerFlushVirtualRegion(ps, pe - ps, FlushMode::Invalidate); });
+                async_recent[async_next++ % async_recent.size()] = {ps, last + 1};
+                async_pushed++;
+                if (VideoCore::GpuWriteMap::inv_log) [[unlikely]]
+                    InvLog(start, size, 9, 0); // pa34 (bet R): which CPU writes queue invalidations (mode 9 = async)
+                if (VideoCore::GpuWriteMap::inv_log) [[unlikely]] {
+                    static auto t = std::chrono::steady_clock::now();
+                    if (std::chrono::steady_clock::now() - t > std::chrono::seconds(5)) {
+                        LOG_INFO(HW_Memory, "ASYNCINV per 5 s: {} queued ({} with snapshots), {} deduped; sw transfers reading snapshotted pages {}",
+                                 async_pushed, async_snapped, async_deduped,
+                                 VideoCore::GpuThread::g_snap_misses.exchange(0));
+                        async_pushed = async_deduped = async_snapped = 0;
+                        t = std::chrono::steady_clock::now();
+                    }
+                }
+                return;
+            }
+            if (VideoCore::GpuWriteMap::inv_log) [[unlikely]] {
+                const auto t0 = std::chrono::steady_clock::now();
+                VideoCore::GpuThread::RunSync(
+                    [&] { RasterizerFlushVirtualRegion(start, size, mode); }, 4);
+                InvLog(start, size, static_cast<u32>(mode),
+                       static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                            std::chrono::steady_clock::now() - t0)
+                                            .count()));
                 return;
             }
             VideoCore::GpuThread::RunSync([&] { RasterizerFlushVirtualRegion(start, size, mode); }, 4);

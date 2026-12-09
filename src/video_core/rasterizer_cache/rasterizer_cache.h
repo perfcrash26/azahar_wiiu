@@ -10,6 +10,7 @@
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
 #include "common/wiiu_perf.h"
+#include "video_core/gpu_thread.h"
 #include "video_core/gpu_write_map.h"
 #include "video_core/wiiu_meas.h"
 #include "common/alignment.h"
@@ -1086,7 +1087,13 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         return;
     }
 
-    const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    std::span<u8> upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    // asyncinv: an item queued before a CPU write reads the pages as they were then
+    static std::vector<u8> patched;
+    if (VideoCore::GpuThread::g_snaps_live.load(std::memory_order_acquire)) [[unlikely]] {
+        if (VideoCore::GpuThread::PatchFromSnapshots(load_info.addr, upload_data, patched))
+            upload_data = patched;
+    }
     if constexpr (requires { runtime.DecodeEtcOnGpu(surface, Common::Rectangle<u32>{}, 0u, 0u,
                                                       false, std::span<const u8>{}); }) {
         // etcgpu: compressed level-0 tiles go to the GPU as they are (no CPU decode or copy)
