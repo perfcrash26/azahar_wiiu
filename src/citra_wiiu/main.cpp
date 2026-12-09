@@ -733,11 +733,14 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         AudioCore::g_dsp_async = KeyOn("dspasync", true);
         AudioCore::g_dsp_inline = KeyOn("dspinline", false); // BB4 A/B
         AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
+        Memory::g_dsp_log = KeyOn("dspjoinlog", false);     // pa26: what triggers each dspasync join
         Service::GSP::g_irq_extra_ns = 1000ull * std::strtoull(Key("irqdelay", "0").c_str(), nullptr, 10); // pa32 bet G
         // pa7/pa8: AX (and its interrupt thread) on core 0, off the GPU thread's core: MK7 +5.1..5.9%,
         // NSMB2 -1.2%, exact, no playback underruns. axcore=2: as before
         AudioCore::g_ax_core = static_cast<int>(std::strtol(Key("axcore", "0").c_str(), nullptr, 10));
         AudioCore::g_dsp_prio = static_cast<int>(std::strtol(Key("dspprio", "15").c_str(), nullptr, 10)); // pa8 A/B
+        AudioCore::g_dsp_early = static_cast<int>(std::strtol(Key("dspearly", "0").c_str(), nullptr, 10)); // pa28 design B
+        AudioCore::g_dsp_dbuf = KeyOn("dspdbuf", true); // design D: double-buffered results (timing change)
         if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
             RingBench::Run();
         if (KeyOn("fmprobe", false)) // R1: misaligned byte-reversed accesses (alignment check removal)

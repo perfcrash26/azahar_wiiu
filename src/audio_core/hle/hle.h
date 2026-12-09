@@ -34,6 +34,12 @@ extern bool g_dsp_inline;
 extern bool g_dsp_spin;
 /// dspprio=<n>: the core-0 worker's OS priority (default 15; AX's interrupt thread is 14)
 extern int g_dsp_prio;
+/// dspearly=N (design B, timing change): post each async DSP frame N% of a frame period before its tick
+extern int g_dsp_early;
+/// dspdbuf (design D, timing change approved 2026-12-06; with dspasync): the async frame reads a snapshot of
+/// its inputs and its results are published at the next tick (one audio frame later), so guest accesses to the
+/// DSP shared memory never wait for the worker
+extern bool g_dsp_dbuf;
 /// Emulation thread: waits for an audio frame in flight (before reading the audio hash)
 void DspSync();
 

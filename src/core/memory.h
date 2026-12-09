@@ -28,6 +28,12 @@ class DspInterface;
 
 namespace Memory {
 
+/// dspjoinlog=1 (diagnostic): the guest access that hit the DSP trap, set right before the join
+/// (offset in DSP RAM, kind 0 read 1 write 2 pointer 3 block read 4 block write, guest PC)
+inline bool g_dsp_log = false;
+inline u32 g_dsp_trap_off = 0, g_dsp_trap_pc = 0;
+inline u8 g_dsp_trap_kind = 0;
+
 /**
  * Page size used by the ARM architecture. This is the smallest granularity with which memory can
  * be mapped.

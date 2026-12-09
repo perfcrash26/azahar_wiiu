@@ -136,9 +136,15 @@ public:
     bool dsp_trapped = false;
     void (*dsp_join)(void*) = nullptr;
     void* dsp_join_ctx = nullptr;
-    bool DspTrapHit(VAddr vaddr) {
+    // kind (dspjoinlog): 0 read, 1 write, 2 pointer, 3 block read, 4 block write
+    bool DspTrapHit(VAddr vaddr, u8 kind = 0) {
         if (!dsp_trapped || vaddr < DspTrapBegin || vaddr >= DspTrapEnd)
             return false;
+        if (g_dsp_log) [[unlikely]] {
+            g_dsp_trap_off = vaddr - DSP_RAM_VADDR;
+            g_dsp_trap_kind = kind;
+            g_dsp_trap_pc = GetPC();
+        }
         dsp_join(dsp_join_ctx); // calls DspTrap(false)
         return true;
     }
@@ -378,7 +384,7 @@ public:
             }
             case PageType::Memory: {
                 if (!page_table.pointers[page_index])
-                    DspTrapHit(current_vaddr);
+                    DspTrapHit(current_vaddr, 3);
                 DEBUG_ASSERT(page_table.pointers[page_index]);
 
                 const u8* src_ptr = page_table.pointers[page_index] + page_offset;
@@ -439,7 +445,7 @@ public:
             }
             case PageType::Memory: {
                 if (!page_table.pointers[page_index])
-                    DspTrapHit(current_vaddr);
+                    DspTrapHit(current_vaddr, 4);
                 DEBUG_ASSERT(page_table.pointers[page_index]);
 
                 u8* dest_ptr = page_table.pointers[page_index] + page_offset;
@@ -1092,7 +1098,7 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
         (void)UnmappedAccess<T>(vaddr, data, false);
         return;
     case PageType::Memory:
-        if (impl->DspTrapHit(vaddr)) {
+        if (impl->DspTrapHit(vaddr, 1)) {
             Write<T>(page_table, vaddr, data);
             return;
         }
@@ -1162,7 +1168,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         (void)UnmappedAccess<T>(vaddr, data, false);
         return true;
     case PageType::Memory:
-        if (impl->DspTrapHit(vaddr))
+        if (impl->DspTrapHit(vaddr, 1))
             return WriteExclusive<T>(vaddr, data, expected);
         ASSERT_MSG(false, "Mapped memory page without a pointer @ {:08X}", vaddr);
         return true;
@@ -1242,7 +1248,7 @@ u8* MemorySystem::GetPointer(const VAddr vaddr) {
         return GetPointerForRasterizerCache(vaddr);
     }
 
-    if (impl->DspTrapHit(vaddr))
+    if (impl->DspTrapHit(vaddr, 2))
         return static_cast<u8*>(impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS]) +
                (vaddr & CITRA_PAGE_MASK);
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x} at PC 0x{:08X}", vaddr, impl->GetPC());
@@ -1262,7 +1268,7 @@ const u8* MemorySystem::GetPointer(const VAddr vaddr) const {
         return GetPointerForRasterizerCache(vaddr);
     }
 
-    if (impl->DspTrapHit(vaddr))
+    if (impl->DspTrapHit(vaddr, 2))
         return static_cast<u8*>(impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS]) +
                (vaddr & CITRA_PAGE_MASK);
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x}", vaddr);
@@ -1653,7 +1659,7 @@ void MemorySystem::ZeroBlock(const Kernel::Process& process, const VAddr dest_ad
         }
         case PageType::Memory: {
             if (!page_table.pointers[page_index])
-                impl->DspTrapHit(current_vaddr);
+                impl->DspTrapHit(current_vaddr, 4);
             DEBUG_ASSERT(page_table.pointers[page_index]);
 
             u8* dest_ptr = page_table.pointers[page_index] + page_offset;
@@ -1715,7 +1721,7 @@ void MemorySystem::CopyBlock(const Kernel::Process& dest_process,
         }
         case PageType::Memory: {
             if (!page_table.pointers[page_index])
-                impl->DspTrapHit(current_vaddr);
+                impl->DspTrapHit(current_vaddr, 3);
             DEBUG_ASSERT(page_table.pointers[page_index]);
             const u8* src_ptr = page_table.pointers[page_index] + page_offset;
             WriteBlock(dest_process, dest_addr, src_ptr, copy_amount);

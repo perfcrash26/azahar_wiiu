@@ -6,6 +6,9 @@
 #include <chrono>
 #include <algorithm>
 #include <condition_variable>
+#include <cstddef>
+#include <string>
+#include <vector>
 #include <mutex>
 #include <thread>
 #ifdef __WIIU__
@@ -45,6 +48,8 @@ bool g_dsp_async = false;
 bool g_dsp_inline = false;
 bool g_dsp_spin = false;
 int g_dsp_prio = 15; // dspprio (pa8): the core-0 worker's priority (AX's interrupt thread is 14)
+int g_dsp_early = 0; // dspearly=N (pa28, design B): post each async DSP frame N% of a frame period before its tick
+bool g_dsp_dbuf = false; // dspdbuf (design D): double-buffered results, one audio frame of result latency
 
 DspHle::DspHle(Core::System& system) : DspHle(system, system.Memory(), system.CoreTiming()) {}
 
@@ -92,6 +97,13 @@ private:
     HLE::SharedMemory& WriteRegion();
 
     StereoFrame16 GenerateCurrentFrame();
+    StereoFrame16 GenerateFrame(HLE::SharedMemory& read, HLE::SharedMemory& write);
+    /// The frame a worker/inline join runs: dspdbuf frames read and write the shadow copies
+    StereoFrame16 RunPostedFrame();
+    /// dspdbuf: the inputs snapshot and the guest-visible side effects of reading them (dirty flags)
+    void SnapshotInputs(HLE::SharedMemory& read);
+    /// dspdbuf: the last frame's results into the region it was posted for
+    void PublishResults();
     bool Tick();
     void AudioTickCallback(s64 cycles_late);
 
@@ -99,6 +111,13 @@ public:
     // dspasync (see g_dsp_async). Join: emulation thread, waits for the frame in flight
     enum class JoinCause { Tick, Memory, Service, Sync, Count };
     void Join(JoinCause cause);
+    /// dspjoinlog=1: what triggered each memory join (see LogJoin), logged per 5 s
+    void LogJoin(bool was_done, u64 since_post_us, u64 wait_us);
+    std::size_t post_write_region = 0;
+    /// dspdbuf: the frame in flight is not visible before the next tick (vblank hash reads need no join)
+    bool DbufInFlight() const {
+        return pending && dbuf_job;
+    }
     void JoinConst(JoinCause cause) const {
         const_cast<Impl*>(this)->Join(cause);
     }
@@ -110,6 +129,22 @@ private:
     Memory::MemorySystem& memory_system;
     bool async = false;
     bool pending = false; // emulation thread: a frame is in flight, the trap is on
+    // dspdbuf (design D): the frame in flight reads a snapshot of its inputs (shadow_in) and writes
+    // its results to shadow_out; they are published into the guest region at the next tick (one
+    // audio frame of result latency), so guest accesses to the DSP memory never wait (no trap)
+    bool dbuf_job = false;    // the posted frame is a dspdbuf frame
+    bool pub_pending = false; // shadow_out holds results not yet published
+    std::size_t pub_region = 0;
+    std::unique_ptr<HLE::SharedMemory> shadow_in, shadow_out;
+    StereoFrame16 shadow_frame{}; // dspdbuf: the frame's output, sent to the sink (and the audio hash) at publish
+    /// The posted frame's output: to the sink now, or (dspdbuf) at the next tick with its results
+    void FinishFrame(StereoFrame16&& frame) {
+        if (dbuf_job)
+            shadow_frame = std::move(frame);
+        else
+            parent.OutputFrame(std::move(frame));
+    }
+    u64 dbuf_publishes = 0;
     std::mutex job_mutex;
     std::condition_variable job_cv, done_cv;
     bool job_go = false, job_done = true, job_quit = false;
@@ -154,6 +189,9 @@ private:
     DspHle& parent;
     Core::Timing& core_timing;
     Core::TimingEventType* tick_event{};
+    Core::TimingEventType* early_event{}; // dspearly: posts the frame ahead of the tick
+    bool posted_early = false;
+    void EarlyCallback();
 
     std::unique_ptr<HLE::DecoderBase> aac_decoder{};
 
@@ -162,6 +200,8 @@ private:
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
         Join(JoinCause::Sync);
+        if (pub_pending) // dspdbuf: a state holds the results in guest memory (none pending after a load)
+            PublishResults();
         ar& boost::serialization::make_binary_object(backup_dsp_memory.raw_memory.data(),
                                                      backup_dsp_memory.raw_memory.size());
         ar & dsp_state;
@@ -187,6 +227,8 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
         core_timing.RegisterEvent("AudioCore::DspHle::tick_event", [this](u64, s64 cycles_late) {
             this->AudioTickCallback(cycles_late);
         });
+    early_event = core_timing.RegisterEvent("AudioCore::DspHle::early_event",
+                                            [this](u64, s64) { this->EarlyCallback(); });
     core_timing.ScheduleEvent(audio_frame_ticks, tick_event);
     if (g_dsp_async)
         StartWorker();
@@ -195,6 +237,7 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
 DspHle::Impl::~Impl() {
     StopWorker();
     core_timing.UnscheduleEvent(tick_event, 0);
+    core_timing.UnscheduleEvent(early_event, 0);
 }
 
 namespace {
@@ -259,8 +302,8 @@ void DspHle::Impl::WorkerLoop() {
                                           .count());
         pickups++;
         lock.unlock();
-        StereoFrame16 frame = GenerateCurrentFrame();
-        parent.OutputFrame(std::move(frame));
+        StereoFrame16 frame = RunPostedFrame();
+        FinishFrame(std::move(frame));
         lock.lock();
         job_done = true;
         job_done_flag.store(true, std::memory_order_release);
@@ -274,14 +317,16 @@ void DspHle::Impl::Join(JoinCause cause) {
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Dsp);
     joins[static_cast<std::size_t>(cause)]++;
     const auto w0 = std::chrono::steady_clock::now();
+    const bool log_join = Memory::g_dsp_log && cause == JoinCause::Memory;
+    const bool was_done = job_done_flag.load(std::memory_order_acquire);
     {
         std::unique_lock lock{job_mutex};
         if (g_dsp_inline && job_go) {
             // dspinline: the worker hasn't picked the frame up yet: run it here (no wake-up wait)
             job_go = false;
             lock.unlock();
-            StereoFrame16 frame = GenerateCurrentFrame();
-            parent.OutputFrame(std::move(frame));
+            StereoFrame16 frame = RunPostedFrame();
+            FinishFrame(std::move(frame));
             lock.lock();
             job_done = true;
             job_done_flag.store(true, std::memory_order_release);
@@ -301,8 +346,106 @@ void DspHle::Impl::Join(JoinCause cause) {
     wait_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                     std::chrono::steady_clock::now() - w0)
                                     .count());
+    if (log_join) [[unlikely]] {
+        const auto now = std::chrono::steady_clock::now();
+        LogJoin(was_done,
+                static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(w0 - job_posted).count()),
+                static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(now - w0).count()));
+    }
     pending = false;
     memory_system.DspTrap(false);
+}
+
+void DspHle::Impl::LogJoin(bool was_done, u64 since_post_us, u64 wait_us) {
+    using HLE::SharedMemory;
+    struct Field {
+        const char* name;
+        std::size_t off;
+    };
+    static const Field fields[] = {
+        {"dsp_status", offsetof(SharedMemory, dsp_status)},
+        {"dsp_debug", offsetof(SharedMemory, dsp_debug)},
+        {"final_samples", offsetof(SharedMemory, final_samples)},
+        {"source_statuses", offsetof(SharedMemory, source_statuses)},
+        {"compressor", offsetof(SharedMemory, compressor)},
+        {"dsp_configuration", offsetof(SharedMemory, dsp_configuration)},
+        {"intermediate_mix", offsetof(SharedMemory, intermediate_mix_samples)},
+        {"source_configurations", offsetof(SharedMemory, source_configurations)},
+        {"adpcm_coefficients", offsetof(SharedMemory, adpcm_coefficients)},
+        {"unknown10+", offsetof(SharedMemory, unknown10)},
+        {"frame_counter", offsetof(SharedMemory, frame_counter)}, // the last member
+    };
+    constexpr std::size_t NF = sizeof(fields) / sizeof(fields[0]);
+    // key: region (0 = the one this frame writes, 1 = the other, 2 = outside both) x field x kind
+    struct Stat {
+        u32 n = 0, done = 0;
+        u64 wait_us = 0;
+    };
+    static Stat stats[3][NF + 1][5];
+    static u32 since_hist[6]; // <50, <100, <200, <500, <1000, more us after the post
+    static std::vector<std::pair<u32, u32>> pcs; // guest pc -> joins
+    static u32 total = 0;
+    static auto last = std::chrono::steady_clock::now();
+
+    const u8* const base = dsp_memory->raw_memory.data();
+    const std::size_t r0 = reinterpret_cast<const u8*>(&dsp_memory->regions.region_0) - base;
+    const std::size_t r1 = reinterpret_cast<const u8*>(&dsp_memory->regions.region_1) - base;
+    const std::size_t off = Memory::g_dsp_trap_off;
+    std::size_t region = 2, in = 0;
+    if (off >= r0 && off < r0 + sizeof(SharedMemory)) {
+        region = post_write_region == 0 ? 0 : 1;
+        in = off - r0;
+    } else if (off >= r1 && off < r1 + sizeof(SharedMemory)) {
+        region = post_write_region == 1 ? 0 : 1;
+        in = off - r1;
+    }
+    std::size_t f = NF;
+    if (region != 2)
+        for (std::size_t i = 0; i < NF; i++)
+            if (in >= fields[i].off && (i + 1 == NF || in < fields[i + 1].off))
+                f = i; // fields are in offset order
+    Stat& s = stats[region][f][std::min<u8>(Memory::g_dsp_trap_kind, 4)];
+    s.n++;
+    s.done += was_done;
+    s.wait_us += wait_us;
+    since_hist[since_post_us < 50 ? 0 : since_post_us < 100 ? 1 : since_post_us < 200 ? 2 : since_post_us < 500 ? 3 : since_post_us < 1000 ? 4 : 5]++;
+    total++;
+    const u32 pc = Memory::g_dsp_trap_pc;
+    auto it = std::find_if(pcs.begin(), pcs.end(), [pc](const auto& p) { return p.first == pc; });
+    if (it != pcs.end())
+        it->second++;
+    else if (pcs.size() < 256)
+        pcs.emplace_back(pc, 1);
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(5))
+        return;
+    last = now;
+    static const char* const kinds[5] = {"read", "write", "ptr", "blockread", "blockwrite"};
+    static const char* const regions[3] = {"W", "R", "out"};
+    std::string text;
+    for (std::size_t r = 0; r < 3; r++)
+        for (std::size_t i = 0; i <= NF; i++)
+            for (std::size_t k = 0; k < 5; k++) {
+                Stat& t = stats[r][i][k];
+                if (!t.n)
+                    continue;
+                text += fmt::format(" {}:{}:{}={}x(done {}, wait {} us)", regions[r], i < NF ? fields[i].name : "other",
+                                    kinds[k], t.n, t.done, t.wait_us / t.n);
+                t = {};
+            }
+    std::sort(pcs.begin(), pcs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string pc_text;
+    for (std::size_t i = 0; i < pcs.size() && i < 8; i++)
+        pc_text += fmt::format(" {:08x}:{}", pcs[i].first, pcs[i].second);
+    LOG_INFO(Audio_DSP,
+             "DSPJOIN per 5 s: {} memory joins (region W = written by the frame);{}; after the post <50us {} <100 {} "
+             "<200 {} <500 {} <1000 {} more {}; guest pcs:{}",
+             total, text, since_hist[0], since_hist[1], since_hist[2], since_hist[3], since_hist[4], since_hist[5],
+             pc_text);
+    total = 0;
+    std::fill(std::begin(since_hist), std::end(since_hist), 0);
+    pcs.clear();
 }
 
 DspState DspHle::Impl::GetDspState() const {
@@ -577,9 +720,43 @@ HLE::SharedMemory& DspHle::Impl::WriteRegion() {
 }
 
 StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
-    HLE::SharedMemory& read = ReadRegion();
-    HLE::SharedMemory& write = WriteRegion();
+    return GenerateFrame(ReadRegion(), WriteRegion());
+}
 
+StereoFrame16 DspHle::Impl::RunPostedFrame() {
+    return dbuf_job ? GenerateFrame(*shadow_in, *shadow_out) : GenerateCurrentFrame();
+}
+
+void DspHle::Impl::SnapshotInputs(HLE::SharedMemory& read) {
+    // What GenerateFrame reads from the read region
+    shadow_in->source_configurations = read.source_configurations;
+    shadow_in->adpcm_coefficients = read.adpcm_coefficients;
+    shadow_in->dsp_configuration = read.dsp_configuration;
+    shadow_in->intermediate_mix_samples = read.intermediate_mix_samples;
+    // ... and what it writes back there: Source::ParseConfig / Mixers::ParseConfig consume the dirty
+    // flags (dirty_raw = 0 always; buffers_dirty = 0 when the buffer queue was dirty). Done here, at the
+    // tick, as the synchronous frame would.
+    for (auto& c : read.source_configurations.config) {
+        if (c.dirty_raw && c.buffer_queue_dirty)
+            c.buffers_dirty = 0;
+        c.dirty_raw = 0;
+    }
+    read.dsp_configuration.dirty_raw = 0;
+}
+
+void DspHle::Impl::PublishResults() {
+    HLE::SharedMemory& write =
+        pub_region == 0 ? dsp_memory->regions.region_0 : dsp_memory->regions.region_1;
+    write.source_statuses = shadow_out->source_statuses;
+    write.dsp_status = shadow_out->dsp_status;
+    write.intermediate_mix_samples = shadow_out->intermediate_mix_samples;
+    write.final_samples = shadow_out->final_samples;
+    pub_pending = false;
+    parent.OutputFrame(std::move(shadow_frame)); // (emulation thread: the audio hash stays per tick)
+    dbuf_publishes++;
+}
+
+StereoFrame16 DspHle::Impl::GenerateFrame(HLE::SharedMemory& read, HLE::SharedMemory& write) {
     std::array<QuadFrame32, 3> intermediate_mixes = {};
 
     // BB4 measurement: steady_clock time per part of the frame (sources, mixes, final mixers, output)
@@ -638,7 +815,25 @@ bool DspHle::Impl::Tick() {
         if (async) {
             // The guest sees the frame's results exactly as before: until the join, every access
             // to the shared memory (and every DSP call) waits for it
-            memory_system.DspTrap(true);
+            post_write_region = CurrentRegionIndex() != 0 ? 0 : 1; // the region this frame writes
+            dbuf_job = g_dsp_dbuf;
+            if (dbuf_job) {
+                // dspdbuf: the previous frame (joined at this tick) becomes visible now; this one
+                // runs on a snapshot and stays invisible until the next tick: no trap
+                if (!shadow_in) {
+                    shadow_in = std::make_unique<HLE::SharedMemory>();
+                    shadow_out = std::make_unique<HLE::SharedMemory>();
+                }
+                if (pub_pending)
+                    PublishResults();
+                SnapshotInputs(ReadRegion());
+                // (the synchronous frame overwrites these in place; start from the region's values)
+                shadow_out->intermediate_mix_samples = WriteRegion().intermediate_mix_samples;
+                pub_region = post_write_region;
+                pub_pending = true;
+            } else {
+                memory_system.DspTrap(true);
+            }
             {
                 std::scoped_lock lock{job_mutex};
                 job_done = false;
@@ -650,8 +845,8 @@ bool DspHle::Impl::Tick() {
             pending = true;
             if (++async_ticks % 400 == 0) // ~2 s of emulated audio
                 LOG_INFO(Audio_DSP,
-                         "dspasync: {} frames, joins tick {} memory {} service {} sync {}, waited {}",
-                         async_ticks, joins[0], joins[1], joins[2], joins[3], async_waits);
+                         "dspasync: {} frames, joins tick {} memory {} service {} sync {}, waited {}, dbuf publishes {}",
+                         async_ticks, joins[0], joins[1], joins[2], joins[3], async_waits, dbuf_publishes);
             if (async_ticks % 400 == 0) {
                 const u64 j = joins[0] + joins[1] + joins[2] + joins[3];
                 LOG_INFO(Audio_DSP,
@@ -684,11 +879,28 @@ bool DspHle::Impl::Tick() {
     return is_on;
 }
 
-void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
+void DspHle::Impl::EarlyCallback() {
+    // dspearly (design B): the frame is computed from the shared memory as it is now, a fraction of a
+    // frame before its tick, so the worker is usually done when the game reads the results after the
+    // interrupt. A game write in that last fraction lands in the next frame (the timing change).
+    if (!async || g_dsp_dbuf || GetDspState() != DspState::On) // (dspdbuf: always at the tick)
+        return;
     Join(JoinCause::Tick);
-    if (Tick()) {
-        // TODO(merry): Signal all the other interrupts as appropriate.
-        interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+    Tick();
+    posted_early = true;
+}
+
+void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
+    if (posted_early) {
+        posted_early = false;
+        if (GetDspState() == DspState::On)
+            interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+    } else {
+        Join(JoinCause::Tick);
+        if (Tick()) {
+            // TODO(merry): Signal all the other interrupts as appropriate.
+            interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+        }
     }
 
     // Reschedule recurrent event
@@ -699,6 +911,11 @@ void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
             : 1.0;
     s64 adjusted_ticks = static_cast<s64>(audio_frame_ticks / time_scale - cycles_late);
     core_timing.ScheduleEvent(adjusted_ticks, tick_event);
+    if (async && g_dsp_early > 0 && g_dsp_early < 100) {
+        const s64 lead = static_cast<s64>(audio_frame_ticks / time_scale * g_dsp_early / 100);
+        if (adjusted_ticks > lead)
+            core_timing.ScheduleEvent(adjusted_ticks - lead, early_event);
+    }
 }
 
 DspHle::DspHle(Core::System& system, Memory::MemorySystem& memory, Core::Timing& timing)
@@ -758,7 +975,8 @@ void DspHle::UnloadComponent() {
 }
 
 void DspSync() {
-    if (g_async_impl)
+    // (dspdbuf: the frame in flight reaches the sink and the hash at the next tick, not this vblank)
+    if (g_async_impl && !g_async_impl->DbufInFlight())
         g_async_impl->Join(DspHle::Impl::JoinCause::Sync);
 }
 
