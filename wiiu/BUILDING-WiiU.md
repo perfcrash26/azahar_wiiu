@@ -23,7 +23,8 @@ The software renderer (`renderer=software`) and the plain interpreter (`jit=0`) 
 
 ## Build
 
-Builds run in Docker (devkitPro wut image) from the workspace root, with the repo at `projects/azahar_wiiu`.
+Builds run in Docker (devkitPro wut image) from the workspace root, with the repo at `projects/azahar_wiiu`. The Wii U
+frontend's sources are in `src/citra_wiiu/`; these docs are in `wiiu/` at the repo root.
 
 **Wii U** (`build-dev`, image `wut`):
 

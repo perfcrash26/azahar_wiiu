@@ -110,7 +110,7 @@ See [BUILDING-WiiU.md](BUILDING-WiiU.md).
 - **Wii U port & optimizations** — perfcrash26, with Claude (see below).
 
 Licences and notices for all of these: [THIRD-PARTY-NOTICES-WiiU.md](THIRD-PARTY-NOTICES-WiiU.md). This is an
-independent build, not supported by the Azahar project: see the disclaimer in [README.md](../../README.md).
+independent build, not supported by the Azahar project: see the disclaimer in [README.md](../README.md).
 
 ## Known issues
 
@@ -124,7 +124,7 @@ See [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md), by build, the latest first.
 - [DESIGN-WiiU.md](DESIGN-WiiU.md): what makes the Wii U build fast, and what's next
 - [BUILDING-WiiU.md](BUILDING-WiiU.md): building from source, SD card layout, test runs
 - [THIRD-PARTY-NOTICES-WiiU.md](THIRD-PARTY-NOTICES-WiiU.md): third-party code and its licences
-- [README-AZAHAR.md](../../README-AZAHAR.md): the original Azahar README (other platforms)
+- [README-AZAHAR.md](../README-AZAHAR.md): the original Azahar README (other platforms)
 
 ## AI / Claude Disclosure
 
