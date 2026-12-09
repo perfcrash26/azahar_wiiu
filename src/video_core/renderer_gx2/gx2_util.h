@@ -233,6 +233,10 @@ void SetTinyScissor(bool on);
 /// scissorlog=1: SCISSOR lines (PICA scissor mode/box, draw rect, viewport) on change
 void SetScissorLog(bool on);
 extern bool g_rt_flush; // rtflush: see NoteRendered (gx2_texture_runtime.h)
+// Bet 3 ceiling experiments (pa10; wrong output, timing only): uniskip = the PICA uniform block of
+// the previous draw is reused (no conversion / copy); funiskip = the same for the vertex/pixel data
+// blocks; lutskip = LUTs uploaded once; cpuvsskip = draws that would fall back to the CPU are dropped
+extern bool g_exp_uniskip, g_exp_funiskip, g_exp_lutskip, g_exp_cpuvsskip;
 /// lutsame (default on): LUT re-sends identical to the last written contents skip the GPU wait
 void SetLutSkipSame(bool on);
 

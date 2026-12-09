@@ -300,6 +300,7 @@ void EmuWindow_WiiU::DrawCpuScreenNative(int id, GX2Output::CpuTexture& texture,
 
 void EmuWindow_WiiU::PresentNative() {
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Present);
+    WiiUPerf::Spin(WiiUPerf::g_spin_c2_us); // pa16 sensitivity test
     const auto& layout = GetFramebufferLayout();
     const int top_id = static_cast<int>(VideoCore::ScreenId::TopLeft);
     const int bottom_id = static_cast<int>(VideoCore::ScreenId::Bottom);

@@ -7,6 +7,7 @@
 // Anything else ends the region and dyncom runs it.
 
 #include <algorithm>
+#include <array>
 #include <cstdarg>
 #include <cstdio>
 #include <cstddef>
@@ -14,12 +15,18 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <mutex>
+#include <set>
 #include <vector>
 #include <fmt/format.h>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/wiiu_fastmem.h"
+#if defined(__WIIU__)
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#endif
 #include "core/arm/dyncom/jit_ppc/code_memory.h"
 #include "common/wiiu_perf.h"
 #include "common/wiiu_home.h"
@@ -69,6 +76,10 @@ bool g_tier2 = false;
 u32 g_tier2_opt = 0x1eff;
 bool g_fptest = false;
 bool g_code_map = false;
+bool g_cat_map = false;
+bool g_hoist = false;
+u32 g_pad = 0;          // jitpad=N: N nops after each guest instruction (code-size sensitivity test)
+bool g_pad_skip = false; // jitpadskip=1: a branch over the pad (size without the executed nops)
 bool g_fast_ldm = false;
 bool g_ldst_count = false;
 bool g_fmcount = false;
@@ -105,6 +116,8 @@ HotSite g_nofast_queue[NoFastQueue];
 u32 g_nofast_queued = 0;
 volatile u32 g_fm_epoch = 0;
 u32 g_fm_flushes = 0;
+u32 g_fm_fault_ticks = 0;
+bool g_ledger_detail = false;
 std::unordered_set<u32> g_nofast; // guest PCs compiled with the checked path
 SiteTable* SiteTableFor(u32 addr) {
     for (auto& t : g_sites)
@@ -186,6 +199,14 @@ void SiteClear(const u32* code_start) {
 bool g_superblock = false;
 std::string g_dump;
 bool g_cold = false;
+u32 g_disp_count[2] = {}; // Bet A item 4: dispatcher hits, misses (jitcount)
+bool g_vfp_cold = false;
+bool g_thread_time = false;
+void (*g_thread_svc_hook)(u32 svc) = nullptr;
+void ThreadSvc(u32, u32 svc) {
+    if (g_thread_svc_hook)
+        g_thread_svc_hook(svc);
+}
 bool g_fwd = false;
 u32 g_fixed = 0;
 bool g_cached_branch = false;
@@ -239,6 +260,11 @@ int ClassOf(u32 inst) {
 }
 
 namespace {
+// jitcatmap: the sampler's classes are word categories (Compiler::WordCat order), then guest-state
+// loads/stores outside exits and in exits
+constexpr int CatClasses = 8;
+const char* const cat_class_names[CatClasses] = {"work",  "flags", "exit",       "address",
+                                                 "handback", "cond", "state-ldst", "exit-state"};
 const char* const class_names[ClsCount] = {"dp",   "dpimm", "mul",  "ldst",  "ldstx", "ldm",
                                            "b",    "bx",    "vfp",  "vldst", "vmov",  "swi",
                                            "cp15", "media", "misc", "uncond"};
@@ -263,12 +289,31 @@ struct CountRegion {
     u16 vfp_runs[4] = {}, vfp_kind[10] = {};
     u8 end_kind = 0; // EndKind: why the region ended (superblock potential)
     std::vector<std::pair<const u32*, const u32*>> slow;
+    // Bet A item 1: word categories from the emitter (pointer -> category from there on)
+    std::vector<std::pair<const u32*, u8>> cat_marks;
+    u16 n_spill = 0, n_evict = 0, n_first_load = 0, n_wb_store = 0, n_wb_calls = 0, n_carry_in = 0,
+        n_cond_cached = 0, n_cond_uncached = 0, n_cond_branch = 0; // Bet A items 3/5/8/9
+    std::vector<std::pair<u32, u32>> exits; // Bet A item 6: (exit counter id, target pc)
 };
 struct CountState {
     static constexpr u32 Max = 1u << 16;
     std::vector<CountRegion> regions;
     std::unique_ptr<u32[]> table{new u32[Max]()};
+    // Bet A item 6: a counter per direct exit (region -> known target), reset with the regions
+    static constexpr u32 ExitMax = 1u << 18;
+    std::unique_ptr<u32[]> exit_table{new u32[ExitMax]()};
+    u32 exit_next = 0;
 };
+extern bool g_bench_stamp;
+extern u32 g_bench_ts[2];
+namespace {
+// H1: mftb r0; g_bench_ts[k] = r0 (r0/r12 are free at a body entry and before an exit to C++)
+void BenchStamp(Emitter& e, int k) {
+    e.Emit(0x7C0C42E6); // mftb r0
+    e.LoadImm(R12, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&g_bench_ts[k])));
+    e.STW(R0, R12, 0);
+}
+} // namespace
 namespace {
 enum CountKind { KLookup, KAlign, KAccess, KStateLd, KStateSt, KOther, KCount };
 const char* const count_kind_names[KCount] = {"page lookup", "align", "access", "state ld",
@@ -276,6 +321,7 @@ const char* const count_kind_names[KCount] = {"page lookup", "align", "access", 
 struct Folded {
     u32 pc, n, words, loop, target0, target1;
     u64 entries;
+    u32 bytes = 0; // whole region code incl. inline slow paths (footprint)
 };
 // Why a region ended (jitcount, superblock sizing): unconditional direct B, BL (any direct call),
 // conditional direct B, indirect (BX, LDR/POP/MOV pc), SVC, 4 KB page end, unsupported
@@ -285,6 +331,14 @@ constexpr const char* EndNames[EndKinds] = {"B", "BL", "Bcond", "indirect", "svc
 struct CountTotals {
     u64 ends[EndKinds] = {}, end_arm[EndKinds] = {};
     u64 entries = 0, arm = 0, ppc = 0;
+    u64 lines_hot = 0, lines_packed = 0; // 32-byte lines holding executed words, vs those words packed
+    u64 cat_words[6][2] = {}; // Bet A item 1: executed words per category, [1] = guest-state ld/st
+    // Bet A items 3/5/8/9: per region run x compile-time counts (write-back: stores per exit path)
+    u64 spill = 0, evict = 0, first_load = 0, cond_cached = 0, cond_uncached = 0, cond_branch = 0,
+        carry_in = 0;
+    double wb_store = 0;
+    u64 state_lines = 0; // Bet A item 16: distinct 32-byte lines of ARMul_State a region run touches
+    std::unordered_map<u64, u64> edges; // Bet A item 6: (pc << 32 | target) -> direct exits taken
     u64 cls_arm[ClsCount] = {}, cls_ppc[ClsCount] = {};
     u64 kind[KCount] = {};
     u64 op[64 + 1024] = {};
@@ -569,6 +623,60 @@ void CountReport() {
              "JITCOUNT totals: region runs={} ARM executed={} PPC executed={} -> {:.1f} PPC per ARM, "
              "{:.1f} ARM per region run",
              t.entries, t.arm, t.ppc, double(t.ppc) / t.arm, double(t.arm) / std::max<u64>(t.entries, 1));
+    LOG_INFO(Core_ARM11,
+             "JITCOUNT code density: per region run {:.1f} cache lines hold its executed words, {:.1f} if packed "
+             "({:.0f}% more lines; inline slow paths and fallbacks between hot instructions)",
+             t.entries ? double(t.lines_hot) / t.entries : 0.0, t.entries ? double(t.lines_packed) / t.entries : 0.0,
+             t.lines_packed ? 100.0 * (double(t.lines_hot) / t.lines_packed - 1) : 0.0);
+    {
+        static const char* const names[6] = {"work", "flags", "exit", "address", "handback", "cond"};
+        u64 all = 0;
+        for (const auto& c : t.cat_words)
+            all += c[0] + c[1];
+        std::string line;
+        for (int k = 0; k < 6; k++)
+            line += fmt::format(" {} {:.1f}/{:.1f}", names[k],
+                                all ? 100.0 * (t.cat_words[k][0] + t.cat_words[k][1]) / all : 0.0,
+                                all ? 100.0 * t.cat_words[k][1] / all : 0.0);
+        LOG_INFO(Core_ARM11, "JITCOUNT words % (all/state ld-st):{}", line);
+    }
+    if (t.entries) {
+        const double e = double(t.entries), a = double(t.arm);
+        LOG_INFO(Core_ARM11,
+                 "JITCOUNT per run: 1st loads {:.2f}, exit stores {:.2f}, evict {:.2f} (spill {:.2f}), state lines "
+                 "{:.2f}; per 100 ARM: carry rd {:.2f}, cond cached {:.2f} uncached {:.2f}, cond br {:.2f}",
+                 t.first_load / e, t.wb_store / e, t.evict / e, t.spill / e, t.state_lines / e, 100 * t.carry_in / a,
+                 100 * t.cond_cached / a, 100 * t.cond_uncached / a, 100 * t.cond_branch / a);
+    }
+    if (!t.edges.empty() && t.entries) { // Bet A item 6: hot links and how chain-like the code is
+        std::vector<std::pair<u64, u64>> e;
+        std::unordered_map<u32, u64> best_in, all_in;
+        u64 direct = 0;
+        for (const auto& [k, n] : t.edges) {
+            e.emplace_back(n, k);
+            direct += n;
+            const u32 target = static_cast<u32>(k);
+            all_in[target] += n;
+            best_in[target] = std::max(best_in[target], n);
+        }
+        u64 best = 0;
+        for (const auto& [target, n] : best_in)
+            best += n;
+        std::sort(e.rbegin(), e.rend());
+        std::string line;
+        u64 top20 = 0;
+        for (std::size_t i = 0; i < e.size() && i < 20; i++) {
+            top20 += e[i].first;
+            if (i < 8)
+                line += fmt::format(" {:x}>{:x}:{:.1f}", static_cast<u32>(e[i].second >> 32),
+                                    static_cast<u32>(e[i].second), 100.0 * e[i].first / t.entries);
+        }
+        LOG_INFO(Core_ARM11,
+                 "JITCOUNT links: direct exits {:.0f}% of entries; top-20 links {:.1f}%; a target's most common "
+                 "predecessor {:.0f}% of its direct entries; top (% of entries):{}",
+                 100.0 * direct / t.entries, 100.0 * top20 / t.entries, direct ? 100.0 * best / direct : 0.0,
+                 line);
+    }
     std::string line, line2;
     for (int c = 0; c < ClsCount; c++)
         if (t.cls_arm[c] * 1000 >= t.arm)
@@ -690,7 +798,7 @@ void CountFallback(u32 pc, u32 why, u32 inst) {
     }
 }
 
-void Jit::CountFold() {
+void Jit::CountFold(bool keep) {
     if (!counts)
         return;
     auto& t = count_totals;
@@ -706,6 +814,55 @@ void Jit::CountFold() {
         for (int k = 0; k < ClsCount; k++) {
             t.cls_arm[k] += c * r.cls_n[k];
             t.cls_ppc[k] += c * r.cls_w[k];
+        }
+        { // density: lines with at least one non-slow word (the body as laid out) vs packed
+            u32 lines = 0;
+            std::uintptr_t last = ~std::uintptr_t{0};
+            std::size_t sj = 0;
+            for (const u32* w = r.body; w < r.end; w++) {
+                while (sj < r.slow.size() && w >= r.slow[sj].second)
+                    sj++;
+                if (sj < r.slow.size() && w >= r.slow[sj].first)
+                    continue;
+                const std::uintptr_t line = reinterpret_cast<std::uintptr_t>(w) >> 5;
+                if (line != last)
+                    lines++, last = line;
+            }
+            t.lines_hot += c * lines;
+            t.lines_packed += c * ((words + 7) / 8);
+        }
+        for (const auto& [id, target] : r.exits)
+            if (const u32 n = counts->exit_table[id])
+                t.edges[(u64{r.pc} << 32) | target] += n;
+        t.spill += c * r.n_spill, t.evict += c * r.n_evict, t.first_load += c * r.n_first_load;
+        t.cond_cached += c * r.n_cond_cached, t.cond_uncached += c * r.n_cond_uncached;
+        t.cond_branch += c * r.n_cond_branch, t.carry_in += c * r.n_carry_in;
+        if (r.n_wb_calls) // one write-back path runs per region run: the average over its exits
+            t.wb_store += double(c) * r.n_wb_store / r.n_wb_calls;
+        { // Bet A item 1: categories of the executed (non-slow) words (+ item 16: state lines)
+            u64 line_bits[8] = {}; // ARMul_State offsets / 32 (first 16 KB)
+            std::size_t sk = 0, mk = 0;
+            u8 cat = 0;
+            for (const u32* w = r.body; w < r.end; w++) {
+                while (mk < r.cat_marks.size() && r.cat_marks[mk].first <= w)
+                    cat = r.cat_marks[mk++].second;
+                while (sk < r.slow.size() && w >= r.slow[sk].second)
+                    sk++;
+                if (sk < r.slow.size() && w >= r.slow[sk].first)
+                    continue;
+                const u32 op = w[0] >> 26, ra = (w[0] >> 16) & 31;
+                const bool state = ra == 31 && (op == 32 || op == 36 || op == 48 || op == 52 || op == 50 || op == 54);
+                t.cat_words[cat < 6 ? cat : 0][state ? 1 : 0] += c;
+                if (state) {
+                    const u32 off = w[0] & 0xFFFF;
+                    if (off < 16384)
+                        line_bits[(off >> 5) / 64] |= u64{1} << ((off >> 5) % 64);
+                }
+            }
+            u32 lines = 0;
+            for (const u64 b : line_bits)
+                lines += static_cast<u32>(__builtin_popcountll(b));
+            t.state_lines += c * lines;
         }
         std::size_t si = 0;
         for (const u32* w = r.body; w < r.end; w++) {
@@ -736,9 +893,16 @@ void Jit::CountFold() {
             vfp_kind_total[k] += c * r.vfp_kind[k];
         t.ends[r.end_kind] += c;
         t.end_arm[r.end_kind] += c * r.n;
-        t.folded.push_back({r.pc, r.n, words, r.loop, r.target[0], r.target[1], c});
+        t.folded.push_back({r.pc, r.n, words, r.loop, r.target[0], r.target[1], c,
+                            static_cast<u32>((r.end - r.body) * 4)});
+    }
+    if (keep) { // window report: keep the regions, restart their counts
+        std::fill(counts->table.get(), counts->table.get() + counts->regions.size(), 0u);
+        std::fill(counts->exit_table.get(), counts->exit_table.get() + counts->exit_next, 0u);
+        return;
     }
     counts->regions.clear();
+    counts->exit_next = 0; // the code holding the exit counters is being dropped
     std::fill(counts->table.get(), counts->table.get() + CountState::Max, 0u);
 }
 
@@ -746,6 +910,7 @@ namespace {
 // The JITs the sampler asks (one per emulated core; set and cleared on the emulation thread,
 // which the sampler interrupts on its own core)
 Jit* volatile mapped_jits[4] = {};
+Jit* volatile count_jits[4] = {}; // JITs with jitcount state (CountReportWindow)
 bool ClassifyAny(u32 pc, int& kind, int& cls, u32& guest) {
     for (Jit* j : mapped_jits)
         if (j && j->Classify(pc, kind, cls, guest))
@@ -829,22 +994,77 @@ Offsets MakeOffsets(const ARMul_State& cpu) {
 }
 
 // Slow paths: the same accessors dyncom uses
+// C1 ledger: time base ticks and calls of the slow paths
+// kind: 0 Unmapped, 1 Memory, 2 RasterizerCachedMemory, 3 watchpoint, 4 misaligned, 5 other
+// (the page type of the access; a top-pages table finds where they go)
+} // namespace
+std::unordered_map<u32, u32> g_slow_pages; // page -> calls (C1, reset with the ledger)
+std::unordered_map<u32, u32> g_slow_callers; // guest pc -> heap slow calls (needs jitmap=1)
+namespace {
+struct SlowTimer {
+    const u32 t0 = Tick();
+    u32 kind = 5;
+    u32 region = 3, write = 0;
+    bool detail = false;
+    SlowTimer(ARMul_State* cpu, u32 addr, u32 width, u32 is_write, const void* from = nullptr) {
+        if (!g_ledger_detail)
+            return;
+        detail = true;
+        write = is_write;
+        region = (addr >= 0x1FF00000 && addr < 0x1FF80000) ? 0
+                 : (addr >= 0x1F000000 && addr < 0x1F600000) ? 1
+                 : (addr >= 0x14000000 && addr < 0x1C000000) ? 2 : 3;
+        const auto pt = cpu->memory.GetCurrentPageTable();
+        if (width > 1 && (addr & (width - 1)))
+            kind = 4;
+        else if (pt)
+            kind = std::min<u32>(static_cast<u32>(pt->attributes[addr >> Memory::CITRA_PAGE_BITS]), 3);
+        if (region == 2 && pt && pt->GetPointerArray()[addr >> Memory::CITRA_PAGE_BITS] != nullptr)
+            region = 4;
+        if ((region == 2 || region == 4) && from) {
+            int k, cls;
+            u32 guest = 0;
+            if (ClassifyAny(static_cast<u32>(reinterpret_cast<std::uintptr_t>(from)), k, cls, guest) &&
+                (g_slow_callers.size() < 4096 || g_slow_callers.count(guest)))
+                g_slow_callers[guest]++;
+        }
+        if (g_slow_pages.size() < 4096 || g_slow_pages.count(addr >> 12))
+            g_slow_pages[addr >> 12]++;
+    }
+    ~SlowTimer() {
+        const u32 dt = Tick() - t0;
+        g_stats.slow_calls++;
+        g_stats.slow_ticks += dt;
+        g_stats.slow_kind_calls[kind]++;
+        g_stats.slow_kind_ticks[kind] += dt;
+        if (detail) {
+            g_stats.slow_region_calls[region][write]++;
+            g_stats.slow_region_ticks[region][write] += dt;
+        }
+    }
+};
 u32 Read32(ARMul_State* cpu, u32 addr) {
+    SlowTimer t(cpu, addr, 4, 0, __builtin_return_address(0));
     return cpu->ReadMemory32(addr);
 }
 u32 Read16(ARMul_State* cpu, u32 addr) {
+    SlowTimer t(cpu, addr, 2, 0, __builtin_return_address(0));
     return cpu->ReadMemory16(addr);
 }
 u32 Read8(ARMul_State* cpu, u32 addr) {
+    SlowTimer t(cpu, addr, 1, 0, __builtin_return_address(0));
     return cpu->ReadMemory8(addr);
 }
 void Write32(ARMul_State* cpu, u32 addr, u32 value) {
+    SlowTimer t(cpu, addr, 4, 1, __builtin_return_address(0));
     cpu->WriteMemory32(addr, value);
 }
 void Write16(ARMul_State* cpu, u32 addr, u32 value) {
+    SlowTimer t(cpu, addr, 2, 1, __builtin_return_address(0));
     cpu->WriteMemory16(addr, static_cast<u16>(value));
 }
 void Write8(ARMul_State* cpu, u32 addr, u32 value) {
+    SlowTimer t(cpu, addr, 1, 1, __builtin_return_address(0));
     cpu->WriteMemory8(addr, static_cast<u8>(value));
 }
 
@@ -876,12 +1096,13 @@ public:
     // at most ColdMax stubs are deferred (the rest stay inline).
     static constexpr u32 ColdRegionWords = 3500, ColdMax = 64;
     struct Cold {
-        u32* from[2];
+        std::array<u32*, 6> from{};
         u32* back;
         u32 pc, width;
         bool write;
         u32 reg; // value register: the loaded value's destination, or the stored value's source
         u32* site = nullptr; // fastmem: the window access this stub redoes after a fault
+        u32 vfp_inst = 0;    // jitvcold: a VFP fallback (dyncom's routine for this instruction)
     };
     std::vector<Cold> cold;
     const u32* region_start = nullptr;
@@ -889,6 +1110,35 @@ public:
     std::vector<std::pair<const u32*, const u32*>> slow_ranges;
     u32 slow_words = 0;
     bool in_slow = false;
+    // Bet A item 1 (jitcount): what each emitted word is for. Words carry the category set when
+    // they were emitted; guest-state loads/stores inside each category are split out by opcode.
+    enum WordCat : u8 { CatWork, CatFlags, CatExit, CatAddr, CatHandback, CatCond, WordCats };
+    std::vector<std::pair<const u32*, u8>> cat_marks;
+    u8 cat_now = CatWork;
+    struct CountState* count_state = nullptr;   // Bet A item 6 (jitcount): exit counters
+    std::vector<std::pair<u32, u32>> exit_ids;  // (counter id, target pc)
+    // Bet A items 3/5/8/9 (jitcount, compile-time counts per region; executed = x region runs):
+    // dirty evictions (spill stores) and evictions, first-use loads of guest state, write-back
+    // stores and the exits that emit them, carry consumers, conditional instructions cached /
+    // uncached (Flush + run on memory state), conditional branches on cached flags
+    u16 n_spill = 0, n_evict = 0, n_first_load = 0, n_wb_store = 0, n_wb_calls = 0, n_carry_in = 0,
+        n_cond_cached = 0, n_cond_uncached = 0, n_cond_branch = 0;
+    void SetCat(u8 k) {
+        if ((!g_count && !g_cat_map) || recording || k == cat_now)
+            return;
+        cat_marks.emplace_back(e.Ptr(), k);
+        cat_now = k;
+    }
+    struct CatScope {
+        Compiler& c;
+        u8 prev;
+        CatScope(Compiler& c_, u8 k) : c(c_), prev(c_.cat_now) {
+            c.SetCat(k);
+        }
+        ~CatScope() {
+            c.SetCat(prev);
+        }
+    };
     void SlowFrom(const u32* from) {
         if (recording || in_slow || from == e.Ptr())
             return;
@@ -899,11 +1149,43 @@ public:
         return g_cold && !recording && region_start && cold.size() < ColdMax &&
                e.Ptr() - region_start < static_cast<std::ptrdiff_t>(ColdRegionWords + InstrReserveWords);
     }
+    /// The VFP fallback (dyncom's routine for inst) for these branches; jitvcold: out of line, so
+    /// the fast paths of consecutive VFP instructions stay contiguous in the cache
+    void VfpFallback(std::initializer_list<u32*> from, u32 inst) {
+        if (g_vfp_cold && Deferrable()) {
+            Cold c{};
+            std::size_t k = 0;
+            for (u32* b : from)
+                if (b && k < c.from.size())
+                    c.from[k++] = b;
+            if (k == from.size() - std::count(from.begin(), from.end(), nullptr)) {
+                c.back = e.Ptr();
+                c.vfp_inst = inst;
+                cold.push_back(c);
+                return;
+            }
+        }
+        u32* done = e.B();
+        for (u32* b : from)
+            if (b)
+                e.Bind(b);
+        e.MR(R3, CPU);
+        e.LoadImm(R4, inst);
+        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+        e.Bind(done);
+    }
     void EmitCold() {
         for (const Cold& c : cold) {
             for (u32* b : c.from)
                 if (b)
                     e.Bind(b);
+            if (c.vfp_inst) {
+                e.MR(R3, CPU);
+                e.LoadImm(R4, c.vfp_inst);
+                e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+                Emitter::Bind(e.B(), c.back);
+                continue;
+            }
             if (c.site)
                 SiteAdd(c.site, e.Ptr(), c.pc);
             SetPC(c.pc);
@@ -942,6 +1224,8 @@ public:
     void Epilogue() {
         for (u32* b : to_epilogue)
             e.Bind(b);
+        if (g_bench_stamp)
+            BenchStamp(e, 1);
         StoreFixed(); // C5: back to C++
         e.SUBF(R3, BUDGET, BUDGET0);
         e.LWZ(R0, R1, FrameSize + 4);
@@ -956,7 +1240,17 @@ public:
     /// check and a jump into the target region, then (until then, or when the budget is short)
     /// PC = target and return.
     void ExitTo(u32 target) {
+        CatScope cat(*this, CatExit);
         WriteBack();
+        if (count_state && !recording && count_state->exit_next < CountState::ExitMax) {
+            const u32 id = count_state->exit_next++;
+            count_state->exit_table[id] = 0;
+            exit_ids.emplace_back(id, target);
+            e.LoadImm(R11, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&count_state->exit_table[id])));
+            e.LWZ(R12, R11, 0);
+            e.ADDI(R12, R12, 1);
+            e.STW(R12, R11, 0);
+        }
         if (!caching)
             LoadFixed(); // C5: uncached code changed them in memory; the next region expects them
         u32* stub = e.Ptr();
@@ -969,6 +1263,7 @@ public:
     }
     /// Leaves after an indirect branch (PC already set)
     void ExitIndirect() {
+        CatScope cat(*this, CatExit);
         WriteBack();
         if (!caching)
             LoadFixed();
@@ -1057,6 +1352,18 @@ public:
     s32 Off(u32 g) const {
         return g < 16 ? o.reg[g] : g == F_N ? o.n : g == F_Z ? o.z : g == F_C ? o.c : o.v;
     }
+    /// jithoist: load these guest registers (in order) into the cache now, at most what leaves the
+    /// pool room conditional instructions need
+    void Preload(const u8* regs, u32 count) {
+        const u32 room = Pool - kfixed > 3 ? Pool - kfixed - 3 : 0;
+        u32 done = 0;
+        for (u32 i = 0; i < count && done < room; i++) {
+            if (IsFixed(regs[i]) || host[regs[i]] >= 0)
+                continue;
+            HostReg(regs[i], true);
+            done++;
+        }
+    }
     u32 HostReg(u32 g, bool load) {
         if (recording) {
             used |= 1u << g;
@@ -1075,16 +1382,21 @@ public:
         }
         if (owner[slot] >= 0) {
             const u32 old = static_cast<u32>(owner[slot]);
-            if (dirty[old])
+            n_evict++;
+            if (dirty[old]) {
                 e.STW(R14 + slot, CPU, Off(old));
+                n_spill++;
+            }
             host[old] = -1;
             dirty[old] = false;
         }
         owner[slot] = static_cast<s8>(g);
         host[g] = static_cast<s8>(slot);
         dirty[g] = false;
-        if (load)
+        if (load) {
             e.LWZ(R14 + slot, CPU, Off(g));
+            n_first_load++;
+        }
         return R14 + slot;
     }
     void Load(u32 g, u32 dst) {
@@ -1111,9 +1423,14 @@ public:
     /// Emits the stores of dirty cached state (the compile-time state is left as it is); the C5
     /// fixed registers stay in their slots (all = true: stored too, for code that reads memory)
     void WriteBack(bool all = false) {
+        if (!recording)
+            n_wb_calls++;
         for (u32 g = 0; g < GuestCount; g++)
-            if (host[g] >= 0 && dirty[g] && (all || !IsFixed(g)))
+            if (host[g] >= 0 && dirty[g] && (all || !IsFixed(g))) {
                 e.STW(R14 + host[g], CPU, Off(g));
+                if (!recording)
+                    n_wb_store++;
+            }
     }
     void Flush() {
         WriteBack(true);
@@ -1199,6 +1516,7 @@ public:
     }
 
     void RunViaDyncom(u32 pc, u32 offset, u32 inst) {
+        CatScope cat(*this, CatHandback);
         Flush();
         SetPC(pc);
         e.MR(R3, CPU);
@@ -1222,6 +1540,8 @@ public:
              (inst & 0x0ffffff0) == 0x012fff30))
             return CachedBranch(inst, pc, cond);
         if (cond != 0xe && cond != 0xf && (Supported(inst) || ViaDyncom(inst))) {
+            if (!recording)
+                n_cond_uncached++;
             Flush();
             caching = false;
             const Result r = InstrBody(inst, pc, cond);
@@ -1237,6 +1557,8 @@ public:
     // registers and flags it touches, they are loaded (and pinned) before the condition check,
     // so the skip path and the executed path leave the cache in the same state
     Result CachedConditional(u32 inst, u32 pc, u32 cond) {
+        if (!recording)
+            n_cond_cached++;
         static u32 scratch[InstrReserveWords];
         Emitter real = e;
         e = Emitter(scratch);
@@ -1279,6 +1601,8 @@ public:
     std::vector<std::pair<u32*, u32>> budget_fixups;
 
     Result CachedBranch(u32 inst, u32 pc, u32 cond) {
+        if (!recording)
+            n_cond_branch++;
         const u32 flags = CondFlags(cond);
         pinned = flags;
         for (u32 g = 0; g < GuestCount; g++)
@@ -1331,6 +1655,7 @@ public:
     }
 
     u32* CondSkipCached(u32 cond) {
+        CatScope cat(*this, CatCond);
         const auto h = [this](u32 g) { return R14 + static_cast<u32>(host[g]); };
         switch (cond) {
         case 0x0: e.CMPWI(0, h(F_Z), 0); return e.BC(EQ, true);
@@ -1661,12 +1986,7 @@ private:
         else
             e.XORIS(R4, R4, 0x8000); // VNEG
         e.STW(R4, CPU, sd);
-        u32* done = e.B();
-        e.Bind(vector);
-        e.MR(R3, CPU);
-        e.LoadImm(R4, inst);
-        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
-        e.Bind(done);
+        VfpFallback({vector}, inst);
     }
 
     static bool VfpFastSupported(u32 inst) {
@@ -1701,12 +2021,7 @@ private:
             if (opc == 2 && Bit(inst, 6))
                 e.FNEG(3, 3); // VNMUL
             e.STFS(3, CPU, sd);
-            u32* done = e.B();
-            e.Bind(vector);
-            e.MR(R3, CPU);
-            e.LoadImm(R4, inst);
-            e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
-            e.Bind(done);
+            VfpFallback({vector}, inst);
             return;
         }
         u32* slow[4];
@@ -1784,14 +2099,7 @@ private:
         e.ORI(R4, R4, 0x10); // FPSCR_IXC
         e.STW(R4, CPU, o.fpscr);
         e.Bind(exact);
-        u32* done = e.B();
-        for (u32* b : slow)
-            e.Bind(b);
-        e.Bind(underflow);
-        e.MR(R3, CPU);
-        e.LoadImm(R4, inst);
-        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
-        e.Bind(done);
+        VfpFallback({slow[0], slow[1], slow[2], slow[3], underflow}, inst);
         e.Bind(zero_done);
     }
 
@@ -2012,12 +2320,7 @@ private:
         e.ORI(R4, R4, 0x10); // FPSCR_IXC
         e.STW(R4, CPU, o.fpscr);
         e.Bind(exact);
-        u32* done = e.B();
-        e.Bind(slow);
-        e.MR(R3, CPU);
-        e.LoadImm(R4, inst);
-        e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
-        e.Bind(done);
+        VfpFallback({slow}, inst);
     }
 
     // VCVT.S32/U32.F32 Sd, Sm toward zero (dyncom's ftosiz/ftouiz: truncation, IXC for a
@@ -2277,6 +2580,7 @@ private:
             Store(reg, g);
     }
     void StoreNZ(u32 result) {
+        CatScope cat(*this, CatFlags);
         const u32 pin_save = pinned;
         const u32 n = Dst(F_N, R0);
         e.RLWINM(n, result, 1, 31, 31);
@@ -2289,6 +2593,9 @@ private:
     }
     // Carry flag (0/1) -> XER[CA]
     void CarryIn() {
+        CatScope cat(*this, CatFlags);
+        if (!recording)
+            n_carry_in++;
         if (Fwd()) {
             e.ADDIC(R0, HostReg(F_C, true), -1);
             return;
@@ -2298,12 +2605,14 @@ private:
     }
     // XER[CA] -> dst (0/1)
     void CarryOut(u32 dst) {
+        CatScope cat(*this, CatFlags);
         e.LI(dst, 0);
         e.ADDZE(dst, dst);
     }
 
     /// Branches over the instruction when the condition fails; nullptr for AL.
     u32* CondSkip(u32 cond) {
+        CatScope cat(*this, CatCond);
         const auto flag = [this](u32 off) {
             e.LWZ(R0, CPU, off);
             e.CMPWI(0, R0, 0);
@@ -2576,6 +2885,7 @@ private:
                 CarryOut(c);
                 Done(F_C, c);
                 // V: additions ((a ^ r) & (b ^ r)), subtractions ((a ^ b) & (a ^ r)), a = minuend
+                CatScope cat_v(*this, CatFlags);
                 const bool add = opcode == 4 || opcode == 5 || opcode == 11;
                 const bool reverse = opcode == 3 || opcode == 7;
                 const u32 x = reverse ? b : a, y = reverse ? a : b;
@@ -2618,6 +2928,7 @@ private:
     }
 
     void FastRunCheck(u32 words, std::vector<u32*>& slow) {
+        CatScope cat(*this, CatAddr);
         FmCount(MADDR, words);
         if (g_sched_lookup) {
             // jitsched: the page-table load first, the other checks while it is in flight, the
@@ -2655,6 +2966,7 @@ private:
     // Page-table lookup + alignment check for an access at r5: r6 = page pointer, r7 = offset;
     // branches to the slow path returned in slow1/slow2 (slow2 only for width > 1)
     void LookupChecks(u32 width, u32*& slow1, u32*& slow2) {
+        CatScope cat(*this, CatAddr);
         slow2 = nullptr;
         FmCount(R5, 1);
         e.RLWINM(R6, R5, 22, 10, 29);
@@ -2688,6 +3000,7 @@ private:
     void FastmemCheck(u32 width, u32*& slow1, u32*& slow2) {
         e.RLWINM(R0, R5, 2, width == 4 ? 28 : width == 2 ? 29 : 30, 31, true);
         slow1 = e.BC(EQ, false);
+        CatScope cat(*this, CatAddr);
         slow2 = nullptr;
         e.LoadImm(R6, Fastmem::g_base);
     }
@@ -2773,6 +3086,7 @@ private:
 
     // Base (r4) and offset (r10) -> address in r5, writeback done (dyncom's get_addr)
     void Address(u32 inst, u32 pc, bool have_offset_reg, u32 imm_offset) {
+        CatScope cat(*this, CatAddr);
         const bool p = Bit(inst, 24), u = Bit(inst, 23), w = Bit(inst, 21);
         const u32 rn = Bits(inst, 16, 19);
         // Rn = PC reads the word-aligned PC + 8; with jitfwd the base is Rn's cached register and
@@ -3242,20 +3556,33 @@ Jit::Jit(ARMul_State& cpu_) : cpu(cpu_), slots(SlotCount) {
     code_end = code_start ? code_start + slice_bytes / 4 : nullptr;
     if (code_start)
         SiteRegisterSlice(code_start, code_end);
-    if (g_count && code_start && !g_tier2)
+    if (g_count && code_start && !g_tier2) {
         counts = new CountState;
+        for (auto& j : count_jits)
+            if (!j) {
+                j = this;
+                break;
+            }
+    }
     if (g_code_map && code_start) {
         map_cap = static_cast<u32>(slice_bytes / 512);
         map_instr_cap = static_cast<u32>(slice_bytes / 32);
         map = new MapRegion[map_cap];
         map_instrs = new u32[map_instr_cap];
+        if (g_cat_map) {
+            map_cat_cap = map_instr_cap;
+            map_cats = new u32[map_cat_cap];
+        }
         for (auto& j : mapped_jits) {
             if (!j) {
                 j = this;
                 break;
             }
         }
-        WiiUPerf::SetJitClassifier(&ClassifyAny, class_names, ClsCount);
+        if (g_cat_map)
+            WiiUPerf::SetJitClassifier(&ClassifyAny, cat_class_names, CatClasses);
+        else
+            WiiUPerf::SetJitClassifier(&ClassifyAny, class_names, ClsCount);
         LOG_INFO(Core_ARM11, "JIT: code map on ({} regions, {} instructions per flush)", map_cap, map_instr_cap);
         const Offsets o = MakeOffsets(cpu);
         LOG_INFO(Core_ARM11, "JIT: state offsets r0={} r15={} n={} z={} c={} v={} t={} extreg={} fpscr={}",
@@ -3305,10 +3632,24 @@ void Jit::EmitDispatcher() {
     e.CMPLW(0, BUDGET, R9);
     u32* to_exit4 = e.BC(LT, true);
     e.LWZ(R10, R6, static_cast<s32>(offsetof(Slot, body)));
+    if (g_count) { // Bet A item 4: regions entered through the dispatcher's lookup
+        e.LoadImm(R11, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&g_disp_count[0])));
+        e.LWZ(R12, R11, 0);
+        e.ADDI(R12, R12, 1);
+        e.STW(R12, R11, 0);
+    }
     e.MTCTR(R10);
     e.BCTR();
     for (u32* b : {to_exit1, to_exit2, to_exit3, to_exit4})
         e.Bind(b);
+    if (g_count) { // ... and indirect exits it could not link (back to C++)
+        e.LoadImm(R11, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&g_disp_count[1])));
+        e.LWZ(R12, R11, 0);
+        e.ADDI(R12, R12, 1);
+        e.STW(R12, R11, 0);
+    }
+    if (g_bench) // H1 body timing: the exit to C++ through the dispatcher
+        BenchStamp(e, 1);
     if (!g_tier2) { // C5: back to C++, as Compiler::Epilogue
         u32 slot = 0;
         for (u32 g = 0; g < 20; g++) {
@@ -3332,11 +3673,427 @@ void Jit::EmitDispatcher() {
 #endif
 }
 
+bool count_windowed = false; // CountReportWindow has reported (the exit report is skipped)
+int g_bench = 0;
+bool g_bench_stamp = false; // H1: time-base stamps at body entry and at the exits to C++
+u32 g_bench_ts[2] = {};
+volatile int g_bench_phase = 0;
+bool g_bench_done = false;
+namespace {
+struct BenchSnap {
+    std::array<u32, 16> reg;
+    u32 cpsr, n, z, c, v, iff, t; // (exclusive monitor: LDREX/STREX leave generated code: skipped)
+    std::array<u32, VFP_SYSTEM_REGISTER_COUNT> vfp;
+    std::array<u32, 64> ext;
+};
+void SnapGet(BenchSnap& s, const ARMul_State* c) {
+    s.reg = c->Reg;
+    s.cpsr = c->Cpsr, s.n = c->NFlag, s.z = c->ZFlag, s.c = c->CFlag, s.v = c->VFlag;
+    s.iff = c->IFFlags, s.t = c->TFlag;
+    s.vfp = c->VFP;
+    s.ext = c->ExtReg;
+}
+void SnapPut(const BenchSnap& s, ARMul_State* c) {
+    c->Reg = s.reg;
+    c->Cpsr = s.cpsr, c->NFlag = s.n, c->ZFlag = s.z, c->CFlag = s.c, c->VFlag = s.v;
+    c->IFFlags = s.iff, c->TFlag = s.t;
+    c->VFP = s.vfp;
+    c->ExtReg = s.ext;
+}
+struct BenchTarget {
+    u32 pc;
+    u64 ppc; // executed PPC in the selection window
+    bool have = false;
+    BenchSnap snap{};
+    u64 game_ticks = 0, game_runs = 0;
+};
+std::vector<BenchTarget> bench_targets;
+std::unordered_map<u32, u32> bench_index;
+int bench_window = 0;
+u64 bench_calls = 0, bench_hits = 0;
+u32 bench_last_pc = 0;
+s64 bench_t0 = 0; // OSGetSystemTime (mftb is not usable for this in Cemu)
+u32 Median(std::vector<u32>& v) {
+    if (v.empty())
+        return 0;
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+}
+void BenchSelect() {
+    std::unordered_map<u32, u64> by_pc;
+    u64 total = 0;
+    for (const auto& f : count_totals.folded) {
+        by_pc[f.pc] += f.entries * f.words;
+        total += f.entries * f.words;
+    }
+    std::vector<std::pair<u64, u32>> v;
+    for (const auto& [pc, p] : by_pc)
+        v.emplace_back(p, pc);
+    std::sort(v.rbegin(), v.rend());
+    u64 covered = 0;
+    for (std::size_t k = 0; k < v.size() && bench_targets.size() < 48; k++) {
+        bench_index[v[k].second] = static_cast<u32>(bench_targets.size());
+        bench_targets.push_back({v[k].second, v[k].first});
+        covered += v[k].first;
+    }
+    LOG_INFO(Core_ARM11, "BENCH {} regions chosen, {:.1f}% of the window's executed PPC; capturing for 3 s",
+             bench_targets.size(), total ? 100.0 * covered / total : 0.0);
+#if defined(CITRA_JIT_PPC32)
+    bench_t0 = OSGetSystemTime();
+#endif
+    g_bench_phase = 1;
+}
+} // namespace
+
+void BenchBefore(ARMul_State* cpu) {
+    const auto it = bench_index.find(cpu->Reg[15]);
+    if (it != bench_index.end() && !bench_targets[it->second].have) {
+        SnapGet(bench_targets[it->second].snap, cpu);
+        bench_targets[it->second].have = true;
+    }
+}
+
+namespace {
+// H1 variants (key jitbenchvar, e.g. "c5-7e001,cold-0,sb-1"): code-generation switches applied before
+// the targets are recompiled; "base" (the defaults) is always first
+struct BenchSwitches {
+    u32 fixed;
+    bool cold, sb, ldm, cb, fwd;
+};
+BenchSwitches BenchGet() {
+    return {g_fixed, g_cold, g_superblock, g_fast_ldm, g_cached_branch, g_fwd};
+}
+void BenchSet(const BenchSwitches& v) {
+    g_fixed = v.fixed, g_cold = v.cold, g_superblock = v.sb, g_fast_ldm = v.ldm, g_cached_branch = v.cb,
+    g_fwd = v.fwd;
+}
+bool BenchParse(const std::string& item, BenchSwitches& v) {
+    const auto dash = item.find('-');
+    if (dash == std::string::npos)
+        return false;
+    const std::string k = item.substr(0, dash), val = item.substr(dash + 1);
+    const u32 n = static_cast<u32>(std::strtoul(val.c_str(), nullptr, k == "c5" ? 16 : 10));
+    if (k == "c5")
+        v.fixed = n & 0xFFFFF;
+    else if (k == "cold")
+        v.cold = n;
+    else if (k == "sb")
+        v.sb = n;
+    else if (k == "ldm")
+        v.ldm = n;
+    else if (k == "cb")
+        v.cb = n;
+    else if (k == "fwd")
+        v.fwd = n;
+    else
+        return false;
+    return true;
+}
+} // namespace
+std::string g_bench_var;
+
+void BenchRun(ARMul_State* cpu) {
+    Jit* j = cpu->jit;
+    BenchSnap real;
+    SnapGet(real, cpu);
+    std::unique_ptr<u8[]> thrash(new u8[4u << 20]);
+    static u8 l1buf[64 << 10] __attribute__((aligned(32)));
+    auto read_buf = [](const u8* b, u32 size) {
+        u32 a = 0;
+        for (u32 q = 0; q < size; q += 32)
+            a += *reinterpret_cast<const volatile u32*>(b + q);
+        return a;
+    };
+    LOG_INFO(Core_ARM11, "BENCH capture: {} region calls, {} on targets; last pc {:08x}, first target {:08x}", bench_calls,
+             bench_hits, bench_last_pc, bench_targets.empty() ? 0u : bench_targets[0].pc);
+    const BenchSwitches defaults = BenchGet();
+    // "game": the code the game ran, timed whole (C++ entry and exit included); "base" and the
+    // variants: recompiled with stamps, only the body (from the body entry to the exit) timed, as
+    // when regions link to each other in the game
+    std::vector<std::pair<std::string, BenchSwitches>> variants{{"game", defaults}, {"base", defaults}};
+    for (std::size_t p = 0; p <= g_bench_var.size();) {
+        std::size_t q = g_bench_var.find(',', p);
+        if (q == std::string::npos)
+            q = g_bench_var.size();
+        const std::string item = g_bench_var.substr(p, q - p);
+        BenchSwitches v = defaults;
+        if (!item.empty() && BenchParse(item, v))
+            variants.emplace_back(item, v);
+        p = q + 1;
+    }
+    std::vector<bool> usable(bench_targets.size(), true); // decided by the base variant's trial
+    u64 base_l1 = 0, base_warm = 0;
+    for (std::size_t vi = 0; vi < variants.size(); vi++) {
+        const auto& [vname, sw] = variants[vi];
+        BenchSet(sw);
+        g_bench_stamp = vi > 0;
+        if (vi > 0) { // recompile the targets with this variant (base: the code the game ran)
+            j->Flush();
+            for (const auto& t : bench_targets) {
+                if (!t.have)
+                    continue;
+                Jit::Slot& sl = j->slots[(t.pc >> 2) & (Jit::SlotCount - 1)];
+                sl = Jit::Slot{};
+                sl.pc = t.pc;
+                j->Compile(sl);
+            }
+        }
+        u64 game = 0, warm = 0, l1i = 0, l1d = 0, l1 = 0, cold = 0, runs = 0, instrs = 0, code_bytes = 0;
+        unsigned done = 0, skipped = 0, missing = 0, no_slot = 0, no_end = 0;
+        std::string line = "BENCHR " + vname;
+        for (std::size_t ti = 0; ti < bench_targets.size(); ti++) {
+            auto& t = bench_targets[ti];
+            if (!t.have || !t.game_runs || !usable[ti]) {
+                missing++;
+                continue;
+            }
+            // the compiled slot, without Lookup's hit counting
+            Jit::Slot& slot = j->slots[(t.pc >> 2) & (Jit::SlotCount - 1)];
+            if (vi == 0 && !(slot.pc == t.pc && slot.state == 1 && slot.code)) {
+                // evicted by a colliding PC since the capture: compile it again (same switches)
+                slot = Jit::Slot{};
+                slot.pc = t.pc;
+                j->Compile(slot);
+            }
+            const Jit::Slot* s = slot.pc == t.pc && slot.state == 1 && slot.code ? &slot : nullptr;
+            const u32* end = nullptr;
+            if (s && j->counts) {
+                const u32* code0 = reinterpret_cast<const u32*>(s->code);
+                for (const auto& r : j->counts->regions) // the record whose body follows this prologue
+                    if (r.pc == t.pc && r.body >= code0 && r.body < code0 + 256 && r.end > r.body)
+                        end = r.end;
+            }
+            if (!s || !end) {
+                (s ? no_end : no_slot)++;
+                if (vi == 0)
+                    usable[ti] = false;
+                continue;
+            }
+            const u8* code = reinterpret_cast<const u8*>(s->code);
+            const u32 bytes = static_cast<u32>(reinterpret_cast<const u8*>(end) - code);
+            // trial: a replay that leaves generated code (slow paths, dyncom hand-backs) could change
+            // the machine (GPU / DSP / MMIO): skipped
+            u64 one0 = 0, one1 = 0;
+            for (u64 x : g_stats.one_calls)
+                one0 += x;
+            const u64 slow0 = g_stats.slow_calls;
+            SnapPut(t.snap, cpu);
+            const u32 ran = s->code(cpu, s->n);
+            for (u64 x : g_stats.one_calls)
+                one1 += x;
+            if (!ran || g_stats.slow_calls != slow0 || one1 != one0) {
+                skipped++;
+                if (vi == 0)
+                    usable[ti] = false;
+                continue;
+            }
+            auto run = [&]() {
+                SnapPut(t.snap, cpu);
+                const u32 t0 = Tick();
+                s->code(cpu, s->n);
+                const u32 t1 = Tick();
+                return vi > 0 ? g_bench_ts[1] - g_bench_ts[0] : t1 - t0;
+            };
+            auto icbi = [&]() {
+#if defined(CITRA_JIT_PPC32)
+                for (u32 q = 0; q < bytes; q += 32)
+                    asm volatile("icbi 0,%0" : : "r"(code + q) : "memory");
+                asm volatile("sync\n\tisync" : : : "memory");
+#endif
+            };
+            std::vector<u32> w, li, ld, lb, cd;
+            for (int r = 0; r < 300; r++)
+                w.push_back(run());
+            for (int r = 0; r < 30; r++) {
+                icbi();
+                li.push_back(run());
+                read_buf(l1buf, sizeof l1buf);
+                ld.push_back(run());
+                read_buf(l1buf, sizeof l1buf);
+                icbi();
+                lb.push_back(run());
+                if (vi == 0 && r < 8) { // a 4 MB read costs ~25 ms (base only)
+                    read_buf(thrash.get(), 4u << 20);
+                    cd.push_back(run());
+                }
+            }
+            // cycles = timebase ticks x 20 (Espresso core clock / timebase)
+            const double g = 20.0 * t.game_ticks / t.game_runs;
+            const u32 mw = Median(w) * 20, mi = Median(li) * 20, md = Median(ld) * 20, mb = Median(lb) * 20,
+                      mc = Median(cd) * 20;
+            game += t.game_ticks * 20;
+            warm += u64{mw} * t.game_runs, l1i += u64{mi} * t.game_runs, l1d += u64{md} * t.game_runs;
+            l1 += u64{mb} * t.game_runs, cold += u64{mc} * t.game_runs;
+            runs += t.game_runs, instrs += u64{ran} * t.game_runs, code_bytes += bytes;
+            done++;
+            line += fmt::format(" {:08x}:{}:{}:{:.0f}:{}:{}:{}:{}:{}", t.pc, ran, bytes, g, mw, mi, md, mb, mc);
+            if (line.size() > 200) {
+                LOG_INFO(Core_ARM11, "{}", line);
+                line = "BENCHR " + vname;
+            }
+        }
+        if (line.size() > 8 + vname.size())
+            LOG_INFO(Core_ARM11, "{}", line);
+        auto pct = [&](u64 x) { return game ? 100.0 * x / game : 0.0; };
+        if (vi == 0) {
+            LOG_INFO(Core_ARM11,
+                     "BENCHSUM game (whole runs): {} regions timed, {} skipped (left generated code), {} not captured, {} not "
+                     "compiled, {} without a count record; {} KB of their code; per region run: in game {:.0f} cycles, "
+                     "{:.1f} per ARM instruction; replayed alone, as % of in-game time: warm {:.0f}%, L1-I emptied "
+                     "{:.0f}%, L1-D emptied {:.0f}%, both L1 emptied {:.0f}%, cold (4 MB read) {:.0f}%",
+                     done, skipped, missing, no_slot, no_end, code_bytes >> 10, runs ? double(game) / runs : 0.0,
+                     instrs ? double(game) / instrs : 0.0, pct(warm), pct(l1i), pct(l1d), pct(l1), pct(cold));
+        } else if (vi == 1) {
+            base_l1 = l1, base_warm = warm;
+            LOG_INFO(Core_ARM11,
+                     "BENCHSUM base (body only): {} regions timed (lost: {} left code, {} not compiled, {} no record), {} KB of their code; per region run warm "
+                     "{:.0f} cycles, L1-I emptied {:.0f}, L1-D emptied {:.0f}, both L1 emptied {:.0f} (in game, whole: "
+                     "{:.0f})",
+                     done, skipped, no_slot, no_end, code_bytes >> 10, runs ? double(warm) / runs : 0.0,
+                     runs ? double(l1i) / runs : 0.0, runs ? double(l1d) / runs : 0.0, runs ? double(l1) / runs : 0.0,
+                     runs ? double(game) / runs : 0.0);
+        } else {
+            LOG_INFO(Core_ARM11,
+                     "BENCHSUM {}: {} regions timed (lost: {} left code, {} not compiled, {} no record), {} KB of their code; as % of in-game time: warm {:.0f}%, "
+                     "L1-I emptied {:.0f}%, L1-D emptied {:.0f}%, both L1 emptied {:.0f}%; against base: warm "
+                     "{:+.1f}%, both L1 emptied {:+.1f}%",
+                     vname, done, skipped, no_slot, no_end, code_bytes >> 10, pct(warm), pct(l1i), pct(l1d),
+                     pct(l1), base_warm ? 100.0 * (double(warm) / base_warm - 1) : 0.0,
+                     base_l1 ? 100.0 * (double(l1) / base_l1 - 1) : 0.0);
+        }
+#if defined(CITRA_JIT_PPC32)
+        OSSleepTicks(OSMillisecondsToTicks(20)); // let the log drain
+#endif
+    }
+    BenchSet(defaults);
+    SnapPut(real, cpu);
+    g_bench_stamp = false;
+    g_bench_done = true;
+}
+
+void BenchAfter(ARMul_State* cpu, u32 pc, u32 ran, u32 ticks) {
+    const auto it = bench_index.find(pc);
+    bench_calls++;
+    bench_last_pc = pc;
+    if (it != bench_index.end())
+        bench_hits++;
+    if (it != bench_index.end() && ran) {
+        bench_targets[it->second].game_ticks += ticks;
+        bench_targets[it->second].game_runs++;
+    }
+#if defined(CITRA_JIT_PPC32)
+    if (OSGetSystemTime() - bench_t0 > static_cast<s64>(OSSecondsToTicks(3))) {
+#else
+    if (true) {
+#endif
+        g_bench_phase = 0;
+        BenchRun(cpu);
+    }
+}
+
+namespace {
+// pa3: guest function starts = BL / BLX targets seen while compiling (the profile groups samples by
+// the nearest start at or below the pc); compile and report run on different threads
+std::mutex func_mutex;
+std::set<u32> func_starts;
+u32 GuestFuncOf(u32 pc) {
+    std::scoped_lock lock{func_mutex};
+    auto it = func_starts.upper_bound(pc);
+    return it == func_starts.begin() ? 0 : *std::prev(it);
+}
+} // namespace
+void NoteCallTargets(Memory::MemorySystem& memory, u32 pc, u32 n) {
+    static bool registered = false;
+    if (!registered) {
+        WiiUPerf::SetGuestFuncOf(&GuestFuncOf);
+        registered = true;
+    }
+    std::scoped_lock lock{func_mutex};
+    for (u32 i = 0; i < n; i++) {
+        const u32 at = pc + 4 * i, inst = memory.Read32(at);
+        const s32 off = static_cast<s32>(inst << 8) >> 6; // simm24 << 2
+        if ((inst >> 28) != 0xF && (inst & 0x0F000000) == 0x0B000000) // BL
+            func_starts.insert(at + 8 + static_cast<u32>(off));
+        else if ((inst & 0xFE000000) == 0xFA000000) // BLX imm (to Thumb)
+            func_starts.insert((at + 8 + static_cast<u32>(off) + ((inst >> 23) & 2)) | 1);
+    }
+}
+
+void CountReportWindow() {
+    bool any = false;
+    for (Jit* j : count_jits)
+        if (j && j->counts) {
+            j->CountFold(true);
+            any = true;
+        }
+    if (!any)
+        return;
+    count_windowed = true;
+    { // footprint: distinct region code executed in this window
+        std::vector<std::pair<u64, u32>> w; // (PPC executed, region bytes)
+        u64 all = 0, b_all = 0, b10 = 0, b100 = 0, ppc = 0;
+        for (const auto& f : count_totals.folded) {
+            all++;
+            b_all += f.bytes;
+            if (f.entries >= 10)
+                b10 += f.bytes;
+            if (f.entries >= 100)
+                b100 += f.bytes;
+            w.emplace_back(f.entries * f.words, f.bytes);
+            ppc += f.entries * f.words;
+        }
+        std::sort(w.rbegin(), w.rend());
+        u64 acc = 0, bytes = 0, b50 = 0, b90 = 0, b99 = 0;
+        for (const auto& [p, b] : w) {
+            acc += p;
+            bytes += b;
+            if (!b50 && acc * 2 >= ppc)
+                b50 = bytes;
+            if (!b90 && acc * 10 >= ppc * 9)
+                b90 = bytes;
+            if (!b99 && acc * 100 >= ppc * 99)
+                b99 = bytes;
+        }
+        LOG_INFO(Core_ARM11,
+                 "JITFOOT window: {} regions run, {} KB of their code ({} KB in regions run >= 10x, {} KB "
+                 ">= 100x); the hottest code holding 50% of executed PPC: {} KB, 90%: {} KB, 99%: {} KB",
+                 all, b_all >> 10, b10 >> 10, b100 >> 10, b50 >> 10, b90 >> 10, b99 >> 10);
+    }
+    { // Bet A item 4: how region runs began in this window
+        const u64 from_cpp = g_stats.runs; // (reset with the stats window, same 5 s cadence)
+        const u64 entries = count_totals.entries, disp = g_disp_count[0];
+        LOG_INFO(Core_ARM11,
+                 "JITCOUNT region entries {}: from C++ {:.1f}%, via the dispatcher lookup {:.1f}%, linked "
+                 "directly {:.1f}%; indirect exits back to C++ {}",
+                 entries, entries ? 100.0 * from_cpp / entries : 0.0, entries ? 100.0 * disp / entries : 0.0,
+                 entries ? 100.0 * (double(entries) - from_cpp - disp) / entries : 0.0, g_disp_count[1]);
+        g_disp_count[0] = g_disp_count[1] = 0;
+    }
+    if (g_bench && ++bench_window == g_bench && !g_bench_phase && !g_bench_done)
+        BenchSelect();
+    CountReport();
+    count_totals = CountTotals{};
+    for (int f = 0; f < 4; f++)
+        flag_set_total[f] = flag_dead_in_total[f] = flag_dead_out_total[f] = 0;
+    for (auto& v : vfp_total)
+        v = 0;
+    for (auto& v : vfp_runs_total)
+        v = 0;
+    for (auto& v : vfp_kind_total)
+        v = 0;
+}
+
 Jit::~Jit() {
     if (counts) {
-        CountFold();
-        CountReport();
+        // the 5 s window reports already have it: the big exit report coincided with exit hangs
+        if (!count_windowed) {
+            CountFold();
+            CountReport();
+        }
         delete counts;
+        for (auto& j : count_jits)
+            if (j == this)
+                j = nullptr;
     }
     for (auto& j : mapped_jits)
         if (j == this)
@@ -3387,6 +4144,21 @@ bool Jit::Classify(u32 host_pc, int& kind, int& cls, u32& guest) const {
         kind = WiiUPerf::JitBody;
         cls = static_cast<int>(map_instrs[r.first + i] & 0xFF);
         guest = r.guest + 4 * i;
+        if (map_cats) {
+            const u32 at = static_cast<u32>(p - r.code);
+            u32 cat = 0; // CatWork until the first mark
+            for (u32 k = 0; k < r.cat_n && (map_cats[r.cat_first + k] >> 8) <= at; k++)
+                cat = map_cats[r.cat_first + k] & 0xFF;
+            // Guest-state loads/stores (base register CPU) apart: in work = first-use loads and spills,
+            // in exits = write-back
+            const u32 w = *p, op = w >> 26;
+            const bool state = ((w >> 16) & 31) == CPU &&
+                               (op == 32 || op == 36 || op == 34 || op == 38 || op == 40 || op == 44 ||
+                                op == 48 || op == 50 || op == 52 || op == 54);
+            cls = static_cast<int>(cat);
+            if (state)
+                cls = cat == 2 ? CatClasses - 1 : CatClasses - 2;
+        }
     }
     return true;
 }
@@ -3454,6 +4226,7 @@ void Jit::Flush() {
     CountFold(); // before the code is reused
     map_count = 0; // before the code is reused
     map_instr_next = 0;
+    map_cat_next = 0;
     pending.clear();
     std::fill(slots.begin(), slots.end(), Slot{});
     SiteClear(code_start); // this JIT's fastmem sites point into the code being dropped
@@ -3464,6 +4237,18 @@ void Jit::Flush() {
 }
 
 const Jit::Slot* Jit::Compile(Slot& slot) {
+    struct CompileTimer {
+#if defined(__WIIU__)
+        // OS system time (64-bit, same 62.15625 MHz): Cemu's mftb gave nonsense here
+        const OSTime t0 = OSGetSystemTime();
+        ~CompileTimer() {
+            g_stats.compile_calls++;
+            const OSTime dt = OSGetSystemTime() - t0;
+            if (dt > 0 && dt < 0x40000000)
+                g_stats.compile_ticks += static_cast<u64>(dt);
+        }
+#endif
+    } compile_timer;
 #if defined(__WIIU__)
     if (g_vfp_relaxed) {
         // vfprelaxed: the host FPU flushes denormals (FPSCR[NI]) when the guest's FPSCR.FZ is set
@@ -3501,6 +4286,7 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     Emitter e(code_next);
     Compiler compiler(e, offsets);
     compiler.dispatcher = dispatcher;
+    compiler.count_state = counts;
     compiler.Prologue(pages);
     u32* const body = e.Ptr();
     e.ADDI(BUDGET, BUDGET, 0); // -n, patched below
@@ -3515,6 +4301,8 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         e.ADDI(R12, R12, 1);
         e.STW(R12, R11, 0);
     }
+    if (g_bench_stamp)
+        BenchStamp(e, 0);
     const u32* const counted_from = e.Ptr();
     u32 pc = slot.pc;
     u32 n = 0;
@@ -3546,6 +4334,80 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         }
     }
 #endif
+    if (g_hoist && !built_by_tier2 && compiler.caching) {
+        // Bet A spike: guest registers this region reads before writing, in first-use order, from
+        // a plain decode of its straight-line ARM instructions (an extra or missed register only
+        // changes where the load sits: the cache stays exact either way)
+        u8 order[16];
+        u32 count = 0;
+        u32 seen = 1u << 15, written = 0;
+        const auto read = [&](u32 r) {
+            if (!((seen | written) >> r & 1)) {
+                seen |= 1u << r;
+                order[count++] = static_cast<u8>(r);
+            }
+        };
+        u32 scan = slot.pc;
+        for (u32 k = 0; k < MaxRegionInstrs; k++, scan += 4) {
+            const u32 i = cpu.memory.Read32(scan);
+            if ((i >> 28) == 0xF)
+                break;
+            const bool always = (i >> 28) == 0xE;
+            const u32 rn = (i >> 16) & 15, rd = (i >> 12) & 15, rs = (i >> 8) & 15, rm = i & 15;
+            const u32 top = (i >> 25) & 7;
+            if ((i & 0x0FFFFFF0) == 0x012FFF10) { // BX / BLX register
+                read(rm);
+                break;
+            }
+            if (top == 5) // B / BL
+                break;
+            if (top <= 1 && (i & 0x0E000090) == 0x00000090 && ((i >> 5) & 3) == 0 && top == 0) {
+                // multiply family: Rm, Rs, accumulator (bits 12-15); result in bits 16-19
+                read(rm), read(rs), read(rd);
+                if (always)
+                    written |= 1u << rn;
+            } else if (top <= 1) { // data processing (immediate or register operand)
+                const u32 op = (i >> 21) & 15;
+                if (op != 13 && op != 15)
+                    read(rn);
+                if (top == 0) {
+                    read(rm);
+                    if (i & 0x10)
+                        read(rs);
+                }
+                if (rd == 15 && !(op >= 8 && op <= 11))
+                    break;
+                if (always && !(op >= 8 && op <= 11))
+                    written |= 1u << rd;
+            } else if (top == 2 || top == 3) { // load / store single
+                read(rn);
+                if (top == 3)
+                    read(rm);
+                if (!(i & (1u << 20)))
+                    read(rd);
+                else if (rd == 15)
+                    break;
+                else if (always)
+                    written |= 1u << rd;
+            } else if (top == 4) { // LDM / STM
+                read(rn);
+                if (!(i & (1u << 20)))
+                    for (u32 r = 0; r < 15; r++)
+                        if (i >> r & 1)
+                            read(r);
+                if ((i & (1u << 20)) && (i >> 15 & 1))
+                    break;
+            } else if (top == 6) { // VLDR / VSTR / VLDM / VSTM base
+                read(rn);
+            } else if (top == 7 && (i & 0x0F000000) == 0x0F000000) { // SVC
+                break;
+            }
+            if (((scan + 4) & 0xfff) == 0 || count >= 15)
+                break;
+        }
+        compiler.Preload(order, count);
+    }
+    u32 pad_words = 0; // jitpad words in this region (not counted toward the cold-region size)
     while (!ended && n < MaxRegionInstrs) {
         const u32 inst = cpu.memory.Read32(pc);
         const u32 instr_start = static_cast<u32>(e.Ptr() - body);
@@ -3588,11 +4450,21 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
                 end_kind = EndIndirect;
             break;
         }
+        if (g_pad) [[unlikely]] {
+            // R1 gate (jitpad): extra words after the instruction; with jitpadskip a branch over
+            // them, so they add code size but almost nothing executed
+            if (g_pad_skip)
+                e.Emit((18u << 26) | ((4u * (g_pad + 1)) & 0x03fffffcu)); // b past the pad
+            for (u32 k = 0; k < g_pad; k++)
+                e.Emit(0x60000000u); // nop
+            pad_words += g_pad + (g_pad_skip ? 1 : 0);
+        }
         if ((pc & 0xfff) == 0) {
             end_kind = EndPage;
             break;
         }
-        if (g_cold && e.Ptr() - code_next >= static_cast<std::ptrdiff_t>(Compiler::ColdRegionWords)) {
+        if (g_cold && e.Ptr() - code_next - static_cast<std::ptrdiff_t>(pad_words) >=
+                          static_cast<std::ptrdiff_t>(Compiler::ColdRegionWords)) {
             end_kind = EndCold;
             break;
         }
@@ -3672,6 +4544,14 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         m.guest = slot.pc;
         m.first = map_instr_next;
         m.n = built_by_tier2 ? 0 : static_cast<u16>(n);
+        m.cat_first = map_cat_next;
+        m.cat_n = 0;
+        if (map_cats && !built_by_tier2 &&
+            map_cat_next + compiler.cat_marks.size() <= map_cat_cap) {
+            for (const auto& [at, cat] : compiler.cat_marks)
+                map_cats[map_cat_next++] = (static_cast<u32>(at - code_next) << 8) | cat;
+            m.cat_n = static_cast<u16>(compiler.cat_marks.size());
+        }
         if (!built_by_tier2)
             map_instr_next += n;
         asm volatile("" ::: "memory");
@@ -3682,6 +4562,8 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         count_region.n = static_cast<u16>(n);
         count_region.end_kind = end_kind;
         FlagAnalysis(cpu.memory, slot.pc, n, count_region);
+        if (g_thread_time)
+            NoteCallTargets(cpu.memory, slot.pc, n);
         VfpAnalysis(cpu.memory, slot.pc, n, count_region);
         count_region.body = counted_from;
         count_region.end = tail;
@@ -3700,6 +4582,14 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         }
         for (const auto& range : count_region.slow)
             count_region.slow_words += static_cast<u32>(range.second - range.first);
+        count_region.cat_marks = compiler.cat_marks;
+        count_region.exits = compiler.exit_ids;
+        count_region.n_spill = compiler.n_spill, count_region.n_evict = compiler.n_evict;
+        count_region.n_first_load = compiler.n_first_load, count_region.n_wb_store = compiler.n_wb_store;
+        count_region.n_wb_calls = compiler.n_wb_calls, count_region.n_carry_in = compiler.n_carry_in;
+        count_region.n_cond_cached = compiler.n_cond_cached;
+        count_region.n_cond_uncached = compiler.n_cond_uncached;
+        count_region.n_cond_branch = compiler.n_cond_branch;
         u32 nt = 0;
         for (const auto& [stub, target] : compiler.links) {
             if (target == slot.pc)

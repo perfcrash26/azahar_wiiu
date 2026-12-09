@@ -17,6 +17,8 @@
 #include "video_core/pica/pica_core.h"
 
 extern "C" unsigned int d0_gx2_counts[64];
+extern "C" unsigned int d0_gx2_ticks[64];
+extern "C" unsigned int d0_gx2_timing;
 namespace GX2 {
 extern u32 d0_rep_draws;
 extern u32 d0_rep_same[10];
@@ -164,10 +166,12 @@ int __wrap___syscall_cond_wait(void* cond, void* lock, uint64_t timeout_ns) {
 namespace D0 {
 namespace {
 #define D0X(name) #name,
+#define D0C(name) #name,
 constexpr const char* Names[] = {
 #include "citra_wiiu/d0_gx2_list.h"
 };
 #undef D0X
+#undef D0C
 constexpr std::size_t NumNames = sizeof(Names) / sizeof(Names[0]);
 u32 start_frame = 0;
 u64 start_submit = 0;
@@ -176,6 +180,7 @@ u64 start_time = 0;
 
 void Enable(bool on) {
     Pica::g_d0 = on;
+    d0_gx2_timing = on ? 1u : 0u; // pa9: GX2 call times (d0=1)
 }
 
 void PlayStart(u32 frame) {
@@ -183,6 +188,7 @@ void PlayStart(u32 frame) {
         return;
     start_frame = frame;
     std::fill(std::begin(d0_gx2_counts), std::end(d0_gx2_counts), 0u);
+    std::fill(std::begin(d0_gx2_ticks), std::end(d0_gx2_ticks), 0u);
     GX2::d0_rep_draws = 0;
     std::fill(std::begin(GX2::d0_arrays), std::end(GX2::d0_arrays), 0u);
     std::fill(std::begin(GX2::d0_array_bytes), std::end(GX2::d0_array_bytes), u64{0});
@@ -254,6 +260,29 @@ void Report(u32 frame) {
                  "all-regs={:.1f} all+uni={:.1f}",
                  GX2::d0_rep_draws / frames, pct(r[0]), pct(r[1]), pct(r[2]), pct(r[3]), pct(r[4]),
                  pct(r[5]), pct(r[6]), pct(r[7]), pct(r[8]), pct(r[9]));
+    }
+    {
+        // pa9: time inside each GX2 call (ms per frame, us per call), most first
+        std::vector<std::pair<u32, u32>> tv;
+        u64 all = 0;
+        for (u32 i = 0; i < NumNames; i++)
+            if (d0_gx2_ticks[i]) {
+                tv.emplace_back(d0_gx2_ticks[i], i);
+                all += d0_gx2_ticks[i];
+            }
+        std::sort(tv.rbegin(), tv.rend());
+        std::string tl;
+        for (std::size_t i = 0; i < tv.size() && i < 16; i++) {
+            const u32 k = tv[i].second;
+            tl += fmt::format(" {}:{:.2f}ms/{:.1f}us", Names[k] + 3, tv[i].first / 62156.25 / frames,
+                              d0_gx2_counts[k] ? tv[i].first / 62.15625 / d0_gx2_counts[k] : 0.0);
+            if (i % 6 == 5 || i + 1 == std::min<std::size_t>(tv.size(), 16)) {
+                LOG_INFO(Frontend, "D0 GX2 time{}", tl);
+                tl.clear();
+            }
+        }
+        LOG_INFO(Frontend, "D0 GX2 time total {:.2f} ms/frame (inside GX2 calls on the GPU thread)",
+                 all / 62156.25 / frames);
     }
     std::string line;
     for (std::size_t i = 0; i < v.size(); i++) {

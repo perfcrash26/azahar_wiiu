@@ -32,6 +32,9 @@ class RasterizerInterface;
 
 namespace Pica {
 
+/// listrep=1 (gate 2): repeated command lists and their GPU-thread time
+void SetListRep(bool on);
+
 // Debug (GX2 HWVS line): draws the PICA side kept off the hardware vertex path, and their vertices
 extern u64 not_accelerated, not_accelerated_vertices;
 

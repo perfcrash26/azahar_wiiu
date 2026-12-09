@@ -320,20 +320,20 @@ void RasterizerGX2::SetHardwareShaders(bool on) {
 bool RasterizerGX2::AccelerateDrawBatch(bool is_indexed) {
     if (!hardware_shaders || regs.pipeline.use_gs != PipelineRegs::UseGS::No) {
         cpu_gs++;
-        return false;
+        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
     }
     if (!regs.lighting.disable && !hardware_lit && !(DebugMask() & 0x80000)) {
         cpu_lighting++;
-        return false;
+        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
     }
     if (regs.framebuffer.IsShadowRendering()) {
         cpu_shadow++;
-        return false;
+        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
     }
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Gx2Submit);
     if (!DrawHardwareVertices(is_indexed)) {
         hw_fallbacks++;
-        return false;
+        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
     }
     return true;
 }
@@ -775,7 +775,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         WiiUPerf::Scope uni_scope(WiiUPerf::Sub::Gx2VtxUni);
         // Unchanged since the last block (ShaderSetup::uniforms_dirty): reuse it without
         // converting the 96 float4s again (unireuse=0 turns it off, A/B)
-        u8* block = uniform_reuse && !setup.uniforms_dirty ? pica_block_cache.Reuse(stream) : nullptr;
+        u8* block = (uniform_reuse && !setup.uniforms_dirty) || g_exp_uniskip ? pica_block_cache.Reuse(stream) : nullptr;
         if (!block) {
             // Only the float uniforms written with a new value since the last block are converted
             // (unidelta=0: all 96)

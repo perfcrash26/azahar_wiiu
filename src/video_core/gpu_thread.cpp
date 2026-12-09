@@ -19,6 +19,7 @@
 #include "common/feature_keys.h"
 #include "video_core/gpu_irq_predictor.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/gpu_write_map.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/wiiu_meas.h"
 #include <chrono>
@@ -152,19 +153,23 @@ void WaitFor(u64 seq, u32 site) {
     Ack(seq);
 }
 
+bool d6_batch = true; // d6batch: D6 consumer reads the ring in batches
 } // namespace
 
 void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     Enable(on);
     g_d6 = on && k.On("d6", false); // B3: PICA decode on core 0
+    d6_batch = k.On("d6batch", true);
     // predictirq=1: interrupts predicted on the emulation thread (no wait for the GPU thread)
     SetPredict(on && (k.On("predictirq", true)));
     // vtxguard=1 (with predictirq): queued draws read their vertex data as it was when queued
     // (Memory::GuardGpuRead). In-place arrays stay on except on pages the CPU writes
     g_guard_on = Predicting() && k.On("vtxguard", true);
+    g_guard_time = g_guard_on && k.On("guardtime", false);
     g_swap_depth = static_cast<u32>(std::clamp(std::atoi(k.Get("swapdepth", "2").c_str()), 1, 4));
     LOG_INFO(HW_GPU, "vtxguard {}", g_guard_on ? "on" : "off");
     VideoCore::g_pred_zero = k.On("predzero", true);
+    VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
 }
 
 void Enable(bool on) {
@@ -244,6 +249,8 @@ void RunSync(const std::function<void()>& work, u32 site) {
     Ack(seq); // FIFO: everything queued before it has run too
 }
 
+void LogD6Ring(); // (defined with the D6 ring below)
+
 void ThrottleSwaps() {
     if (!enabled || OnGpuThread())
         return;
@@ -252,7 +259,20 @@ void ThrottleSwaps() {
     if (queued_swaps < g_swap_depth)
         return;
     WaitTimer timer{2};
+    const auto t0 = std::chrono::steady_clock::now();
     work_done.wait(lock, [] { return queued_swaps < g_swap_depth; });
+    g_throttle_ns += static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    g_throttles++;
+    static auto last = std::chrono::steady_clock::now();
+    if (const auto now = std::chrono::steady_clock::now(); now - last > std::chrono::seconds(5)) {
+        LOG_INFO(HW_GPU, "C2SYNC per 5 s: GPU thread idle {} ms; emulation throttled {} times, {} ms (swapdepth {})",
+                 g_gpu_idle_ns / 1000000, g_throttles, g_throttle_ns / 1000000, g_swap_depth);
+        if (g_d6)
+            LogD6Ring();
+        g_gpu_idle_ns = g_throttle_ns = g_throttles = 0;
+        last = now;
+    }
 }
 
 void FrameFence() {
@@ -282,6 +302,13 @@ void FrameFence() {
                  "waits item={:.2f} draw={:.2f} ({:.3f} ms)",
                  g.queue_copies / 300.0, g.queue_bytes / 300.0, g.copies / 300.0, g.copy_bytes / 300.0,
                  g.waits / 300.0, g.draw_waits / 300.0, g.wait_us / 300000.0);
+        if (g_guard_time) {
+            const auto& w = g.write_after;
+            LOG_INFO(HW_GPU,
+                     "GUARDTIME writes to guarded pages per 300 frames by time since marked: <100us={} "
+                     "<250={} <500={} <1ms={} <2ms={} <4ms={} <8ms={} more={}",
+                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
         g_guard = {};
     }
 }
@@ -387,6 +414,15 @@ Pica::PicaCore* d6_decode_core = nullptr;
 Pica::PicaCore* d6_draw_core = nullptr;
 const std::atomic<bool>* d6_stop = nullptr;
 u64 d6_packets = 0, d6_words = 0, d6_full_waits = 0;
+std::atomic<u64> d6_full_ns{0}, d6_empty_ns{0}, d6_empty_waits{0}; // pa11: time each side waits on the ring
+} // namespace
+void LogD6Ring() {
+    LOG_INFO(HW_GPU, "D6RING per 5 s: draw side waited for packets {} times, {} ms; decoder waited for "
+             "space {} ms; {} packets",
+             d6_empty_waits.load(), d6_empty_ns / 1000000, d6_full_ns / 1000000, d6_packets);
+    d6_empty_ns = 0, d6_full_ns = 0, d6_empty_waits = 0;
+}
+namespace {
 
 // Producer: room for n words (blocks while the draw thread is that far behind)
 u32* d6_out = nullptr;
@@ -396,12 +432,16 @@ void Publish(const u32* words, u32 n) {
     u32 head = ring_head.load(std::memory_order_relaxed);
     if (head - ring_tail.load(std::memory_order_acquire) + n > RingWords) {
         d6_full_waits++;
+        const auto w0 = std::chrono::steady_clock::now();
         std::unique_lock lock{ring_mutex};
         producer_waiting.store(true, std::memory_order_seq_cst);
         ring_space.wait(lock, [&] {
             return head - ring_tail.load(std::memory_order_acquire) + n <= RingWords;
         });
         producer_waiting.store(false, std::memory_order_relaxed);
+        d6_full_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now() - w0)
+                                           .count());
     }
     for (u32 i = 0; i < n; i++)
         ring[(head + i) & (RingWords - 1)] = words[i];
@@ -482,26 +522,49 @@ void EmitDirty(Pica::PicaCore& p, u32 also) {
     p.lighting.lut_dirty = 0;
 }
 
-// Consumer (draw thread): the next word; false once the decode thread is done and all is read
-bool Read(u32& w) {
-    u32 tail = ring_tail.load(std::memory_order_relaxed);
-    if (ring_head.load(std::memory_order_acquire) == tail) {
-        std::unique_lock lock{ring_mutex};
-        consumer_waiting.store(true, std::memory_order_seq_cst);
-        ring_data.wait(lock, [&] {
-            return ring_head.load(std::memory_order_acquire) != tail ||
-                   decode_finished.load(std::memory_order_acquire);
-        });
-        consumer_waiting.store(false, std::memory_order_relaxed);
-        if (ring_head.load(std::memory_order_acquire) == tail)
-            return false;
-    }
-    w = ring[tail & (RingWords - 1)];
-    ring_tail.store(tail + 1, std::memory_order_release);
+// Consumer (draw thread). Words are read in batches (pa11: one acquire + release + seq_cst check per
+// word cost ~28% of core 2): the head is loaded and the tail published once per batch (d6batch=0: per word)
+u32 rd_pos = 0, rd_end = 0;
+constexpr u32 ReadBatch = 4096;
+
+bool Refill() {
+    ring_tail.store(rd_pos, std::memory_order_release);
     if (producer_waiting.load(std::memory_order_seq_cst)) {
         std::scoped_lock lock{ring_mutex};
         ring_space.notify_one();
     }
+    u32 head = ring_head.load(std::memory_order_acquire);
+    if (head == rd_pos) {
+        const auto w0 = std::chrono::steady_clock::now();
+        {
+            std::unique_lock lock{ring_mutex};
+            consumer_waiting.store(true, std::memory_order_seq_cst);
+            ring_data.wait(lock, [&] {
+                return ring_head.load(std::memory_order_acquire) != rd_pos ||
+                       decode_finished.load(std::memory_order_acquire);
+            });
+            consumer_waiting.store(false, std::memory_order_relaxed);
+        }
+        d6_empty_waits++;
+        d6_empty_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now() - w0)
+                                            .count());
+        head = ring_head.load(std::memory_order_acquire);
+        if (head == rd_pos)
+            return false;
+    }
+    const u32 limit = d6_batch ? ReadBatch : 1;
+    rd_end = head - rd_pos > limit ? rd_pos + limit : head;
+    return true;
+}
+
+// The next word; false once the decode thread is done and all is read
+bool Read(u32& w) {
+    if (rd_pos == rd_end) [[unlikely]] {
+        if (!Refill())
+            return false;
+    }
+    w = ring[rd_pos++ & (RingWords - 1)];
     return true;
 }
 
@@ -670,6 +733,7 @@ void D6Start(Pica::PicaCore& decode, Pica::PicaCore& draw) {
     d6_decode_core = &decode;
     d6_draw_core = &draw;
     ring = std::make_unique<u32[]>(RingWords);
+    rd_pos = rd_end = ring_tail.load(std::memory_order_relaxed);
     decode.d6_decode = true;
     decode.dirty_regs.SetAllDirty(); // the first packet brings the draw side's registers in step
     LOG_INFO(HW_GPU, "D6: command lists decoded on core 0, drawn on the GPU thread");
@@ -719,7 +783,13 @@ void Serve(const std::atomic<bool>& stop) {
         Item item;
         {
             std::unique_lock lock{mutex};
-            work_ready.wait(lock, [&stop] { return !queue.empty() || stop.load(); });
+            if (queue.empty()) { // pa5: the GPU thread's real idle time (waiting for work)
+                const auto i0 = std::chrono::steady_clock::now();
+                work_ready.wait(lock, [&stop] { return !queue.empty() || stop.load(); });
+                g_gpu_idle_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                       std::chrono::steady_clock::now() - i0)
+                                                       .count());
+            }
             if (queue.empty())
                 break;
             item = std::move(queue.front());
@@ -824,7 +894,10 @@ void SetInterruptTarget(Service::GSP::InterruptHandler handler) {
 
 GuardStats g_guard;
 bool g_guard_on = false;
+bool g_guard_time = false;
 u32 g_swap_depth = 2; // frames the GPU thread may lag before the emulation thread waits
+std::atomic<u64> g_gpu_idle_ns{0}; // pa5
+u64 g_throttle_ns = 0, g_throttles = 0;
 std::atomic<bool> g_overlay_live{false};
 
 void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size) {

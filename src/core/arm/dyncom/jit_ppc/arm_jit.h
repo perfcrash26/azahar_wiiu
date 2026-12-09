@@ -80,6 +80,12 @@ struct Stats {
     // Time base ticks (PPC hosts): in InterpreterMainLoop, in region code (JitRunOne included),
     // and per class of instruction handed back to dyncom (JitRunOne calls and their ticks)
     u64 arm_ticks = 0, region_ticks = 0;
+    // C1 ledger: memory slow paths called from region code (Read*/Write*), and Compile
+    u64 slow_calls = 0, slow_ticks = 0, compile_calls = 0, compile_ticks = 0;
+    // C1 slow-path breakdown: by the page's type (PageType 0-3), misaligned, and ticks per kind
+    u64 slow_kind_calls[6] = {}, slow_kind_ticks[6] = {};
+    // by region (0 DSP RAM, 1 VRAM, 2 linear heap, 3 other) x (0 read, 1 write)
+    u64 slow_region_calls[5][2] = {}, slow_region_ticks[5][2] = {}; // 4: heap with a valid page pointer
     u64 one_calls[16] = {}, one_ticks[16] = {};
     // JitVfpCdp per operation (CdpKey: double, opc, bit 6, and for opc 7 bits 16-19 and 7)
     u32 cdp_calls[1024] = {};
@@ -218,6 +224,8 @@ public:
         const u32* end;
         u32 guest;        // ARM PC of the first instruction
         u32 first;        // index of its first instruction in map_instrs
+        u32 cat_first;    // jitcatmap: its first category mark in map_cats
+        u16 cat_n;        // jitcatmap: marks
         u16 n;            // instructions mapped (0: tier 2, not mapped)
     };
     bool Classify(u32 host_pc, int& kind, int& cls, u32& guest) const;
@@ -226,9 +234,13 @@ private:
     MapRegion* map = nullptr;
     // I1/I2 (battery key jitcount=1, Cemu measurement): per-region execution counts and sizes
     struct CountState* counts = nullptr;
-    void CountFold();
+    void CountFold(bool keep = false);
+    friend void CountReportWindow();
+    friend void BenchRun(ARMul_State* cpu);
     u32* map_instrs = nullptr; // (word offset from body << 8) | class
     u32 map_cap = 0, map_instr_cap = 0, map_instr_next = 0;
+    u32* map_cats = nullptr; // jitcatmap: (word offset from the region's code << 8) | word category
+    u32 map_cat_cap = 0, map_cat_next = 0;
     volatile u32 map_count = 0;
 };
 
@@ -240,6 +252,9 @@ enum ArmClass : int {
 int ClassOf(u32 inst);
 /// battery key jitmap=1: keep the code map (before the CPU cores are created)
 extern bool g_code_map;
+/// battery key jitcatmap=1 (with jitmap=1): the sampler splits region-body samples by word category
+/// (work / flags / exit / address / hand-back / condition, guest-state loads and stores apart)
+extern bool g_cat_map;
 /// battery key jitldm=1: LDM/STM and VLDM/VSTM with one page check per instruction (C1)
 extern bool g_fast_ldm;
 /// battery key jitldcount=1: count single loads/stores at run time by base register (C2a):
@@ -256,11 +271,40 @@ extern u32 g_fm_counts[FmBlocks];
 u32 SiteFind(u32 pc);
 void SiteAdd(const u32* site, const u32* stub, u32 pc);
 extern u32 g_site_count, g_fm_faults, g_fm_unknown, g_fm_flushes;
+extern std::unordered_map<u32, u32> g_slow_pages;
+extern std::unordered_map<u32, u32> g_slow_callers; // C1 (ledger=1 + jitmap=1): guest PC of heap slow calls
+/// jitcount: fold and report the counts so far, then start a new window (the exit report can be lost)
+void CountReportWindow();
+/// H1 isolation harness (battery key jitbench=<jitcount window>, needs jitcount=1). At that 5 s window
+/// the 48 hottest regions (executed PPC) are chosen; for ~3 s every region runs alone (budget = its
+/// size) so a target's entry state can be captured and its in-game time per run measured; then each
+/// captured region is replayed alone: warm, L1-I emptied (icbi), L1-D emptied (64 KB read), both,
+/// and cold (4 MB read). Replays repeat guest stores, so the run ends after the report (g_bench_done).
+extern int g_bench;
+extern volatile int g_bench_phase; // 1: capture
+extern bool g_bench_done;
+extern std::string g_bench_var; // jitbenchvar: code-generation variants to time (H1)
+void BenchBefore(ARMul_State* cpu);
+void BenchAfter(ARMul_State* cpu, u32 pc, u32 ran, u32 ticks);
+void BenchRun(ARMul_State* cpu);
+extern u32 g_fm_fault_ticks;
+extern bool g_ledger_detail; // ledger=1: slow-path breakdown by page type and top pages (C1) // C1: time base ticks one fastmem fault costs (self-test, 0 = not measured)
 u32 NoFastCount();
 /// battery key jitdump=<hex pc>,...: log (JITDUMP) the ARM and PPC words of regions covering them
 extern std::string g_dump;
 /// battery key jitcold=1: memory slow paths after the epilogue, fast paths fall through (C2b)
 extern bool g_cold;
+/// battery key jithoist=1 (Bet A spike, pa15): a region's first-use guest-register loads are
+/// emitted together at its body entry (overlapping their load-use stalls)
+extern bool g_hoist;
+extern u32 g_pad;
+extern bool g_pad_skip;
+/// jitvcold=1: VFP fallback calls out of line (the cold area after the region), not between fast paths
+extern bool g_vfp_cold;
+/// threadtime=1 (Bet C items 23/24): core-1 time and sync SVCs per guest thread, every 5 s
+extern bool g_thread_time;
+void ThreadSvc(u32 tid, u32 svc);
+extern void (*g_thread_svc_hook)(u32 svc);
 /// battery key jitfwd=1 (C8h): data processing reads its operands from, and writes its result
 /// and flags into, the cached host registers directly (no mr through r4/r5/r8; p53: `or` was
 /// 10.5% of ARM time)

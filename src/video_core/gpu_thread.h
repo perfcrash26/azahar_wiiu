@@ -107,8 +107,12 @@ struct GuardStats {
     u64 draws = 0, ranges = 0, pages_marked = 0, reads = 0, writes = 0, unmarks = 0, waits = 0,
         wait_us = 0, copies = 0, copy_bytes = 0, draw_waits = 0, queue_copies = 0, queue_bytes = 0, span_hits = 0, range_hits = 0,
         mark_ns = 0;
+    // guardtime=1 (Bet B timing): CPU writes to a guarded page by time since the page's last mark
+    // (us: <100 <250 <500 <1000 <2000 <4000 <8000 more)
+    u64 write_after[8] = {};
 };
 extern GuardStats g_guard;
+extern bool g_guard_time;
 extern bool g_guard_on;
 /// D6 (battery key d6=1, week checklist B3): a decode thread on core 0 runs the command-list
 /// items on `decode` (PicaCore with d6_decode) and sends packets to the GPU thread (the draw
@@ -127,5 +131,7 @@ void D6Draw(Pica::PicaCore& decode, bool is_indexed);
 /// battery key swapdepth (default 2): frames the GPU thread may lag before the emulation thread
 /// waits in ThrottleSwaps (NSMB2 stalls there during texture-upload bursts)
 extern u32 g_swap_depth;
+extern std::atomic<u64> g_gpu_idle_ns;
+extern u64 g_throttle_ns, g_throttles;
 
 } // namespace VideoCore::GpuThread

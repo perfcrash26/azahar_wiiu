@@ -97,6 +97,14 @@ void RasterizerGX2::SyncAndUploadLUTs() {
     if (!lf_dirty && !pica.proctex.table_dirty) {
         return;
     }
+    static bool uploaded_once = false;
+    if (g_exp_lutskip && uploaded_once) { // lutskip (ceiling experiment): tables never updated again
+        pica.lighting.lut_dirty = 0;
+        pica.fog.lut_dirty = false;
+        pica.proctex.table_dirty = 0;
+        return;
+    }
+    uploaded_once = true;
     // Tables the game re-sent unchanged are already in the LUT textures: drop them before
     // waiting (lutsame=0 turns it off, A/B). The shadows hold the raw PICA entries last written
     const auto unchanged = [this](const auto& table, u32* shadow, u32 bit) {

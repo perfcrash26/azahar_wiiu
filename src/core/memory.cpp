@@ -4,6 +4,7 @@
 
 #include <bit>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <csignal>
 #include <cstring>
@@ -29,6 +30,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "core/wiiu_fastmem.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/gpu_write_map.h"
@@ -169,6 +171,8 @@ public:
     std::unique_ptr<u32[]> guard_hot = std::make_unique<u32[]>(GuardPages);
     // Set once the CPU writes the page while it is guarded (sticky; read by the GPU thread)
     std::unique_ptr<u8[]> guard_written = std::make_unique<u8[]>(GuardPages);
+    // guardtime=1: when each guarded page was last marked (steady_clock us)
+    std::unique_ptr<u64[]> guard_marked_at = std::make_unique<u64[]>(GuardPages);
     // Bumped whenever the page is unmarked: CPU writes go unseen until it is marked again
     std::unique_ptr<u32[]> guard_gen = std::make_unique<u32[]>(GuardPages);
     // Bumped on every unmark (and remap): unchanged since a range was marked = still all marked
@@ -235,6 +239,11 @@ public:
     /// waits until the GPU thread has read it, and the page is unmarked once it has. True when
     /// the rasterizer doesn't also cache the page: the caller then accesses it directly, without
     /// the rasterizer flush.
+    static u64 NowUs() {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    }
     bool GuardAccess(VAddr vaddr, bool write) {
         if (!VideoCore::GpuThread::g_guard_on)
             return false;
@@ -251,6 +260,14 @@ public:
         // range (GuardGpuRead's fast path), so only the read ranges know who still reads it
         if (!write)
             return !cache_marker.IsCached(vaddr);
+        if (VideoCore::GpuThread::g_guard_time) [[unlikely]] {
+            const u64 dt = NowUs() - guard_marked_at[i];
+            static constexpr u64 edges[7] = {100, 250, 500, 1000, 2000, 4000, 8000};
+            u32 b = 0;
+            while (b < 7 && dt >= edges[b])
+                b++;
+            g.write_after[b]++;
+        }
         guard_written[i] = 1;
         guard_any_written.store(true, std::memory_order_relaxed);
         if (VideoCore::GpuThread::HasUnfinishedReads()) {
@@ -499,6 +516,23 @@ public:
             // outside the linear heaps and VRAM there is nothing to flush at all
             if (mode == FlushMode::Flush && !ReadNeedsGpu(start, size)) {
                 WiiUMeas::SkippedSync();
+                return;
+            }
+            if (mode == FlushMode::Flush && VideoCore::GpuWriteMap::clear_after_sync) {
+                // flushclear: flush whole pages, then (the GPU queue drained by RunSync) mark them
+                // clean: the next read of these pages does not wait until new GPU work marks them
+                const VAddr ps = start & ~CITRA_PAGE_MASK;
+                const VAddr pe = (start + size + CITRA_PAGE_MASK) & ~CITRA_PAGE_MASK;
+                VideoCore::GpuThread::RunSync(
+                    [&] { RasterizerFlushVirtualRegion(ps, pe - ps, FlushMode::Flush); }, 4);
+                const auto clear = [&](VAddr region_start, VAddr region_end, PAddr paddr_region_start) {
+                    if (ps >= region_end || pe <= region_start)
+                        return;
+                    const VAddr s = std::max(ps, region_start), e = std::min(pe, region_end);
+                    VideoCore::GpuWriteMap::Clear(paddr_region_start + (s - region_start), e - s);
+                };
+                clear(LINEAR_HEAP_VADDR, LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
+                clear(NEW_LINEAR_HEAP_VADDR, NEW_LINEAR_HEAP_VADDR_END, FCRAM_PADDR);
                 return;
             }
             VideoCore::GpuThread::RunSync([&] { RasterizerFlushVirtualRegion(start, size, mode); }, 4);
@@ -900,6 +934,8 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
 template <typename T>
 void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
                          const T data) {
+    if (GuestProf::g_on) [[unlikely]]
+        GuestProf::Store(vaddr, sizeof(T));
     u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -1246,6 +1282,8 @@ bool MemorySystem::GuardGpuRead(PAddr start, u32 size, u32 seq) {
         u32& last = impl->guard_seq[i];
         const bool marked = last != 0;
         last = seq;
+        if (VideoCore::GpuThread::g_guard_time) [[unlikely]]
+            impl->guard_marked_at[i] = Impl::NowUs();
         if (marked)
             continue;
         g.pages_marked++;

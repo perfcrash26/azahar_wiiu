@@ -21,6 +21,7 @@
 #include <string>
 #include "core/arm/dyncom/arm_dyncom_dec.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "core/arm/dyncom/arm_dyncom_run.h"
 #include "core/arm/dyncom/arm_dyncom_thumb.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
@@ -1713,6 +1714,8 @@ unsigned InterpreterMainLoop(ARMul_State* cpu) {
     }
 DISPATCH: {
     WIIU_DISPATCH_COUNT();
+    if (GuestProf::g_on) [[unlikely]]
+        GuestProf::Block(cpu, num_instrs);
     if (!cpu->NirqSig) {
         if (!(cpu->Cpsr & 0x80)) {
             goto END;
@@ -1750,10 +1753,23 @@ DISPATCH: {
                 const bool trace = ArmJitPPC::g_diag & ArmJitPPC::DiagTrace;
                 if (trace)
                     ArmJitPPC::TraceRun(cpu->Reg[15], reinterpret_cast<const void*>(region->code), -1);
+                u32 budget = left > 0xffffffffu ? 0xffffffffu : static_cast<u32>(left);
+                const u32 bench_pc = cpu->Reg[15];
+                if (ArmJitPPC::g_bench_phase) [[unlikely]] { // H1 capture: one region per call
+                    budget = region->n;
+                    ArmJitPPC::BenchBefore(cpu);
+                }
                 const u32 t0 = ArmJitPPC::Tick();
-                const u32 ran = region->code(cpu, left > 0xffffffffu ? 0xffffffffu
-                                                                     : static_cast<u32>(left));
-                ArmJitPPC::g_stats.region_ticks += ArmJitPPC::Tick() - t0;
+                const u32 ran = region->code(cpu, budget);
+                const u32 dt = ArmJitPPC::Tick() - t0;
+                ArmJitPPC::g_stats.region_ticks += dt;
+                if (ArmJitPPC::g_bench_phase) [[unlikely]] {
+                    ArmJitPPC::BenchAfter(cpu, bench_pc, ran, dt);
+                    if (ArmJitPPC::g_bench_done) { // replays changed guest memory: stop now
+                        num_instrs += ran;
+                        goto END;
+                    }
+                }
                 if (trace)
                     ArmJitPPC::TraceRun(cpu->Reg[15], nullptr, static_cast<int>(ran));
                 num_instrs += ran;
@@ -4019,6 +4035,8 @@ SWI_INST: {
         {
             // ARM time = loop time minus SVCs (HLE services, GPU commands, rasterizer)
             const auto svc_start = std::chrono::steady_clock::now();
+            if (ArmJitPPC::g_thread_time) [[unlikely]]
+                ArmJitPPC::ThreadSvc(0, inst_cream->num & 0xFFFF);
             Kernel::SVCContext{cpu->system}.CallSVC(inst_cream->num & 0xFFFF);
             const u64 svc_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now() - svc_start)

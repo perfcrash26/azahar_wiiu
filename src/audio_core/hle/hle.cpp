@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <condition_variable>
 #include <mutex>
@@ -40,6 +42,8 @@ using InterruptType = Service::DSP::InterruptType;
 namespace AudioCore {
 
 bool g_dsp_async = false;
+bool g_dsp_inline = false;
+bool g_dsp_spin = false;
 
 DspHle::DspHle(Core::System& system) : DspHle(system, system.Memory(), system.CoreTiming()) {}
 
@@ -108,7 +112,14 @@ private:
     std::mutex job_mutex;
     std::condition_variable job_cv, done_cv;
     bool job_go = false, job_done = true, job_quit = false;
+    std::atomic<bool> job_done_flag{true}; // dspspin: the join spins on this instead of the condvar
     u64 async_ticks = 0, async_waits = 0;
+    // BB4 hand-off: post -> worker pickup latency, join wait time, frames run inline at the join
+    std::chrono::steady_clock::time_point job_posted{};
+    u64 pickup_ns = 0, pickups = 0, wait_ns = 0, inline_joins = 0;
+    // BB4: frame-part times (worker thread writes, the emulation thread logs after a join)
+    u64 prof_frames = 0, prof_active = 0, prof_tick_ns = 0, prof_mix_ns = 0, prof_final_ns = 0,
+        prof_out_ns = 0, prof_total_ns = 0;
     std::array<u64, static_cast<std::size_t>(JoinCause::Count)> joins{};
 #ifdef __WIIU__
     OSThread worker_thread;
@@ -239,12 +250,19 @@ void DspHle::Impl::WorkerLoop() {
         job_cv.wait(lock, [this] { return job_go || job_quit; });
         if (job_quit)
             return;
+        if (!job_go) // taken by the join (dspinline) meanwhile
+            continue;
         job_go = false;
+        pickup_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now() - job_posted)
+                                          .count());
+        pickups++;
         lock.unlock();
         StereoFrame16 frame = GenerateCurrentFrame();
         parent.OutputFrame(std::move(frame));
         lock.lock();
         job_done = true;
+        job_done_flag.store(true, std::memory_order_release);
         done_cv.notify_one();
     }
 }
@@ -254,13 +272,34 @@ void DspHle::Impl::Join(JoinCause cause) {
         return;
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Dsp);
     joins[static_cast<std::size_t>(cause)]++;
+    const auto w0 = std::chrono::steady_clock::now();
     {
         std::unique_lock lock{job_mutex};
-        if (!job_done) {
+        if (g_dsp_inline && job_go) {
+            // dspinline: the worker hasn't picked the frame up yet: run it here (no wake-up wait)
+            job_go = false;
+            lock.unlock();
+            StereoFrame16 frame = GenerateCurrentFrame();
+            parent.OutputFrame(std::move(frame));
+            lock.lock();
+            job_done = true;
+            job_done_flag.store(true, std::memory_order_release);
+            inline_joins++;
+        } else if (!job_done) {
             async_waits++;
-            done_cv.wait(lock, [this] { return job_done; });
+            if (g_dsp_spin) {
+                lock.unlock();
+                while (!job_done_flag.load(std::memory_order_acquire)) {
+                }
+                lock.lock();
+            } else {
+                done_cv.wait(lock, [this] { return job_done; });
+            }
         }
     }
+    wait_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - w0)
+                                    .count());
     pending = false;
     memory_system.DspTrap(false);
 }
@@ -542,18 +581,30 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
 
     std::array<QuadFrame32, 3> intermediate_mixes = {};
 
+    // BB4 measurement: steady_clock time per part of the frame (sources, mixes, final mixers, output)
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    u64 tick_ns = 0, mix_ns = 0;
+    u32 active = 0;
     // Generate intermediate mixes
     for (std::size_t i = 0; i < HLE::num_sources; i++) {
+        const auto a = Clock::now();
         write.source_statuses.status[i] =
             sources[i].Tick(read.source_configurations.config[i], read.adpcm_coefficients.coeff[i]);
+        const auto b = Clock::now();
+        active += write.source_statuses.status[i].is_enabled ? 1 : 0;
         for (std::size_t mix = 0; mix < 3; mix++) {
             sources[i].MixInto(intermediate_mixes[mix], mix);
         }
+        tick_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count();
+        mix_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - b).count();
     }
 
     // Generate final mix
+    const auto t1 = Clock::now();
     write.dsp_status = mixers.Tick(read.dsp_configuration, read.intermediate_mix_samples,
                                    write.intermediate_mix_samples, intermediate_mixes);
+    const auto t2 = Clock::now();
 
     StereoFrame16 output_frame = mixers.GetOutput();
 
@@ -564,6 +615,15 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
         }
     }
 
+    const auto t3 = Clock::now();
+    const auto ns = [](auto d) { return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+    prof_frames++;
+    prof_active += active;
+    prof_tick_ns += tick_ns;
+    prof_mix_ns += mix_ns;
+    prof_final_ns += ns(t2 - t1);
+    prof_out_ns += ns(t3 - t2);
+    prof_total_ns += ns(t3 - t0);
     return output_frame;
 }
 
@@ -581,6 +641,8 @@ bool DspHle::Impl::Tick() {
             {
                 std::scoped_lock lock{job_mutex};
                 job_done = false;
+                job_done_flag.store(false, std::memory_order_release);
+                job_posted = std::chrono::steady_clock::now();
                 job_go = true;
             }
             job_cv.notify_one();
@@ -589,6 +651,25 @@ bool DspHle::Impl::Tick() {
                 LOG_INFO(Audio_DSP,
                          "dspasync: {} frames, joins tick {} memory {} service {} sync {}, waited {}",
                          async_ticks, joins[0], joins[1], joins[2], joins[3], async_waits);
+            if (async_ticks % 400 == 0) {
+                const u64 j = joins[0] + joins[1] + joins[2] + joins[3];
+                LOG_INFO(Audio_DSP,
+                         "DSPHANDOFF per frame: worker pickup {:.0f} us after the post; join wait {:.0f} us "
+                         "avg over {} joins; inline at the join {}",
+                         pickups ? pickup_ns / 1e3 / pickups : 0.0, j ? wait_ns / 1e3 / j : 0.0, j,
+                         inline_joins);
+                pickup_ns = pickups = wait_ns = inline_joins = 0;
+            }
+            if (prof_frames >= 400) { // with the dspasync line, ~every 2 s (not per frame: UDP flood)
+                LOG_INFO(Audio_DSP,
+                         "DSPPROF per frame: total {:.0f} us = sources {:.0f} + mixes {:.0f} + final mixers {:.0f} + "
+                         "output {:.0f}; active sources {:.1f}",
+                         prof_total_ns / 1e3 / prof_frames, prof_tick_ns / 1e3 / prof_frames,
+                         prof_mix_ns / 1e3 / prof_frames, prof_final_ns / 1e3 / prof_frames,
+                         prof_out_ns / 1e3 / prof_frames, double(prof_active) / prof_frames);
+                prof_frames = prof_active = 0;
+                prof_tick_ns = prof_mix_ns = prof_final_ns = prof_out_ns = prof_total_ns = 0;
+            }
             return is_on;
         }
 

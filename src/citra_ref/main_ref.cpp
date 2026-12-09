@@ -33,6 +33,7 @@
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
@@ -51,6 +52,8 @@
 extern int wiiu_fs_delay_pct; // fs/file.cpp
 
 bool wiiu_entropy_fixed = false; // read by the cfg/ssl services (src/common/wiiu_perf.h)
+
+static u32 g_prof_from = 0; // CITRA_PROF=<frame>
 
 namespace AudioCore { // dsp_interface.cpp
 extern std::string wiiu_audio_dump_path;
@@ -96,6 +99,10 @@ public:
 
     void PollEvents() override {
         emulated_frames++;
+        if (g_prof_from && emulated_frames == g_prof_from) { // CITRA_PROF=<frame>: count from here
+            GuestProf::Reset();
+            LOG_INFO(Frontend, "GPROF counting from frame {}", emulated_frames);
+        }
         if (std::find(hash_frames.begin(), hash_frames.end(), emulated_frames) !=
             hash_frames.end())
             hashes += (hashes.empty() ? "" : " ") + Battery::Checkpoint(system, emulated_frames);
@@ -191,6 +198,10 @@ void ApplySettings() {
 #if defined(__powerpc__) && !defined(__powerpc64__)
     // P4 ARM->PPC JIT (PowerPC qemu reference only): battery key jit=1 or CITRA_JIT=1
     ArmJitPPC::g_enabled = Battery::Flag("jit", false) || std::getenv("CITRA_JIT") != nullptr;
+    // CITRA_PROF=<frame>: guest-code profile (GPROF lines) from that emulated frame on
+    g_prof_from = std::getenv("CITRA_PROF") ? std::strtoul(std::getenv("CITRA_PROF"), nullptr, 10) : 0;
+    g_prof_from = std::getenv("CITRA_PROF") ? static_cast<u32>(std::strtoul(std::getenv("CITRA_PROF"), nullptr, 10)) : 0;
+    GuestProf::g_on = g_prof_from != 0; // (counters reset at that frame)
     LOG_INFO(Frontend, "ARM JIT {}", ArmJitPPC::g_enabled ? "on" : "off");
 #endif
     // Decoded shader interpreter (results must match): CITRA_FASTVS=0 or battery key fastvs=0 off
@@ -352,6 +363,8 @@ int main(int argc, char** argv) {
             };
             const auto run_loop = [&] {
                 while (window.IsOpen()) {
+                    if (g_prof_from && !GuestProf::g_on && window.EmulatedFrames() >= g_prof_from)
+                        GuestProf::g_on = true, LOG_INFO(Frontend, "GPROF on at frame {}", window.EmulatedFrames());
                     if (!VideoCore::GpuThread::Enabled())
                         save_state();
                     const auto run_status = system.RunLoop();
@@ -382,6 +395,7 @@ int main(int argc, char** argv) {
                 save_state(); // the stop frame is usually the save frame
             }
         }
+        GuestProf::Report(); // CITRA_PROF=1
         // CITRA_PEEK=<hex addr>:<hex len>: dump guest words at the end (e.g. a hot loop's code)
         if (const char* peek = std::getenv("CITRA_PEEK"); peek && status == "OK") {
             u32 addr = std::strtoul(peek, nullptr, 16);

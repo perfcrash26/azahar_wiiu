@@ -9,6 +9,7 @@
 #include "video_core/rasterizer_cache/rasterizer_cache.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
 #include "video_core/renderer_gx2/gx2_keys.h"
+#include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/gx2_rasterizer.h"
 #include "video_core/renderer_gx2/gx2_util.h"
 #include "video_core/renderer_gx2/renderer_gx2.h"
@@ -49,6 +50,11 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     SetTinyScissor(k.On("gpuscissor", false));
     SetScissorLog(k.On("scissorlog", false));
     VideoCore::g_wipe_log = k.On("wipelog", false);
+    g_exp_uniskip = k.On("uniskip", false);
+    g_exp_funiskip = k.On("funiskip", false);
+    g_exp_lutskip = k.On("lutskip", false);
+    g_exp_cpuvsskip = k.On("cpuvsskip", false);
+    Pica::SetListRep(k.On("listrep", false));
     g_rt_flush = k.On(
         "rtflush",
         true); // CB flush before sampling a rendered surface (p83: left strip fixed, 0 fps cost)

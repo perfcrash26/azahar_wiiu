@@ -387,14 +387,14 @@ void RasterizerGX2::UploadUniforms(const Pipeline& pipeline) {
     vs_uniforms.flip_viewport = vs_uniforms.flip_viewport ? 0 : 1;
     // Unchanged data rebinds the previous copy (CachedBlock)
     if (pipeline.vs_block >= 0) {
-        u8* block = UniformFlags() && !vs_data_dirty ? vs_block_cache.Reuse(stream) : nullptr;
+        u8* block = (UniformFlags() && !vs_data_dirty) || g_exp_funiskip ? vs_block_cache.Reuse(stream) : nullptr;
         if (!block)
             block = vs_block_cache.Get(stream, &vs_uniforms, sizeof(vs_uniforms),
                                        GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
         GX2SetVertexUniformBlock(pipeline.vs_block, sizeof(vs_uniforms), block);
     }
     if (pipeline.fs_block >= 0) {
-        u8* block = UniformFlags() && !fs_data_dirty ? fs_block_cache.Reuse(stream) : nullptr;
+        u8* block = (UniformFlags() && !fs_data_dirty) || g_exp_funiskip ? fs_block_cache.Reuse(stream) : nullptr;
         if (!block)
             block = fs_block_cache.Get(stream, &fs_data, sizeof(fs_data),
                                        GX2_INVALIDATE_MODE_UNIFORM_BLOCK);

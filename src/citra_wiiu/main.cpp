@@ -532,6 +532,70 @@ int main(int argc, char** argv) {
     return AppThread::ret;
 }
 
+namespace RingBench {
+// Gate 1 (ringbench=1): the cost of handing draw-sized packets from core 2 to a consumer on core 0
+// through a single-producer single-consumer ring (what a split GPU thread would do per draw)
+struct alignas(64) Packet {
+    u64 stamp;
+    u32 words[14];
+};
+constexpr u32 Slots = 1024, Count = 200000;
+Packet ring[Slots];
+alignas(64) std::atomic<u32> head{0};
+alignas(64) std::atomic<u32> tail{0};
+u64 consumer_ns = 0, latency_ns = 0, sum = 0;
+OSThread consumer;
+alignas(16) u8 consumer_stack[64 * 1024];
+
+u64 NowNs() {
+    return static_cast<u64>(OSTicksToNanoseconds(OSGetSystemTime()));
+}
+
+int Consume(int, const char**) {
+    const u64 t0 = NowNs();
+    for (u32 n = 0; n < Count; n++) {
+        u32 t = tail.load(std::memory_order_relaxed);
+        while (head.load(std::memory_order_acquire) == t) {
+        }
+        const Packet& p = ring[t % Slots];
+        u64 s = 0;
+        for (u32 w : p.words)
+            s += w;
+        sum += s;
+        latency_ns += NowNs() - p.stamp;
+        tail.store(t + 1, std::memory_order_release);
+    }
+    consumer_ns = NowNs() - t0;
+    return 0;
+}
+
+void Run() {
+    head = 0, tail = 0, latency_ns = 0;
+    OSCreateThread(&consumer, Consume, 0, nullptr, consumer_stack + sizeof(consumer_stack),
+                   sizeof(consumer_stack), 16, OS_THREAD_ATTRIB_AFFINITY_CPU0);
+    OSResumeThread(&consumer);
+    const u64 t0 = NowNs();
+    for (u32 n = 0; n < Count; n++) {
+        const u32 h = head.load(std::memory_order_relaxed);
+        while (h - tail.load(std::memory_order_acquire) >= Slots) {
+        }
+        Packet& p = ring[h % Slots];
+        for (u32 w = 0; w < 14; w++)
+            p.words[w] = n + w;
+        p.stamp = NowNs();
+        head.store(h + 1, std::memory_order_release);
+    }
+    const u64 producer_ns = NowNs() - t0;
+    int result = 0;
+    OSJoinThread(&consumer, &result);
+    LOG_INFO(Frontend,
+             "RINGBENCH core {} -> core 0, {} packets of 64 B: producer {:.0f} ns/packet, consumer {:.0f} "
+             "ns/packet, mean latency {:.1f} us (sum {})",
+             OSGetCoreId(), Count, double(producer_ns) / Count, double(consumer_ns) / Count,
+             latency_ns / 1000.0 / Count, sum);
+}
+} // namespace RingBench
+
 static int AppMain(int argc, char** argv, bool battery, bool split) {
     LOG_INFO(Frontend, "Azahar Wii U {} {} ({})", Common::g_scm_branch, Common::g_scm_desc,
              Common::g_build_date);
@@ -629,6 +693,10 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         VideoCore::GpuThread::ApplyKeys(g_keys, gputhread);
         // dspasync=1: audio frames computed on core 0, exact (the guest waits on any DSP access)
         AudioCore::g_dsp_async = KeyOn("dspasync", false);
+        AudioCore::g_dsp_inline = KeyOn("dspinline", false); // BB4 A/B
+        AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
+        if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
+            RingBench::Run();
         if (path.empty()) {
             LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", WIIU_HOME());
             ret = 1;
@@ -652,10 +720,13 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 WiiUPerf::SetProfilePath(profile_path.c_str());
                 // bucket timing: on in batteries (measurements), off for players (p60: MK7 +2.6%)
                 WiiUPerf::g_scopes = KeyOn("scopes", battery);
+                WiiUPerf::g_spin_c1_us = static_cast<std::uint32_t>(std::atoi(Key("c1spin", "0").c_str()));
+                WiiUPerf::g_spin_c2_us = static_cast<std::uint32_t>(std::atoi(Key("c2spin", "0").c_str()));
                 WiiUPerf::SetOptions(
                     KeyOn("spinners", true),
                     KeyOn("sampler", true),
                     std::atoi(Battery::Get("instr_from", "600").c_str()));
+                WiiUPerf::SetSlowFrameMs(std::atoi(Battery::Get("slowms", "0").c_str()));
                 WiiUPerf::Init();
                 // autoexit.txt = seconds: quit cleanly after that long (unattended runs)
                 const std::string autoexit_file = SettingFile("autoexit.txt");
@@ -789,6 +860,10 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     const auto run_status = system.RunLoop();
                     if (run_status == Core::System::ResultStatus::ShutdownRequested)
                         break;
+                    if (ArmJitPPC::g_bench_done) { // H1 replayed guest stores: the run ends here
+                        status = "BENCH";
+                        break;
+                    }
                     if (run_status != Core::System::ResultStatus::Success) {
                         LOG_CRITICAL(Frontend, "Emulation stopped: {} {}",
                                      static_cast<int>(run_status),

@@ -242,6 +242,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool g_rt_flush = false;
+bool g_exp_uniskip = false, g_exp_funiskip = false, g_exp_lutskip = false, g_exp_cpuvsskip = false;
 
 namespace {
 // Colour targets drawn to since their last flush (a handful at a time)

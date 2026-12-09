@@ -22,6 +22,7 @@
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_impl.h"
 #include "video_core/gpu_copy_delay.h"
@@ -256,6 +257,8 @@ void GPU::ExecuteOn(const Service::GSP::Command& command, Kernel::Process& proce
     case CommandId::SubmitCmdList: {
         auto& params = command.submit_gpu_cmdlist;
         auto& cmdbuffer = regs.internal.pipeline.command_buffer;
+        if (GuestProf::g_on) [[unlikely]]
+            GuestProf::List(params.address, params.size);
 
         // Write to the command buffer GPU registers
         cmdbuffer.addr[0].Assign(VirtualToPhysicalAddress(params.address) >> 3);

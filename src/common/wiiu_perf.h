@@ -64,6 +64,9 @@ void Init();
 // Before Init(): turn the idle spinners (per-core busy %) or the PC sampler off, to measure
 // what they cost, and the emulated frame at which they start (0 = at Init)
 void SetOptions(bool spinners, bool sampler, std::uint32_t start_frame);
+// slowms=N (battery): log the bucket breakdown of every frame of N ms or more (up to 300 per run)
+// instead of the default >= 60 ms and >= 1.5x the recent average (40 per run)
+void SetSlowFrameMs(std::uint32_t ms);
 // Before exit or relaunch: cancel the sampler alarm and stop the spinners (the watchdog keeps
 // running until StopWatchdog, so a hang on the way out still reports its phase)
 void Shutdown();
@@ -90,9 +93,18 @@ void SetGuestPc(const std::uint32_t* pc);
 enum JitKind : int { JitEntry, JitBody, JitExit, JitDispatcher, JitTier2, JitArea, JitKindCount };
 using JitClassifyFn = bool (*)(std::uint32_t host_pc, int& kind, int& cls, std::uint32_t& guest);
 void SetJitClassifier(JitClassifyFn fn, const char* const* class_names, int classes);
+/// pa3 (threadtime=1 + sampler): the guest thread now running on the emulation thread, and the
+/// JIT's guest-function lookup (call targets seen while compiling) for the per-thread profile
+void SetGuestThread(std::uint32_t tid);
+using GuestFuncFn = std::uint32_t (*)(std::uint32_t guest_pc);
+void SetGuestFuncOf(GuestFuncFn fn);
 
 std::uint64_t Now();
 extern bool g_scopes; // battery key scopes (default on): bucket timing
+/// pa16 sensitivity test (keys c1spin / c2spin, microseconds): busy-wait added per GSP command-queue
+/// trigger on the emulation thread, and per present on the GPU thread
+extern std::uint32_t g_spin_c1_us, g_spin_c2_us;
+void Spin(std::uint32_t us);
 /// Extra watchdog values (fastmem debug): when g_wd_on, the watchdog adds "fm" + these 8 hex words
 /// to its line every 2 s (written lock-free by anyone, e.g. an exception handler)
 extern volatile bool g_wd_on;
@@ -124,6 +136,7 @@ private:
 
 inline void Init() {}
 inline void SetOptions(bool, bool, std::uint32_t) {}
+inline void SetSlowFrameMs(std::uint32_t) {}
 inline void Shutdown() {}
 inline void StopWatchdog() {}
 inline void SetPhase(const char*) {}
@@ -136,6 +149,9 @@ inline void SetGuestPc(const std::uint32_t*) {}
 enum JitKind : int { JitEntry, JitBody, JitExit, JitDispatcher, JitTier2, JitArea, JitKindCount };
 using JitClassifyFn = bool (*)(std::uint32_t host_pc, int& kind, int& cls, std::uint32_t& guest);
 inline void SetJitClassifier(JitClassifyFn, const char* const*, int) {}
+inline void SetGuestThread(std::uint32_t) {}
+using GuestFuncFn = std::uint32_t (*)(std::uint32_t guest_pc);
+inline void SetGuestFuncOf(GuestFuncFn) {}
 class Scope {
 public:
     explicit Scope(Sub) {}

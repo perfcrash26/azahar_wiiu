@@ -3,6 +3,9 @@
 // Refer to the license.txt file included.
 
 #include "common/arch.h"
+#include "common/hash.h"
+#include <unordered_map>
+#include <chrono>
 #include "common/archives.h"
 #include "common/microprofile.h"
 #include "common/wiiu_perf.h"
@@ -336,11 +339,52 @@ void D0fReset() {
  * On the other hand, if PICA debugging is enabled we should avoid optimizations
  * that would make debugging more complicated.
  */
+namespace {
+// Gate 2 (listrep=1): per processed command list (with the sub-lists it jumps to), whether its words
+// equal the last list processed from the same address, and the GPU-thread time it took (its draws
+// included): the core-2 time a replay of repeated lists could skip
+bool g_listrep = false;
+u64 listrep_hash = 0;
+struct ListRepStats {
+    u64 lists = 0, rep_lists = 0, ns = 0, rep_ns = 0, words = 0, rep_words = 0;
+} listrep;
+std::unordered_map<u32, u64> listrep_last; // list address -> combined hash of its last processing
+} // namespace
+void SetListRep(bool on) {
+    g_listrep = on;
+}
+
 void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
     if (ignore_list) {
         signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
         return;
     }
+    struct ListRepScope {
+        PAddr addr;
+        u32 words;
+        std::chrono::steady_clock::time_point t0;
+        bool on;
+        ~ListRepScope() {
+            if (!on)
+                return;
+            const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - t0)
+                                                .count());
+            auto& last = listrep_last[addr];
+            const bool rep = last == listrep_hash;
+            last = listrep_hash;
+            listrep.lists++, listrep.ns += ns, listrep.words += words;
+            if (rep)
+                listrep.rep_lists++, listrep.rep_ns += ns, listrep.rep_words += words;
+            if (listrep.lists % 600 == 0)
+                LOG_INFO(HW_GPU,
+                         "LISTREP {} lists: {:.1f}% repeated (words {:.1f}%); GPU-thread time in lists {:.0f} ms, "
+                         "in repeated lists {:.0f} ms ({:.1f}%)",
+                         listrep.lists, 100.0 * listrep.rep_lists / listrep.lists,
+                         listrep.words ? 100.0 * listrep.rep_words / listrep.words : 0.0, listrep.ns / 1e6,
+                         listrep.rep_ns / 1e6, listrep.ns ? 100.0 * listrep.rep_ns / listrep.ns : 0.0);
+        }
+    } listrep_scope{list, size / 4, std::chrono::steady_clock::now(), g_listrep};
 
     const u8* head = memory.GetPhysicalPointer(list);
     WiiUMeas::CmdList(head, size);
@@ -357,6 +401,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         cmd_list.Reset(list, head, size);
     }
     D0fListBegin(cmd_list.head, cmd_list.length);
+    if (g_listrep) [[unlikely]]
+        listrep_hash = Common::ComputeHash64(cmd_list.head, cmd_list.length * 4);
 
     bool stop_requested = false;
     bool skip_fast_path = false;
@@ -780,6 +826,8 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
             cmd_list.Reset(addr, head, size);
         }
         D0fListBegin(cmd_list.head, cmd_list.length);
+        if (g_listrep) [[unlikely]] // (a jump: fold the sub-list in)
+            listrep_hash = Common::HashCombine(listrep_hash, Common::ComputeHash64(cmd_list.head, cmd_list.length * 4));
         break;
     }
 

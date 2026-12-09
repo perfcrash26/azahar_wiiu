@@ -62,14 +62,19 @@ struct ServiceCall {
     const char* function = nullptr;
     u32 command = 0;
     u64 calls = 0, ns = 0;
+    u32 thread = 0xFF; // threadtime=1: the guest thread that made the call (else 0xFF)
 };
 inline std::unordered_map<u64, ServiceCall> g_services;
+// pa4 (threadtime=1): the guest thread running on the emulation thread, set per time slice
+inline u32 g_guest_thread = 0xFF;
 // pipememo: memo hits, misses, and per miss the first PICA register (0x40-0x1FF) that differed
 inline u64 g_memo_hit = 0, g_memo_miss = 0, g_memo_flag_wrong = 0;
 inline std::array<u32, 0x200> g_memo_reg{};
 inline void Service(const void* service, const char* service_name, const char* function,
                     u32 command, u64 ns) {
-    auto& e = g_services[(static_cast<u64>(reinterpret_cast<std::uintptr_t>(service)) << 16) ^ command];
+    auto& e = g_services[((static_cast<u64>(reinterpret_cast<std::uintptr_t>(service)) << 16) ^ command) ^
+                         (u64{g_guest_thread} << 56)];
+    e.thread = g_guest_thread;
     e.service = service_name;
     e.function = function;
     e.command = command;
@@ -288,7 +293,9 @@ inline void Frame() {
                   [](const ServiceCall* a, const ServiceCall* b) { return a->ns > b->ns; });
         std::string text;
         for (std::size_t i = 0; i < calls.size() && i < 12; i++)
-            text += fmt::format(" {}:{}={:.1f}x/{:.3f}ms", calls[i]->service,
+            text += fmt::format(" {}{}:{}={:.1f}x/{:.3f}ms",
+                                calls[i]->thread != 0xFF ? fmt::format("t{}/", calls[i]->thread) : std::string{},
+                                calls[i]->service,
                                 calls[i]->function ? calls[i]->function : "?", calls[i]->calls / f,
                                 calls[i]->ns / 1e6 / f);
         LOG_INFO(HW_GPU, "MEAS services per frame: {:.1f} calls {:.2f}ms; top:{}", total_calls / f,

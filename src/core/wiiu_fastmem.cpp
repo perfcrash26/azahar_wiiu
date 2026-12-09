@@ -181,6 +181,17 @@ bool SelfTest(const char* where) {
         return false;
     ArmJitPPC::SiteAdd(fm_probe_site, fm_probe_stub, 0);
     const u32 probe = fm_probe(g_base + 0x3FFE0000);
+    if (probe == 0x1234 && !ArmJitPPC::g_fm_fault_ticks) {
+        // C1: the cost of one fault (DSI exception, handler, return to the stub), timed
+        const u32 f0 = ArmJitPPC::g_fm_faults;
+        const u32 t0 = ArmJitPPC::Tick();
+        for (int i = 0; i < 200; i++)
+            fm_probe(g_base + 0x3FFE0000);
+        const u32 dt = ArmJitPPC::Tick() - t0, n = ArmJitPPC::g_fm_faults - f0;
+        ArmJitPPC::g_fm_fault_ticks = n ? dt / n : 0;
+        LOG_INFO(HW_Memory, "fastmem: one fault costs {} time base ticks ({:.2f} us; {} faults timed)",
+                 ArmJitPPC::g_fm_fault_ticks, ArmJitPPC::g_fm_fault_ticks / 62.15625, n);
+    }
     LOG_INFO(HW_Memory, "fastmem: self-test ({}, core {}): {:08x} ({}), faults {} unknown {}",
              where, OSGetCoreId(), probe, probe == 0x1234 ? "handler works" : "FAILED",
              ArmJitPPC::g_fm_faults, ArmJitPPC::g_fm_unknown);

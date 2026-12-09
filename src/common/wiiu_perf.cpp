@@ -11,6 +11,7 @@
 #include <string>
 #include <malloc.h>
 #include <cstdio>
+#include <unordered_map>
 #include <vector>
 #include <coreinit/alarm.h>
 #include <coreinit/context.h>
@@ -312,6 +313,10 @@ std::uint32_t jit_samples = 0, jit_helper = 0, jit_helper_noclass = 0, jit_outsi
 std::uint32_t jit_kind[JitKindCount];
 std::uint32_t jit_cls[2][MaxJitClasses]; // [0] region code of that instruction, [1] its helpers
 Table jit_guest_table, jit_helper_table, jit_outside_table;
+// pa3: samples by (guest thread << 24 | guest pc), the thread set per time slice by the emulator
+Table jit_thread_table;
+volatile std::uint32_t guest_tid_now = 0xFF;
+GuestFuncFn guest_func_of = nullptr;
 
 std::uint32_t Swapped(std::uint32_t a) {
     return (a & 3) ? __builtin_bswap32(a) : a;
@@ -423,6 +428,7 @@ void SampleJit(OSContext* ctx, std::uint32_t pc) {
         if (kind == JitBody && cls >= 0 && cls < MaxJitClasses) {
             jit_cls[0][cls]++;
             jit_guest_table.Add(guest);
+            jit_thread_table.Add(((guest_tid_now & 0xFF) << 24) | (guest & 0xFFFFFF));
             const auto* w = reinterpret_cast<const std::uint32_t*>(pc);
             const int pk = PpcKindOf(w[0], w[-1]);
             jit_ppc[pk]++;
@@ -445,8 +451,10 @@ void SampleJit(OSContext* ctx, std::uint32_t pc) {
             jit_cls[1][cls]++;
         else
             jit_helper_noclass++;
-        if (guest)
+        if (guest) {
             jit_guest_table.Add(guest);
+            jit_thread_table.Add(((guest_tid_now & 0xFF) << 24) | (guest & 0xFFFFFF));
+        }
         return;
     }
     jit_outside++;
@@ -553,6 +561,14 @@ std::uint64_t Now() {
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
 bool g_scopes = true; // battery key scopes=0: bucket timing off (its cost, A/B)
+std::uint32_t g_spin_c1_us = 0, g_spin_c2_us = 0;
+void Spin(std::uint32_t us) {
+    if (!us)
+        return;
+    const std::uint64_t end = Now() + static_cast<std::uint64_t>(OSMicrosecondsToTicks(us));
+    while (Now() < end) {
+    }
+}
 
 Scope::Scope(Sub sub_) : sub(sub_), start(g_scopes ? Now() : 0) {
     if (!g_scopes) [[unlikely]]
@@ -702,9 +718,14 @@ void StartWatchdog() {
 
 bool opt_spinners = true, opt_sampler = true;
 std::uint32_t opt_start_frame = 600;
+std::uint32_t opt_slow_ms = 0; // slowms
 bool background_started = false, background_stopped = false;
 std::uint64_t spinners_since = 0; // Now() when the spinners started (busy % before that = n/a)
 std::uint64_t spinners_until = 0; // Now() when they stopped (0 = still running)
+
+void SetSlowFrameMs(std::uint32_t ms) {
+    opt_slow_ms = ms;
+}
 
 void SetOptions(bool spinners, bool sampler, std::uint32_t start_frame) {
     opt_spinners = spinners;
@@ -810,6 +831,13 @@ void SetGuestPc(const std::uint32_t* pc) {
     guest_pc = pc;
 }
 
+void SetGuestThread(std::uint32_t tid) {
+    guest_tid_now = tid;
+}
+void SetGuestFuncOf(GuestFuncFn fn) {
+    guest_func_of = fn;
+}
+
 void SetJitClassifier(JitClassifyFn fn, const char* const* class_names, int classes) {
     jit_class_names = class_names;
     jit_classes = std::min(classes, MaxJitClasses);
@@ -894,6 +922,33 @@ static void DumpJit() {
     top(jit_outside_table, "out", 30);
     top(jit_helper_table, "helper", 20);
     top(jit_guest_table, "guest", 20);
+    if (guest_func_of) { // pa3: guest functions per guest thread (% of the cpu bucket)
+        std::unordered_map<std::uint64_t, std::uint32_t> by_func;
+        std::unordered_map<std::uint32_t, std::uint32_t> by_thread;
+        for (const auto& [n, k] : Sorted(jit_thread_table)) {
+            const std::uint32_t tid = k >> 24, pc = k & 0xFFFFFF;
+            const std::uint32_t f = guest_func_of(pc);
+            by_func[(std::uint64_t{tid} << 32) | f] += n;
+            by_thread[tid] += n;
+        }
+        std::string l;
+        for (const auto& [tid, n] : by_thread)
+            l += fmt::format(" t{}:{:.1f}", tid, t * n);
+        LOG_INFO(Frontend, "GUESTFUNC samples by guest thread (% of cpu bucket):{}", l);
+        std::vector<std::pair<std::uint32_t, std::uint64_t>> v;
+        for (const auto& [k, n] : by_func)
+            v.emplace_back(n, k);
+        std::sort(v.rbegin(), v.rend());
+        l.clear();
+        for (std::size_t i = 0; i < v.size() && i < 40; i++) {
+            l += fmt::format(" t{}:{:x}:{:.1f}", static_cast<std::uint32_t>(v[i].second >> 32),
+                             static_cast<std::uint32_t>(v[i].second), t * v[i].first);
+            if (i % 10 == 9 || i + 1 == std::min<std::size_t>(v.size(), 40)) {
+                LOG_INFO(Frontend, "GUESTFUNC top functions (thread:function:%):{}", l);
+                l.clear();
+            }
+        }
+    }
 }
 
 static std::vector<std::pair<std::uint32_t, std::uint32_t>> Sorted(const Table& t) {
@@ -948,7 +1003,7 @@ static void DumpProfile() {
     if (gpu_samples) {
         const auto gpu = Sorted(gpu_host_table);
         line.clear();
-        for (std::size_t i = 0; i < std::min<std::size_t>(gpu.size(), 60); i++) {
+        for (std::size_t i = 0; i < std::min<std::size_t>(gpu.size(), 400); i++) { // pa4: wide for offline grouping
             line += fmt::format(" {:08X}:{:.2f}", gpu[i].second, 100.0 * gpu[i].first / gpu_samples);
             if (i % 10 == 9) {
                 LOG_INFO(Frontend, "GPUPROF host{}", line);
@@ -960,7 +1015,7 @@ static void DumpProfile() {
         LOG_INFO(Frontend, "GPUPROF samples={} dropped={}", gpu_samples, gpu_host_table.dropped);
         const auto callers = Sorted(gpu_copy_caller_table);
         line.clear();
-        for (std::size_t i = 0; i < std::min<std::size_t>(callers.size(), 30); i++) {
+        for (std::size_t i = 0; i < std::min<std::size_t>(callers.size(), 60); i++) {
             line += fmt::format(" {}{:08X}:{:.2f}", (callers[i].second & 1) ? "cmp@" : "cpy@",
                                 callers[i].second & ~1u, 100.0 * callers[i].first / gpu_samples);
             if (i % 6 == 5) {
@@ -1066,7 +1121,8 @@ void SlowFrame(std::uint64_t dt) {
     static int logged = 0;
     static double average = 0.0; // recent frame time, ms
     const double ms = Ms(dt);
-    const bool slow = average > 0.0 && ms >= 60.0 && ms >= 1.5 * average;
+    const bool slow = opt_slow_ms ? ms >= opt_slow_ms
+                                  : average > 0.0 && ms >= 60.0 && ms >= 1.5 * average;
     average = average > 0.0 ? average * 0.9 + std::min(ms, 4.0 * average) * 0.1 : ms;
     std::array<std::uint32_t, NumSubs> cur;
     for (int i = 0; i < NumSubs; i++)
@@ -1074,7 +1130,7 @@ void SlowFrame(std::uint64_t dt) {
                  emu_sub_ticks[i].load(std::memory_order_relaxed) +
                  gpu_sub_ticks[i].load(std::memory_order_relaxed);
     const std::uint32_t epoch = report_epoch;
-    if (logged < 40 && epoch == epoch_seen && slow) {
+    if (logged < (opt_slow_ms ? 300 : 40) && epoch == epoch_seen && slow) {
         std::array<std::pair<std::uint32_t, int>, NumSubs> d;
         for (int i = 0; i < NumSubs; i++)
             d[i] = {cur[i] - mark[i], i};
@@ -1161,6 +1217,23 @@ void Report(std::uint32_t frame, bool final) {
              mi.uordblks >> 20);
     LOG_INFO(Frontend, "{} frame_ms p50={:.1f} p90={:.1f} p99={:.1f} max={:.1f}", tag,
              Percentile(0.5), Percentile(0.9), Percentile(0.99), Ms(frame_max));
+    {
+        // Frame-time histogram (ms edges; 0.5 ms bins underneath)
+        static constexpr int Edges[] = {16, 17, 18, 20, 25, 30, 35, 40, 50, 100};
+        std::string text;
+        int from = 0;
+        for (int e : Edges) {
+            std::uint32_t n = 0;
+            for (int b = from; b < e * 2; b++)
+                n += hist[b];
+            text += fmt::format(" <{}:{}", e, n);
+            from = e * 2;
+        }
+        std::uint32_t rest = 0;
+        for (int b = from; b <= Bins; b++)
+            rest += hist[b];
+        LOG_INFO(Frontend, "{} frame_hist{} more:{}", tag, text, rest);
+    }
 
     report_epoch = report_epoch + 1;
     std::string subs;

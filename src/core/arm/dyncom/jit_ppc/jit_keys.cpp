@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <cstdlib>
 #include "common/feature_keys.h"
 #include "common/logging/log.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
@@ -20,11 +22,18 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_vfp_mla = k.On("jitvmla", true);
     g_vfp_cvt = k.On("jitvcvt", true);
     g_code_map = k.On("jitmap", false);
+    g_cat_map = g_code_map && k.On("jitcatmap", false);
     g_fast_ldm = k.On("jitldm", true);
     g_ldst_count = k.On("jitldcount", false);
     g_fmcount = k.On("fmcount", false); // C4 step 1: accesses per 128 KB block
     g_dump = k.Get("jitdump");
     g_cold = k.On("jitcold", true);
+    g_hoist = k.On("jithoist", false);
+    // code-size sensitivity (R1 gate): pad every compiled guest instruction
+    g_pad = static_cast<u32>(std::clamp(std::atoi(k.Get("jitpad", "0").c_str()), 0, 16));
+    g_pad_skip = g_pad && k.On("jitpadskip", false);
+    g_vfp_cold = k.On("jitvcold", false);
+    g_thread_time = k.On("threadtime", false);
     g_fwd = k.On("jitfwd", true);
     // tier2=1: tier-2 regions (dynarmic front end + PowerPC IR backend) where supported
     g_tier2 = k.On("tier2", false);
@@ -42,6 +51,9 @@ void ApplyKeys(const Common::FeatureKeys& k) {
         g_vfp_relaxed_ni = relaxed == 2;
         g_vfp_relaxed_mla = relaxed == 1 || relaxed == 2; // =3: VMLA family stays exact
     }
+    g_ledger_detail = k.On("ledger", false);
+    g_bench = static_cast<int>(std::strtol(k.Get("jitbench").c_str(), nullptr, 10));
+    g_bench_var = k.Get("jitbenchvar");
     g_count = k.On("jitcount", false);       // I1/I2: executed PPC per ARM, loops (Cemu)
     // c5=<hex mask>: guest registers/flags kept in fixed host registers across regions (C5)
     {

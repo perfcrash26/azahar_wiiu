@@ -28,6 +28,10 @@ namespace AudioCore {
 /// guest access to the DSP shared memory, DSP service call or the next tick waits for it first.
 /// Set before the DspHle is created.
 extern bool g_dsp_async;
+/// dspinline: a frame the core-0 worker hasn't picked up yet runs on the emulation thread at the join
+extern bool g_dsp_inline;
+/// dspspin: the join spins on a flag instead of sleeping on the condition variable
+extern bool g_dsp_spin;
 /// Emulation thread: waits for an audio frame in flight (before reading the audio hash)
 void DspSync();
 

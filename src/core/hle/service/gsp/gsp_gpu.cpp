@@ -5,6 +5,10 @@
 #include <bit>
 #include <span>
 #include <vector>
+#include "common/wiiu_perf.h"
+#ifdef __WIIU__
+#include <coreinit/time.h>
+#endif
 #include <boost/serialization/base_object.hpp>
 #include <boost/serialization/optional.hpp>
 #include <boost/serialization/shared_ptr.hpp>
@@ -656,6 +660,19 @@ void GSP_GPU::SetLcdForceBlack(Kernel::HLERequestContext& ctx) {
 
 void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
+#ifdef __WIIU__
+    WiiUPerf::Spin(WiiUPerf::g_spin_c1_us); // pa16 sensitivity test
+    {
+        static u32 triggers = 0;
+        static u64 since = WiiUPerf::Now();
+        if (++triggers % 2000 == 0) {
+            const u64 now = WiiUPerf::Now();
+            LOG_INFO(Service_GSP, "C1SPIN {} us per TriggerCmdReqQueue; 2000 calls in {} ms",
+                     WiiUPerf::g_spin_c1_us, OSTicksToMilliseconds(now - since));
+            since = now;
+        }
+    }
+#endif
 
     if (thread_id_with_rights == std::numeric_limits<u32>::max()) {
         // Even if the active thread ID is not set,
