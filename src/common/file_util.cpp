@@ -731,7 +731,13 @@ void GetAllFilesFromNestedEntries(FSTEntry& directory, std::vector<FSTEntry>& ou
     }
 }
 
-bool DeleteDirRecursively(const std::string& directory, unsigned int recursion) {
+bool DeleteDirRecursively(const std::string& directory_in, unsigned int recursion) {
+    // Without a trailing separator: joined paths would contain "//" (extdata paths end in one),
+    // which the Wii U file system does not accept (the entries then look like files that cannot
+    // be deleted, and a game's "initialize the data" fails)
+    std::string directory = directory_in;
+    while (directory.size() > 1 && (directory.back() == '/' || directory.back() == DIR_SEP_CHR))
+        directory.pop_back();
     const auto callback = [recursion]([[maybe_unused]] u64* num_entries_out,
                                       const std::string& directory,
                                       const std::string& virtual_name) -> bool {

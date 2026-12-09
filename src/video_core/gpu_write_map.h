@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include "common/common_types.h"
 #include "common/logging/log.h"
@@ -46,6 +47,21 @@ inline void Mark(PAddr addr, u32 size) {
 }
 
 /// Whether the GPU may have written (or be about to write) the physical range
+/// flushclear=1: after a CPU read waited for the GPU thread (the queue drained, the page flushed),
+/// the page is clean until the next queued GPU work marks it again
+inline bool clear_after_sync = false;
+
+/// The pages wholly inside [addr, addr + size): unmarked
+inline void Clear(PAddr addr, u32 size) {
+    if (size == 0 || addr < FcramBase || addr >= FcramBase + FcramSize)
+        return;
+    const u64 end = std::min<u64>(u64{addr} + size, u64{FcramBase} + FcramSize);
+    const u32 first = (addr - FcramBase + (1u << PageBits) - 1) >> PageBits;
+    const u32 last = static_cast<u32>((end - FcramBase) >> PageBits); // exclusive
+    for (u32 p = first; p < last; p++)
+        bits[p / 32].fetch_and(~(1u << (p % 32)), std::memory_order_relaxed);
+}
+
 inline bool MayBeWritten(PAddr addr, u32 size) {
     if (!enabled || disabled.load(std::memory_order_relaxed))
         return true;
@@ -97,14 +113,24 @@ void ScanCommandList(PAddr list, u32 size_bytes, Read&& read, int depth = 0) {
                 Disable("command lists nested too deep");
         }
     };
+    // The list is guest memory (little-endian): swap on a big-endian host (the Wii U read every
+    // id and address byte-swapped: no render target was ever marked, and Pokemon OR's garbage
+    // "calls" turned the map off as an unreadable list)
+    const auto word = [w](u32 i) {
+        const u32 v = w[i];
+        if constexpr (std::endian::native == std::endian::big)
+            return ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >> 8) & 0xFF00) | (v >> 24);
+        else
+            return v;
+    };
     for (u32 i = 0; i + 1 < n;) {
-        const u32 value = w[i], header = w[i + 1];
+        const u32 value = word(i), header = word(i + 1);
         const u32 id = header & 0xFFFF;
         const u32 extra = (header >> 20) & 0xFF;
         const bool consecutive = (header >> 31) != 0;
         reg(id, value);
         for (u32 k = 1; k <= extra && i + 1 + k < n; k++)
-            reg(consecutive ? id + k : id, w[i + 1 + k]);
+            reg(consecutive ? id + k : id, word(i + 1 + k));
         i += (2 + extra + 1) & ~1u;
     }
 }

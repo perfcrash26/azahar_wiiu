@@ -451,8 +451,30 @@ void GPU::WriteReg(VAddr addr, u32 data) {
         const u32 offset = addr - VADDR_GPU;
         if ((addr & 0xFFFFF000) != VADDR_LCD &&
             ((offset >= 0x10 && offset < 0x30) || (offset >= 0xC00 && offset < 0xC40) ||
-             offset >= 0x1000))
-            GpuWriteMap::Disable("direct GPU register write");
+             offset >= 0x1000)) {
+            // Only writes that start GPU work the map can't see turn it off (Pokemon OR's boot
+            // writes zeros to the fill/transfer controls and a few PICA control registers: those
+            // start nothing). Fill controls 0x1C/0x2C and the transfer control 0xC18 start on bit
+            // 0; PICA draws (0x22E/0x22F) and command-list jumps (0x23C/0x23D) always do; a new
+            // colour/depth buffer address (0x11C/0x11D) is marked like a command list's
+            bool starts = false;
+            if (offset == 0x1C || offset == 0x2C || offset == 0xC18) {
+                starts = (data & 1) != 0;
+            } else if (offset >= 0x1000) {
+                const u32 id = (offset - 0x1000) / 4;
+                if (id == 0x11C || id == 0x11D)
+                    GpuWriteMap::Mark(data << 3, 4u << 20);
+                starts = id == 0x22E || id == 0x22F || id == 0x23C || id == 0x23D;
+            }
+            static int logged = 0;
+            if (logged < 64) { // which registers a game writes directly
+                logged++;
+                LOG_INFO(HW_GPU, "DIRECTREG offset {:04x} = {:08x}{}", offset, data,
+                         starts ? " (starts GPU work: write map off)" : "");
+            }
+            if (starts)
+                GpuWriteMap::Disable("direct GPU register write");
+        }
         // Fills, transfers and command lists started this way are not predicted (predictirq):
         // wait for them, and resync the predictor's registers before the next prediction
         irq_predictor.MarkStale();
