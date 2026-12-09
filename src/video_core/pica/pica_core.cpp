@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include "video_core/pica/pica_core.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/list_pool.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/pica/vertex_workers.h"
@@ -395,6 +396,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         cmd_list.head = cmd_list.swapped.data();
         cmd_list.length = size / 4;
         cmd_list.current_index = 0;
+        VideoCore::ListPool::Give(std::move(preloaded)); // (the previous list's copy; predpool)
         preloaded.clear();
     } else {
         preloaded.clear();
@@ -816,6 +818,7 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         if (!preloaded_sub.empty() && preloaded_sub.front().first == addr &&
             preloaded_sub.front().second.size() == size / 4) {
             cmd_list.addr = addr;
+            VideoCore::ListPool::Give(std::move(cmd_list.swapped)); // predpool
             cmd_list.swapped = std::move(preloaded_sub.front().second);
             preloaded_sub.pop_front();
             cmd_list.head = cmd_list.swapped.data();

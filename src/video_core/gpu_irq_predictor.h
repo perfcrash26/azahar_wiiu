@@ -29,6 +29,8 @@ class GPU;
 /// predzero (default 1 since console p43): dcbz the fresh list copy's cache lines before filling them, so the stores
 /// don't first read each line from memory (p42: the copy is ~75% of Predict on the console)
 inline bool g_pred_zero = false;
+/// predsplit=1 (with meas=1): the list read pass timed apart from the copy (R3 ceiling)
+extern bool g_pred_split;
 
 class IrqPredictor {
 public:

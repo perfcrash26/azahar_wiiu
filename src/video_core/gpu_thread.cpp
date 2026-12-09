@@ -19,6 +19,7 @@
 #include "common/feature_keys.h"
 #include "video_core/gpu_irq_predictor.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/list_pool.h"
 #include "video_core/gpu_write_map.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/wiiu_meas.h"
@@ -169,6 +170,9 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     g_swap_depth = static_cast<u32>(std::clamp(std::atoi(k.Get("swapdepth", "2").c_str()), 1, 4));
     LOG_INFO(HW_GPU, "vtxguard {}", g_guard_on ? "on" : "off");
     VideoCore::g_pred_zero = k.On("predzero", true);
+    VideoCore::g_pred_split = k.On("predsplit", false);
+    // p133: MK7 +3.2% (play), +2.2% (steady), NSMB2 +0.4%; hashes unchanged
+    VideoCore::ListPool::g_on = k.On("predpool", true);
     VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
 }
 

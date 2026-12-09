@@ -14,6 +14,7 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     gpu_copy_delay.h
     gpu_irq_predictor.cpp
     gpu_irq_predictor.h
+    list_pool.h
     gpu_thread.cpp
     gpu_thread.h
     gpu_debugger.h

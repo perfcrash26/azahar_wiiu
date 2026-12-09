@@ -14,6 +14,7 @@
 #include "core/memory.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_copy_delay.h"
+#include "video_core/list_pool.h"
 #include "video_core/gpu_irq_predictor.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/wiiu_meas.h"
@@ -118,6 +119,11 @@ void GuardDraw(Memory::MemorySystem& memory, const Pica::RegsInternal& R, bool i
 
 } // namespace
 
+bool g_pred_split = false; // predsplit=1 (with meas=1): list read pass timed apart from the copy
+namespace {
+volatile u32 pred_sink = 0;
+}
+
 void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) {
     auto& p = *this;
     auto& R = p.all.internal;
@@ -130,7 +136,7 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
     u32 length = 0, index = 0;
     // Each list is read once, straight into the copy the GPU thread runs
     // meas=1: the copies' time (allocation, fill, byte swap), and the words and sub-lists copied
-    u64 copy_ns = 0, copied_words = 0;
+    u64 copy_ns = 0, copied_words = 0, guard_ns = 0, read_ns = 0;
     const auto reset = [&](PAddr addr, u32 bytes, std::vector<u32>& words) {
         const auto t0 = WiiUMeas::g_on ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
@@ -142,6 +148,20 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
         }
         length = bytes / 4;
         index = 0;
+        if (WiiUMeas::g_on && g_pred_split) {
+            // R3 ceiling: a read-only pass first (the cache misses on the guest list), so the copy
+            // after it is the write + byte-swap part alone
+            const auto r0 = std::chrono::steady_clock::now();
+            u32 sum = 0;
+            for (u32 i = 0; i < length; i += 8) // one load per 32-byte line
+                sum += *reinterpret_cast<const volatile u32*>(src + i * 4);
+            pred_sink += sum;
+            read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - r0)
+                           .count();
+        }
+        if (ListPool::g_on && words.capacity() < length)
+            words = ListPool::Take(length);
 #ifdef __WIIU__
         if (g_pred_zero) {
             words.clear();
@@ -191,8 +211,16 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
                 p.sub_lists.pop_back();
         } else if (id == DrawArrays || id == DrawIndexed) {
             p.delay.AddVertices(R.pipeline.num_vertices, R.pipeline.triangle_topology);
-            if (guard_seq)
                 GuardDraw(memory, R, id == DrawIndexed, guard_seq, ++guard_draws);
+            if (guard_seq) {
+                // meas=1: vtxguard marking's share of the walk (BB1: must stay on core 1)
+                const auto g0 = WiiUMeas::g_on ? std::chrono::steady_clock::now()
+                                               : std::chrono::steady_clock::time_point{};
+                if (WiiUMeas::g_on)
+                    guard_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - g0)
+                                    .count();
+            }
         }
     };
     const auto write1 = [&](u32 id, u32 value, u32 mask) { // PicaCore::WriteInternalReg
@@ -266,6 +294,10 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
         WiiUMeas::Service(&tag, "pred", "copy", 0, copy_ns);
         WiiUMeas::Service(&tag, "pred", "words", 1, copied_words);
         WiiUMeas::Service(&tag, "pred", "sublists", 2, p.sub_lists.size());
+        WiiUMeas::Service(&tag, "pred", "guard", 3, guard_ns);
+        if (g_pred_split) {
+            WiiUMeas::Service(&tag, "pred", "read", 4, read_ns);
+        }
     }
 }
 

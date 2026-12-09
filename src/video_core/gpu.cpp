@@ -22,6 +22,7 @@
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
+#include "video_core/list_pool.h"
 #include "core/arm/dyncom/guest_prof.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_impl.h"
@@ -166,8 +167,31 @@ void GPU::Execute(const Service::GSP::Command& command) {
                 [this, command, process, words = std::move(irq_predictor.first_list),
                  subs = std::move(irq_predictor.sub_lists),
                  addr = irq_predictor.first_addr]() mutable {
+                    if (WiiUMeas::g_on && !words.empty()) {
+                        // BB1 step 2 measurement: did the game rewrite the list after submitting it?
+                        static u64 lists = 0, changed = 0, bytes = 0;
+                        const u8* now = impl->memory.GetPhysicalPointer(addr);
+                        lists++;
+                        bytes += words.size() * 4;
+                        if (now) {
+                            for (std::size_t w = 0; w < words.size(); w++) {
+                                u32 v;
+                                std::memcpy(&v, now + 4 * w, 4);
+                                if ((std::endian::native == std::endian::big ? Common::swap32(v) : v) != words[w]) {
+                                    changed++;
+                                    break;
+                                }
+                            }
+                        }
+                        if (lists % 600 == 0)
+                            LOG_INFO(HW_GPU, "LISTCHANGE {} lists ({:.0f} KB avg {:.1f} KB): {} rewritten before the GPU thread ran them",
+                                     lists, bytes / 1024.0, bytes / 1024.0 / lists, changed);
+                    }
+                    ListPool::Give(std::move(impl->pica.preloaded)); // predpool
                     impl->pica.preloaded = std::move(words);
                     impl->pica.preloaded_addr = addr;
+                    for (auto& left : impl->pica.preloaded_sub)
+                        ListPool::Give(std::move(left.second));
                     impl->pica.preloaded_sub.assign(std::make_move_iterator(subs.begin()),
                                                     std::make_move_iterator(subs.end()));
                     ExecuteOn(command, *process);
