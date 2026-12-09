@@ -10,8 +10,8 @@ work across a suite of Wii U emulators.
 This project only exists because of the work of the Azahar and Citra developers and everyone before them, the wut
 toolchain and much more.
 
-**Version Exp3** (experimental build; based on Azahar 2126.2). The title menu shows the exact build, e.g.
-"Azahar Exp3 (build 11235, 1058003fb)".
+**Version Exp3** (experimental build; based on Azahar 2126.2). The title menu shows the exact build: "Azahar Exp3
+(build <number>, <commit>)".
 
 See: AI / Claude Disclosure below
 
