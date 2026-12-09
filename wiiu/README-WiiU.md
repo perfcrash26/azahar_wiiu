@@ -21,8 +21,8 @@ See: AI / Claude Disclosure below
 
 ### Done
 
-- New Super Mario Bros. 2 at ~92% in the tested level (~81% over free play), Mario Kart 7 at ~71%, Pokemon Omega
-  Ruby's title at ~46% (Exp2.1: 79% and 58%).
+- New Super Mario Bros. 2 at ~90% in the tested level (~81% over free play), Mario Kart 7 at ~70% (~84% in a
+  longer race), Pokemon Omega Ruby's title at ~47% (Exp2.1: 79% and 58%).
 - An ARM-to-PowerPC recompiler on top of Citra's interpreter: native VFP, guest registers kept in host registers,
   a guest memory window (fastmem) with masked addresses.
 - A GX2 graphics backend: Citra's fragment shaders compiled to GX2 on the console, PICA vertex shaders run on the

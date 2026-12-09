@@ -3,9 +3,9 @@
 By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); known issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
 ## Exp3 (2026-12)
-- Speed: New Super Mario Bros. 2 ~55 fps (92 %) in the tested level, ~81 % over free play (Exp2.1: 47 fps,
-  79 %); Mario Kart 7 ~43 fps (71 %), ~50 fps in a long race (Exp2.1: ~34.5 fps, 58 %); Pokemon Omega
-  Ruby title ~28 fps (46 %).
+- Speed: New Super Mario Bros. 2 ~54 fps (90 %) in the tested level, ~81 % over free play (Exp2.1: 47 fps,
+  79 %); Mario Kart 7 ~42 fps (70 %), ~50 fps (84 %) in a long race (Exp2.1: ~34.5 fps, 58 %); Pokemon Omega
+  Ruby title ~28 fps (47 %).
 - Faster ARM JIT: VFP arithmetic straight on the FPU, smaller hot VFP code, fastmem (guest memory window,
   masked addresses, page-table check before the slow path) on by default.
 - GPU commands off the emulation thread (GSP command work on core 0, recycled command-list copies),

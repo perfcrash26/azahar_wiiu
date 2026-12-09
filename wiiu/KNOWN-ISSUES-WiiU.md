@@ -7,7 +7,7 @@ By build, the latest first. See [README-WiiU.md](README-WiiU.md) for installing 
 
 - **Super Mario 3D Land:** many missing polygons and other glitches on the console, and ~17% speed (the GPU thread
   and core 0 are the limits). Not yet worked on.
-- **Pokemon Omega Ruby / Alpha Sapphire:** ~46% at the title; gameplay speed is not measured yet. The GPU thread
+- **Pokemon Omega Ruby / Alpha Sapphire:** ~47% at the title; gameplay speed is not measured yet. The GPU thread
   (core 2) is the limit: the rasterizer cache's texture and framebuffer work (see [DESIGN-WiiU.md](DESIGN-WiiU.md)).
 - **Texture re-upload skip off:** hashing each texture upload's source data on the GPU thread (the check behind
   the `texskip` speed-up, Pokemon +9-11%) made the console hold core 0 with interrupts disabled a few seconds
