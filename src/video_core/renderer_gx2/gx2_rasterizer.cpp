@@ -256,7 +256,7 @@ void RasterizerGX2::TickFrame() {
 
 
 bool g_tex_memo = false;
-bool g_proj2d = false;
+bool g_proj2d = true;
 bool g_vs_memo = false;
 bool g_fetch_memo = false;
 

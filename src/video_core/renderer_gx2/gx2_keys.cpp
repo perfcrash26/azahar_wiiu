@@ -36,6 +36,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     // skinned quaternion code (intro Koopalings missing)
     GX2::SetAddressProgramsOnGpu(k.On("hwaddr", true));
     SetNestedIndexOnCpu(k.On("hwnest", true)); // p79/p80: fixes the console missing glyphs
+    SetDepthPair(k.On("depthpair", true)); // pokegfx: CPU/GPU depth mismatch between passes (Pokemon)
     Pica::Shader::Generator::GLSL::SetFlatJumps(k.On("flatjmp", false));
     SetAddressProgramsOnCpu(k.On("addrcpu", false));
     SetFetch8888(k.On("fetch8888", false));
@@ -84,7 +85,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     // on for play, off in batteries (deterministic frames)
     AsyncCompile::SetEnabled(gx2 && k.On("gx2async", !battery));
     g_tex_memo = k.On("texmemo", true); // D2c: repeat texture-unit lookups skipped (p73 MK7 +1.4%)
-    g_proj2d = k.On("proj2d", false); // Pokemon OR intro: projected sunlight texture (was black)
+    g_proj2d = k.On("proj2d", true); // Pokemon OR intro: projected sunlight texture (ground was black)
     // lightfix: light uniforms follow their own dirty bits on big-endian hosts; matches the PC reference
     // (Pokemon, NSMB2, MK7). F4 (MK7 yellow flash) is a Cemu-only artifact, not on the console (pg2/pg6)
     VideoCore::g_light_fix = k.On("lightfix", true);

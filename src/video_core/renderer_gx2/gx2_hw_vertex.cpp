@@ -73,6 +73,15 @@ bool vertices_in_place = false; // vtxinplace=1
 u64 hw_inplace_arrays = 0;
 constexpr u32 DeepStack = 5;
 u64 hw_addr_cpu = 0;
+// depthpair (pokegfx): geometry (vertex base, index offset, count, first vertex) drawn on the CPU path
+// with depth writes keeps later draws of the same geometry on the CPU path too. Pokemon OR draws
+// its models twice (a black pass with a nested-index program, CPU under hwnest, then the
+// textured pass, LEQUAL): CPU and GPU positions differ by an ulp, so the textured pass lost the
+// depth test in blocks (black patches on near leaves, black birds). Same path = same depth.
+bool depth_pair = true;
+std::array<u64, 128> cpu_geometry{};
+u32 cpu_geometry_next = 0;
+u64 hw_pair_cpu = 0;
 
 bool UsesAddressRegisters(Pica::ShaderSetup& setup) {
     static std::unordered_map<u64, bool> cache;
@@ -317,23 +326,52 @@ void RasterizerGX2::SetHardwareShaders(bool on) {
     LOG_INFO(Render, "GX2 hardware vertex shaders {}", on ? "on" : "off");
 }
 
+void SetDepthPair(bool on) {
+    depth_pair = on;
+    cpu_geometry.fill(0);
+    cpu_geometry_next = 0;
+}
+
 bool RasterizerGX2::AccelerateDrawBatch(bool is_indexed) {
+    // depthpair: the geometry this draw reads (see depth_pair)
+    u64 geometry = 0;
+    if (depth_pair) {
+        const auto& p = regs.pipeline;
+        geometry = (u64{p.vertex_attributes.base_address.Value()} << 36) ^
+                   (u64{p.index_array.offset.Value()} << 8) ^ (u64{p.num_vertices} << 40) ^
+                   (u64{p.vertex_offset} << 20) ^ (is_indexed ? 1u : 2u);
+    }
+    const auto to_cpu = [&] {
+        // A depth-writing CPU draw: later draws of this geometry follow it to the CPU path
+        const auto& om = regs.framebuffer.output_merger;
+        if (depth_pair && om.depth_test_enable && om.depth_write_enable &&
+            regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
+            std::find(cpu_geometry.begin(), cpu_geometry.end(), geometry) == cpu_geometry.end()) {
+            cpu_geometry[cpu_geometry_next++ % cpu_geometry.size()] = geometry;
+        }
+        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
+    };
     if (!hardware_shaders || regs.pipeline.use_gs != PipelineRegs::UseGS::No) {
         cpu_gs++;
-        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
+        return to_cpu();
     }
     if (!regs.lighting.disable && !hardware_lit && !(DebugMask() & 0x80000)) {
         cpu_lighting++;
-        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
+        return to_cpu();
     }
     if (regs.framebuffer.IsShadowRendering()) {
         cpu_shadow++;
-        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
+        return to_cpu();
+    }
+    if (depth_pair && cpu_geometry_next &&
+        std::find(cpu_geometry.begin(), cpu_geometry.end(), geometry) != cpu_geometry.end()) {
+        hw_pair_cpu++;
+        return g_exp_cpuvsskip;
     }
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Gx2Submit);
     if (!DrawHardwareVertices(is_indexed)) {
         hw_fallbacks++;
-        return g_exp_cpuvsskip; // (cpuvsskip: dropped)
+        return to_cpu();
     }
     return true;
 }
@@ -894,14 +932,14 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
     if (OSTicksToMilliseconds(OSGetSystemTime() - last) >= 2000) {
         LOG_INFO(Render,
                  "HWVS draws={} vertices={} fallbacks={} (too large {}, deep stack {}, nested index {}) gathered={} "
-                 "fetch shaders={} in-place arrays={}; CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}",
+                 "fetch shaders={} in-place arrays={}; CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}, depthpair {}",
                  hw_draws, hw_vertices, hw_fallbacks, hw_too_large, hw_addr_cpu, hw_nest_cpu, hw_gathered,
                  fetch_shaders.size(), hw_inplace_arrays, Pica::not_accelerated, Pica::not_accelerated_vertices,
-                 cpu_gs, cpu_lighting, cpu_shadow);
+                 cpu_gs, cpu_lighting, cpu_shadow, hw_pair_cpu);
         hw_draws = hw_vertices = hw_fallbacks = hw_too_large = hw_gathered = hw_addr_cpu = hw_nest_cpu = 0;
         Pica::not_accelerated = Pica::not_accelerated_vertices = 0;
-        cpu_gs = cpu_lighting = cpu_shadow = 0;
         hw_inplace_arrays = 0;
+        cpu_gs = cpu_lighting = cpu_shadow = hw_pair_cpu = 0;
         last = OSGetSystemTime();
     }
     return true;

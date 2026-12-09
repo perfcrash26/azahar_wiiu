@@ -31,7 +31,7 @@ constexpr u32 STREAM_BUFFER_SIZE = 8 * 1024 * 1024;
 /// texmemo (battery key): SyncTextureUnits keeps the last result when the texture-unit registers
 /// and VideoCore::g_cache_gen are unchanged (exact: the lookups are functions of those)
 extern bool g_tex_memo;
-/// proj2d (default off, A/B): Projection2D textures on unit 0 bind as 2D textures (off: null texture)
+/// proj2d (default on): Projection2D textures on unit 0 bind as 2D textures (off: null texture)
 extern bool g_proj2d;
 /// drawlog=<first vblank>,<last vblank>: one DRAWLOG line per draw
 inline u32 g_drawlog_first = 0, g_drawlog_last = 0;

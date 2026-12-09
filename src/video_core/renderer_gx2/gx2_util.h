@@ -163,6 +163,8 @@ void SetHardwareVertexShaders(bool on);
 void SetAddressProgramsOnGpu(bool on);
 /// hwnest: vertex shaders with nested indexed uniform reads (text) on the CPU
 void SetNestedIndexOnCpu(bool on);
+/// depthpair: geometry drawn on the CPU path with depth writes keeps later draws of it on the CPU
+void SetDepthPair(bool on);
 // glsldump: write each hardware vertex shader's GLSL to <SD folder>/glsl/ (debug)
 /// addrcpu: every program with address-register uniform reads draws on the CPU
 void SetAddressProgramsOnCpu(bool on);
