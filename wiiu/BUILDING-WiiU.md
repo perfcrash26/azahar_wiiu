@@ -23,23 +23,47 @@ The software renderer (`renderer=software`) and the plain interpreter (`jit=0`) 
 
 ## Build
 
-Builds run in Docker (devkitPro wut image) from the workspace root, with the repo at `projects/azahar_wiiu`. The Wii U
-frontend's sources are in `src/citra_wiiu/`; these docs are in `wiiu/` at the repo root.
+You need Docker. From the repo root:
 
-**Wii U** (`build-dev`, image `wut`):
+```
+git submodule update --init --recursive
+docker build -t azahar-wiiu wiiu
+docker run --rm -v "$PWD":/src azahar-wiiu wiiu/build-wiiu.sh
+```
 
-    powerpc-eabi-cmake -S . -B build-dev -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_WIIU=ON \
-        -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_ROOM=OFF -DENABLE_WEB_SERVICE=OFF \
-        -DENABLE_SCRIPTING=OFF -DENABLE_GDBSTUB=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF \
-        -DENABLE_LIBUSB=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DUSE_SYSTEM_SDL2=ON \
-        -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF
-    ninja -C build-dev
+`wiiu/Dockerfile` is devkitPro's devkitPPC image, pinned to the version this build was made with (devkitPPC with
+GCC 16.2, wut 1.9.1, `wuhbtool` and the wiiu-sdl2 portlib), plus cmake and ninja. `wiiu/build-wiiu.sh`:
 
-This gives `build-dev/src/citra_wiiu/citra_wiiu.rpx`. Package it with `wuhbtool`; any files in the `--content` folder (battery.cfg, input scripts, setting files) end up in `fs:/vol/content/`.
+1. downloads **CafeGLSL**'s Wii U release (Exzap/CafeGLSL v1.0.0-rc1) into `wiiu/build/` and checks its SHA-256;
+   the app uses it to compile the emulator's GLSL shaders to GX2 on the console;
+2. applies `externals/dynarmic-wiiu-32bit.patch` to the dynarmic submodule, once (the cryptopp and enet fixes in
+   `externals/wiiu/` are applied by CMake);
+3. configures Azahar with the Wii U toolchain (`powerpc-eabi-cmake`, the options below) and builds
+   `build-wiiu/src/citra_wiiu/citra_wiiu.rpx`;
+4. collects the files to publish in `wiiu/dist/`: `azahar_wiiu.wuhb` (tile "Azahar", or "Azahar Exp3" when the
+   checkout is the tag `citra-exp3`), `license.txt`, `THIRD-PARTY-NOTICES-WiiU.md` and `SHA256SUMS`.
+
+Step 1 is skipped when CafeGLSL is already in `wiiu/build/`. `BUILD_DIR` sets the build folder, `JOBS` the number
+of compile jobs (lower it if the compiler runs out of memory), `APP_NAME` the tile name. The title menu shows the
+version, build number and commit, taken from git (or from `GIT-COMMIT`, `GIT-TAG` and `GIT-BUILD` files in an
+exported source tree). Install the `.wuhb` as described in [Installing](README-WiiU.md#installing).
+
+The configure options `wiiu/build-wiiu.sh` uses:
+
+    -DCMAKE_BUILD_TYPE=Release -DENABLE_WIIU=ON -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_ROOM=OFF
+    -DENABLE_WEB_SERVICE=OFF -DENABLE_SCRIPTING=OFF -DENABLE_GDBSTUB=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF
+    -DENABLE_LIBUSB=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DUSE_SYSTEM_SDL2=ON
+    -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF
+    -DCAFEGLSL_ROOT=<CafeGLSL's Wii U release>
+
+For test builds, package the `.rpx` with `wuhbtool`; any files in its `--content` folder (battery.cfg, input
+scripts, setting files) end up in `fs:/vol/content/` (see Battery runs below).
 
 Wii U-only CMake options:
 - `CITRA_WIIU_NOFMA`: `-ffp-contract=off` everywhere.
 - `CITRA_WIIU_OPHIST`: ARM instruction histogram.
+
+The two reference builds below are development tools; their Docker images are not part of this repository.
 
 **Linux reference** (`build-ref`, image `citra-ref`): the same flags plus `-DENABLE_WIIU=ON -DCITRA_WIIU_REF=ON -DENABLE_GENERIC=ON`, built with the host compiler.
 - It builds `citra_ref`, a headless runner for battery entries.
@@ -53,13 +77,13 @@ Wii U-only CMake options:
 
 | path | contents |
 |---|---|
-| `sd:/wiiu/apps/citra/*.wuhb` | the app(s) |
+| `sd:/wiiu/apps/azahar/*.wuhb` | the app(s) |
 | `sd:/wiiu/azahar/` | user data: sysdata, saves, config, `log.txt` |
 | `sd:/wiiu/azahar/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
 | `sd:/wiiu/azahar/states/` | save states used by battery runs |
 | `sd:/wiiu/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
 
-Cards set up before the rename keep working: when `sd:/wiiu/azahar/` doesn't exist but `sd:/wiiu/citra/` does, the app uses the old folder, and paths into either folder (`wiiu/citra/...` or `wiiu/azahar/...` in `game=`, `loadstate=`, `statefile=`, `game.txt`) go to the one in use. To move, rename the folder on the card.
+Since Exp3 the app uses only `sd:/wiiu/azahar/`; paths in `game=`, `loadstate=`, `statefile=` and `game.txt` start with `wiiu/azahar/...`. Cards set up for Exp1-Exp2.1 move by renaming `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and `sd:/wiiu/apps/citra/` to `sd:/wiiu/apps/azahar/`.
 
 **Which game starts** (outside a battery run), in this order:
 1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.
