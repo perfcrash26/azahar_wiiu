@@ -12,6 +12,7 @@
 #include <cstring>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <coreinit/time.h>
 #include <nihstro/shader_bytecode.h>
 #include <gx2/draw.h>
@@ -63,6 +64,7 @@ u64 cpu_gs = 0, cpu_lighting = 0, cpu_shadow = 0;
 bool address_programs_on_gpu = true;
 bool address_programs_cpu = false; // addrcpu=1
 std::vector<u64> cpu_vs_hashes;    // cpuvs=
+std::vector<u64> cpu_programs;     // cpuprog= (PICA program hashes, as in HWVSRES/HWNEST lines)
 bool dump_vertex_glsl = false;
 bool int_attributes = false;
 bool hw_accurate_mul = true;
@@ -70,6 +72,12 @@ bool uniform_reuse = true;
 bool uniform_delta = true; // unidelta=0: convert all 96 float uniforms per block (A/B)
 bool hardware_lit = true; // lit draws on GX2 too (hwlit=0: on the CPU, as before p17b)
 bool vertices_in_place = false; // vtxinplace=1
+// vtxalign (default 1): Latte (R7xx) fetches vertex data only at 4-byte aligned offsets and
+// strides (Mesa's r600 repacks for the same reason; Cemu has no such limit). 3DS layouts pack
+// bytes and shorts tightly (NSMB2's bone indices and weights: the intro's Koopalings fell apart
+// on the console), so such loaders get a repacked copy with every attribute 4-byte aligned
+bool vertex_align = true;
+u64 hw_repacked_arrays = 0, hw_repacked_bytes = 0;
 u64 hw_inplace_arrays = 0;
 constexpr u32 DeepStack = 5;
 u64 hw_addr_cpu = 0;
@@ -287,6 +295,17 @@ void SetCpuVertexShaders(const std::string& list) {
         LOG_INFO(Render, "GX2 cpuvs: {} shader configurations on the CPU", cpu_vs_hashes.size());
 }
 
+void SetCpuPrograms(const std::string& list) {
+    // cpuprog=<hex>[,<hex>...] (debug): these PICA programs (any configuration) draw on the CPU
+    cpu_programs.clear();
+    for (std::size_t pos = 0; pos < list.size();) {
+        const std::size_t end = std::min(list.find(',', pos), list.size());
+        if (const u64 h = std::strtoull(list.substr(pos, end - pos).c_str(), nullptr, 16))
+            cpu_programs.push_back(h);
+        pos = end + 1;
+    }
+}
+
 void SetFetch8888(bool on) {
     fetch_8_8_as_8888 = on;
     LOG_INFO(Render, "GX2 2-byte attributes fetched as 8_8_8_8 {}", on ? "on" : "off");
@@ -295,6 +314,11 @@ void SetFetch8888(bool on) {
 void SetAddressProgramsOnCpu(bool on) {
     address_programs_cpu = on;
     LOG_INFO(Render, "GX2 all address-register programs on the CPU {}", on ? "on" : "off");
+}
+
+void SetVertexAlign(bool on) {
+    vertex_align = on;
+    LOG_INFO(Render, "GX2 vertex repack for unaligned layouts {}", on ? "on" : "off");
 }
 
 void SetDumpVertexGlsl(bool on) {
@@ -503,6 +527,11 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         return false;
     }
     // hwnest=1: text shaders with nested indexed uniform reads draw on the CPU (console glyphs)
+    if (!cpu_programs.empty() &&
+        std::find(cpu_programs.begin(), cpu_programs.end(), setup.GetProgramCodeHash()) != cpu_programs.end()) {
+        hw_addr_cpu++;
+        return false;
+    }
     if (nested_index_cpu && UsesNestedIndexing(setup)) {
         hw_nest_cpu++;
         return false;
@@ -633,6 +662,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
             continue;
         }
         const u32 first_stream = stream_count;
+        std::array<u32, 12> stream_bytes{}; // bytes each stream of this loader fetches
         u32 offset = 0;
         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
             const u32 attribute = loader.GetComponent(comp);
@@ -665,6 +695,8 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
                 stream.aluDivisor = 0;
                 stream.mask = as_int ? AttribMasksInt[elements] : AttribMasks[elements];
                 stream.endianSwap = GuestSwap;
+                stream_bytes[stream_count - 1 - first_stream] =
+                    elements * attributes.GetElementSizeInBytes(attribute);
             }
             offset += attributes.GetStride(attribute);
         }
@@ -674,6 +706,39 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
         {
             WiiUPerf::Scope flush_scope(WiiUPerf::Sub::Gx2VtxFlush);
             res_cache.FlushRegion(data_addr, loader.byte_count * vertex_count);
+        }
+        // vtxalign: an unaligned stride or attribute offset gets a repacked copy (never in place)
+        bool repack = false;
+        u32 stride = loader.byte_count;
+        std::array<u32, 12> source_offset{};
+        if (vertex_align) {
+            // (an in-place array also moves its streams by the base address modulo the buffer alignment)
+            repack = (loader.byte_count & 3) != 0 || (vertices_in_place && (data_addr & 3) != 0);
+            for (u32 s = first_stream; s < stream_count; s++)
+                repack |= (streams[s].offset & 3) != 0;
+        }
+        if (repack) {
+            u32 packed = 0;
+            for (u32 s = first_stream; s < stream_count; s++) {
+                source_offset[s - first_stream] = streams[s].offset;
+                streams[s].offset = packed;
+                packed += Common::AlignUp(stream_bytes[s - first_stream], 4u);
+            }
+            stride = std::max(packed, 4u);
+            hw_repacked_arrays++;
+            hw_repacked_bytes += u64{stride} * copied;
+            if (dump_vertex_glsl) {
+                static std::unordered_set<std::string> seen;
+                std::string text = fmt::format("stride {}->{} g{}", static_cast<u32>(loader.byte_count), stride, use_gather);
+                for (u32 s2 = first_stream; s2 < stream_count; s2++)
+                    if (source_offset[s2 - first_stream] != streams[s2].offset || (source_offset[s2 - first_stream] & 3))
+                        text += fmt::format(" L{}:{}>{}:{}:{:x}", streams[s2].location, source_offset[s2 - first_stream],
+                                            streams[s2].offset, stream_bytes[s2 - first_stream], static_cast<u32>(streams[s2].format));
+                    else
+                        text += fmt::format(" L{}:{}", streams[s2].location, stream_bytes[s2 - first_stream]);
+                if (seen.insert(text).second)
+                    LOG_INFO(Render, "REPACK {}", text);
+            }
         }
         const u32 data_size = loader.byte_count * copied;
         if (WiiUMeas::g_repeat && !use_gather)
@@ -688,7 +753,7 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
             (VideoCore::GpuThread::OverlayPointer(array_addr) != nullptr ||
              memory.GuardWritten(array_addr, array_size));
         d0f_static &= !guarded_dynamic;
-        u8* in_place = vertices_in_place && !use_gather && !guarded_dynamic
+        u8* in_place = vertices_in_place && !use_gather && !guarded_dynamic && !repack
                            ? memory.GetPhysicalPointer(array_addr)
                            : nullptr;
         if (Pica::g_d0) {
@@ -707,6 +772,28 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
             GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, base, array_size + delta + 16);
             GX2SetAttribBuffer(buffer_index, array_size + delta + 16, loader.byte_count, base);
             hw_inplace_arrays++;
+            buffer_index++;
+            continue;
+        }
+        if (repack) {
+            // One attribute at a time into its aligned slot; the padding stays zero
+            const u32 packed_size = stride * copied;
+            u8* data = stream.Allocate(packed_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
+            std::memset(data, 0, packed_size + 16);
+            const u8* source = use_gather
+                                   ? memory.GetPhysicalPointer(base_address + loader.data_offset)
+                                   : memory.GetPhysicalPointer(data_addr);
+            const u32 size = loader.byte_count;
+            for (u32 j = 0; j < copied; j++) {
+                const u8* vertex = source + (use_gather ? gather[j] : j) * size;
+                u8* out = data + j * stride;
+                for (u32 s = first_stream; s < stream_count; s++)
+                    std::memcpy(out + streams[s].offset, vertex + source_offset[s - first_stream],
+                                stream_bytes[s - first_stream]);
+            }
+            StreamBuffer::Commit(data, packed_size + 16, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+            WiiUMeas::VertexBytes(packed_size);
+            GX2SetAttribBuffer(buffer_index, packed_size + 16, stride, data);
             buffer_index++;
             continue;
         }
@@ -932,14 +1019,14 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
     if (OSTicksToMilliseconds(OSGetSystemTime() - last) >= 2000) {
         LOG_INFO(Render,
                  "HWVS draws={} vertices={} fallbacks={} (too large {}, deep stack {}, nested index {}) gathered={} "
-                 "fetch shaders={} in-place arrays={}; CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}, depthpair {}",
+                 "fetch shaders={} in-place arrays={} repacked={} ({} bytes); CPU draws: pica {} ({} verts), gs {}, lighting {}, shadow {}, depthpair {}",
                  hw_draws, hw_vertices, hw_fallbacks, hw_too_large, hw_addr_cpu, hw_nest_cpu, hw_gathered,
-                 fetch_shaders.size(), hw_inplace_arrays, Pica::not_accelerated, Pica::not_accelerated_vertices,
+                 fetch_shaders.size(), hw_inplace_arrays, hw_repacked_arrays, hw_repacked_bytes, Pica::not_accelerated, Pica::not_accelerated_vertices,
                  cpu_gs, cpu_lighting, cpu_shadow, hw_pair_cpu);
         hw_draws = hw_vertices = hw_fallbacks = hw_too_large = hw_gathered = hw_addr_cpu = hw_nest_cpu = 0;
         Pica::not_accelerated = Pica::not_accelerated_vertices = 0;
-        hw_inplace_arrays = 0;
         cpu_gs = cpu_lighting = cpu_shadow = hw_pair_cpu = 0;
+        hw_inplace_arrays = hw_repacked_arrays = hw_repacked_bytes = 0;
         last = OSGetSystemTime();
     }
     return true;

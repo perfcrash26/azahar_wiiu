@@ -172,6 +172,9 @@ void SetAddressProgramsOnCpu(bool on);
 void SetFetch8888(bool on);
 /// cpuvs: comma-separated shader configuration hashes (hex) that draw on the CPU (debug)
 void SetCpuVertexShaders(const std::string& list);
+void SetCpuPrograms(const std::string& list);
+/// vtxalign: repack vertex arrays whose stride or attribute offsets aren't 4-byte aligned
+void SetVertexAlign(bool on);
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD
 void SetGlslVariant(const std::string& name);

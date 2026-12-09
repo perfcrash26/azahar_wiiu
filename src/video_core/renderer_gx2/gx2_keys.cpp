@@ -41,6 +41,13 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     SetAddressProgramsOnCpu(k.On("addrcpu", false));
     SetFetch8888(k.On("fetch8888", false));
     SetCpuVertexShaders(k.Get("cpuvs"));
+    // cpufix: PICA programs that draw wrong on the console GPU (not in Cemu) and are cheap on the
+    // CPU path: 817a4cf3f5a9e9bb = Pokemon OR intro, the furry Pokemon at the pond (console pg4: a
+    // white streak across the water on GX2; 2 draws, 26.1 -> 24.9 fps). cpufix=none: off
+    SetCpuPrograms(k.Get("cpuprog") + "," + k.Get("cpufix", "none"));
+    // vtxalign (default on, console pg5): Latte fetches 32-bit vertex elements only at 4-byte aligned
+    // offsets; Pokemon OR's skinned models (bone weights at offsets 39/51) garbled on the console only
+    SetVertexAlign(k.On("vtxalign", true));
     SetDumpVertexGlsl(k.On("glsldump", false));
     SetGlslVariant(k.Get("glslvar"));
     SetIntAttributes(k.On("intattr", true));
