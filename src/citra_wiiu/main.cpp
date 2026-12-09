@@ -673,8 +673,10 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         // this thread is elsewhere (the split puts it on core 2)
         bool gputhread = KeyOn("gputhread", false);
         ArmJitPPC::ApplyKeys(g_keys);
-        g_fastmem_key = KeyOn("fastmem", false); // C4: guest memory window (console; Cemu: off)
-        Kernel::g_fm_layout = KeyOn("fmlayout", false); // C4: 128 KB-aligned code/stack placement
+        // p113: fastmem + dspasync on, MK7 play +2.6% (steady +3.9%), NSMB2 +1.7%, video and audio
+        // hashes identical
+        g_fastmem_key = KeyOn("fastmem", true); // C4: guest memory window (console; Cemu: off)
+        Kernel::g_fm_layout = KeyOn("fmlayout", true); // C4: 128 KB-aligned code/stack placement
         D0::Enable(KeyOn("d0", false)); // D0: GX2 call + PICA register write counts
         WiiUMeas::g_repeat = WiiUMeas::g_on && Battery::Flag("measrep", false);
         ArmJitPPC::g_trace = udplog_raw;
@@ -692,7 +694,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                      OSGetCoreId(), EmuThread::core);
         VideoCore::GpuThread::ApplyKeys(g_keys, gputhread);
         // dspasync=1: audio frames computed on core 0, exact (the guest waits on any DSP access)
-        AudioCore::g_dsp_async = KeyOn("dspasync", false);
+        AudioCore::g_dsp_async = KeyOn("dspasync", true);
         AudioCore::g_dsp_inline = KeyOn("dspinline", false); // BB4 A/B
         AudioCore::g_dsp_spin = KeyOn("dspspin", false);     // BB4 A/B
         if (KeyOn("ringbench", false)) // gate 1 (split GPU thread): hand-off cost, at startup
