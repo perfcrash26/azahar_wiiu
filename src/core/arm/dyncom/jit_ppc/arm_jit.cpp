@@ -201,6 +201,7 @@ std::string g_dump;
 bool g_cold = false;
 u32 g_disp_count[2] = {}; // Bet A item 4: dispatcher hits, misses (jitcount)
 bool g_vfp_cold = false;
+bool g_vfp_addr = false;
 bool g_thread_time = false;
 void (*g_thread_svc_hook)(u32 svc) = nullptr;
 void ThreadSvc(u32, u32 svc) {
@@ -2471,6 +2472,31 @@ private:
         const u32 rn = Bits(inst, 16, 19), imm32 = Bits(inst, 0, 7) * 4;
         const u32 first = VfpFirstWord(inst);
         const u32 words = vldr ? (single ? 1 : 2) : Bits(inst, 0, 7);
+        if (g_vfp_addr && vldr && words == 1) {
+            // jitvaddr: VLDR/VSTR of one word: the address straight into r5 (one addi from Rn's
+            // cached register, or a constant for PC-relative), no MADDR bookkeeping
+            const s32 off = u ? static_cast<s32>(imm32) : -static_cast<s32>(imm32);
+            {
+                CatScope cat_a(*this, CatAddr);
+                if (rn == 15) {
+                    e.LoadImm(R5, (pc & ~3u) + 8 + static_cast<u32>(off));
+                } else {
+                    const u32 pin_save = pinned;
+                    const u32 base = Fwd() ? Src(rn, pc, R5, false) : (Load(rn, R5), R5);
+                    e.ADDI(R5, base, off);
+                    pinned = pin_save;
+                }
+            }
+            const s32 slot = o.extreg + static_cast<s32>(4 * first);
+            if (load) {
+                EmitRead(4, pc);
+                e.STW(R8, CPU, slot);
+            } else {
+                e.LWZ(R8, CPU, slot);
+                EmitWrite(4, pc);
+            }
+            return;
+        }
         if (rn == 15)
             e.LoadImm(OLDBASE, (pc & ~3u) + 8);
         else

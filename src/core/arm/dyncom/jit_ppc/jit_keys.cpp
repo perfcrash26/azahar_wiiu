@@ -32,7 +32,9 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     // code-size sensitivity (R1 gate): pad every compiled guest instruction
     g_pad = static_cast<u32>(std::clamp(std::atoi(k.Get("jitpad", "0").c_str()), 0, 16));
     g_pad_skip = g_pad && k.On("jitpadskip", false);
-    g_vfp_cold = k.On("jitvcold", false);
+    // p131/p134 (exact, hashes unchanged): with jitvaddr MK7 +0.9% play / +1.6% steady, NSMB2 +2.2%
+    g_vfp_cold = k.On("jitvcold", true);
+    g_vfp_addr = k.On("jitvaddr", true);
     g_thread_time = k.On("threadtime", false);
     g_fwd = k.On("jitfwd", true);
     // tier2=1: tier-2 regions (dynarmic front end + PowerPC IR backend) where supported

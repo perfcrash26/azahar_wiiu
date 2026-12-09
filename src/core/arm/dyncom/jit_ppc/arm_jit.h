@@ -301,6 +301,8 @@ extern u32 g_pad;
 extern bool g_pad_skip;
 /// jitvcold=1: VFP fallback calls out of line (the cold area after the region), not between fast paths
 extern bool g_vfp_cold;
+/// jitvaddr=1: single-word VLDR/VSTR address computed in one instruction (no MADDR moves)
+extern bool g_vfp_addr;
 /// threadtime=1 (Bet C items 23/24): core-1 time and sync SVCs per guest thread, every 5 s
 extern bool g_thread_time;
 void ThreadSvc(u32 tid, u32 svc);
