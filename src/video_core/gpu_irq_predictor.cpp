@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdint>
 #include <limits>
+#include "common/hash.h"
 #include "common/settings.h"
 #include "common/swap.h"
 #include "core/memory.h"
@@ -16,6 +17,7 @@
 #include "video_core/gpu_copy_delay.h"
 #include "video_core/list_pool.h"
 #include "video_core/gpu_irq_predictor.h"
+#include "video_core/gpu_write_map.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/pica/pica_core.h"
@@ -38,7 +40,7 @@ bool PredAnyByteMatch(u32 a, u32 b) {
 // vtxguard: marks what a draw will read on the GPU thread (indices, and each loader's array
 // from the lowest to the highest index used), for queued item seq
 void GuardDraw(Memory::MemorySystem& memory, const Pica::RegsInternal& R, bool indexed, u32 seq,
-               u32 draw) {
+               u32 draw, GpuThread::PredSlot* slot) {
     // Times one draw in 8, scaled up (two clock reads on every draw were much of the guard cost)
     static u32 timed = 0;
     const bool timing = (++timed & 7) == 0;
@@ -67,9 +69,9 @@ void GuardDraw(Memory::MemorySystem& memory, const Pica::RegsInternal& R, bool i
             return; // the GPU thread draws nothing either
         const u32 bytes = count * (wide ? 2 : 1);
         if (memory.GuardGpuRead(at, bytes, seq))
-            GpuThread::CopyAtQueue(seq, draw, at, at, bytes, src);
+            GpuThread::CopyAtQueue(seq, draw, at, at, bytes, src, slot);
         else
-            GpuThread::AddReadRange(seq, draw, at, at, bytes);
+            GpuThread::AddReadRange(seq, draw, at, at, bytes, slot);
         // The index range's lowest and highest index, reused while its pages stay guarded and
         // unwritten (MK7: ~500 indexed draws a frame over static data)
         struct IndexSpan {
@@ -107,25 +109,72 @@ void GuardDraw(Memory::MemorySystem& memory, const Pica::RegsInternal& R, bool i
         if (memory.GuardGpuRead(start, size, seq)) {
             // Hot: copied now (the pointer is only needed for the copy)
             if (const u8* data = memory.GetPhysicalPointer(start))
-                GpuThread::CopyAtQueue(seq, draw, origin, start, size, data);
+                GpuThread::CopyAtQueue(seq, draw, origin, start, size, data, slot);
             else
-                GpuThread::AddReadRange(seq, draw, origin, start, size);
+                GpuThread::AddReadRange(seq, draw, origin, start, size, slot);
         } else {
-            GpuThread::AddReadRange(seq, draw, origin, start, size);
+            GpuThread::AddReadRange(seq, draw, origin, start, size, slot);
         }
     }
     GpuThread::g_guard.draws++;
 }
 
+u64 HashMix(u64 h, const u8* p, u32 size) {
+    if (!p || size == 0)
+        return h * 31 + 7;
+    return h * 0x100000001B3ull ^ Common::ComputeHash64<Common::HashAlgo64::CityHash>(p, size);
+}
+
+// predasyncchk dry walk: the bytes GuardDraw's ranges cover (indices, and each loader's array
+// from the lowest to the highest index used), hashed
+u64 HashDraw(Memory::MemorySystem& memory, const Pica::RegsInternal& R, bool indexed, u64 h) {
+    const auto& pl = R.pipeline;
+    const u32 count = pl.num_vertices;
+    if (count == 0)
+        return h;
+    if (count > (1u << 20)) // (a racy register value: no real draw is this big; hash bounded)
+        return h * 31 + 3;
+    const PAddr base = pl.vertex_attributes.GetPhysicalBaseAddress();
+    u32 lo, hi;
+    if (indexed) {
+        const PAddr at = base + pl.index_array.offset;
+        const bool wide = pl.index_array.format != 0;
+        const u8* src = memory.GetPhysicalPointer(at);
+        if (!src)
+            return h * 31 + 1;
+        h = HashMix(h, src, count * (wide ? 2 : 1));
+        lo = 0xFFFF;
+        hi = 0;
+        for (u32 k = 0; k < count; k++) {
+            const u32 index = wide ? static_cast<u32>(src[2 * k] | (src[2 * k + 1] << 8)) : src[k];
+            lo = std::min(lo, index);
+            hi = std::max(hi, index);
+        }
+    } else {
+        lo = pl.vertex_offset;
+        hi = lo + count - 1;
+    }
+    for (const auto& loader : pl.vertex_attributes.attribute_loaders) {
+        if (loader.component_count == 0 || loader.byte_count == 0)
+            continue;
+        const PAddr start = base + loader.data_offset + lo * loader.byte_count;
+        h = HashMix(h, memory.GetPhysicalPointer(start), (hi - lo + 1) * loader.byte_count);
+    }
+    return h;
+}
+
 } // namespace
 
 bool g_pred_split = false; // predsplit=1 (with meas=1): list read pass timed apart from the copy
+std::atomic<u32> g_pred_bound_hits{0};
 namespace {
 volatile u32 pred_sink = 0;
 }
 
 void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) {
     auto& p = *this;
+    // meas=1 only on the emulation thread (the predasync worker times whole jobs; WiiUMeas isn't thread-safe)
+    const bool meas = WiiUMeas::g_on && !p.slot && !p.dry;
     auto& R = p.all.internal;
     constexpr u32 NumRegs = Pica::RegsInternal::NUM_REGS;
     constexpr u32 IrqRequest = PICA_REG_INDEX(irq_request);
@@ -137,18 +186,34 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
     // Each list is read once, straight into the copy the GPU thread runs
     // meas=1: the copies' time (allocation, fill, byte swap), and the words and sub-lists copied
     u64 copy_ns = 0, copied_words = 0, guard_ns = 0, read_ns = 0;
+    // Bound on one command's walk (lists followed, words read): a list rewritten under the async
+    // walk (predasync worker) can chain back into itself, and an endless walk on core 0 would hold
+    // the core (pa35 freeze: DSP worker starved). Past the bound the prediction fails.
+    constexpr u32 MaxLists = 4096;
+    constexpr u64 MaxWords = u64{16} << 20;
+    u32 lists = 0;
+    u64 walked = 0;
     const auto reset = [&](PAddr addr, u32 bytes, std::vector<u32>& words) {
-        const auto t0 = WiiUMeas::g_on ? std::chrono::steady_clock::now()
+        const auto t0 = meas ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
         const u8* src = memory.GetPhysicalPointer(addr);
-        if (!src) {
+        walked += bytes / 4;
+        if (!src || ++lists > MaxLists || walked > MaxWords) {
+            if (src)
+                g_pred_bound_hits.fetch_add(1, std::memory_order_relaxed);
             p.failed = true;
             length = index = 0;
             return;
         }
         length = bytes / 4;
         index = 0;
-        if (WiiUMeas::g_on && g_pred_split) {
+        if (p.dry || p.hashing)
+            p.hash_list = HashMix(p.hash_list, src, length * 4);
+        if (p.lean) { // predasync=2 on the emulation thread: walk the guest words in place
+            head = reinterpret_cast<const u32*>(src);
+            return;
+        }
+        if (meas && g_pred_split) {
             // R3 ceiling: a read-only pass first (the cache misses on the guest list), so the copy
             // after it is the write + byte-swap part alone
             const auto r0 = std::chrono::steady_clock::now();
@@ -160,7 +225,7 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
                            std::chrono::steady_clock::now() - r0)
                            .count();
         }
-        if (ListPool::g_on && words.capacity() < length)
+        if (ListPool::g_on && !p.dry && words.capacity() < length)
             words = ListPool::Take(length);
 #ifdef __WIIU__
         if (g_pred_zero) {
@@ -178,15 +243,17 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
             words[i] = std::endian::native == std::endian::big ? Common::swap32(le) : le;
         }
         head = words.data();
-        if (WiiUMeas::g_on) {
+        if (meas) {
             copy_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
                            std::chrono::steady_clock::now() - t0)
                            .count();
             copied_words += length;
         }
     };
-    // The item this list goes into (Predict runs before its Push)
-    const u32 guard_seq = GpuThread::g_guard_on ? static_cast<u32>(GpuThread::NextSeq()) : 0;
+    // The item this list goes into (Predict runs before its Push; predasync: after, with its slot)
+    const u32 guard_seq = !GpuThread::g_guard_on || p.dry || p.lean ? 0
+                          : p.slot                    ? static_cast<u32>(p.slot->seq)
+                                                      : static_cast<u32>(GpuThread::NextSeq());
     u32 guard_draws = 0; // draws so far in this item, numbered as PicaCore::DrawArrays runs them
     p.first_addr = list;
     p.sub_lists.clear();
@@ -211,12 +278,14 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
                 p.sub_lists.pop_back();
         } else if (id == DrawArrays || id == DrawIndexed) {
             p.delay.AddVertices(R.pipeline.num_vertices, R.pipeline.triangle_topology);
-                GuardDraw(memory, R, id == DrawIndexed, guard_seq, ++guard_draws);
+            if (p.dry || p.hashing)
+                p.hash_data = HashDraw(memory, R, id == DrawIndexed, p.hash_data);
             if (guard_seq) {
                 // meas=1: vtxguard marking's share of the walk (BB1: must stay on core 1)
-                const auto g0 = WiiUMeas::g_on ? std::chrono::steady_clock::now()
+                const auto g0 = meas ? std::chrono::steady_clock::now()
                                                : std::chrono::steady_clock::time_point{};
-                if (WiiUMeas::g_on)
+                GuardDraw(memory, R, id == DrawIndexed, guard_seq, ++guard_draws, p.slot);
+                if (meas)
                     guard_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
                                     std::chrono::steady_clock::now() - g0)
                                     .count();
@@ -226,11 +295,16 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
     const auto write1 = [&](u32 id, u32 value, u32 mask) { // PicaCore::WriteInternalReg
         if (id >= NumRegs)
             return;
+        if (g_list_fold && !p.dry && !p.lean && (id == 0x11C || id == 0x11D)) // the ScanCommandList marks, in the same walk
+            GpuWriteMap::Mark(value << 3, 4u << 20);
         p.delay.AddCommands(1);
         const u32 m = PredExpand[mask];
         R.reg_array[id] = (R.reg_array[id] & ~m) | (value & m);
         special(id);
     };
+    // lean: the words are guest (little-endian) memory
+    const bool swap = p.lean && std::endian::native == std::endian::big;
+    const auto rd = [swap](u32 v) { return swap ? Common::swap32(v) : v; };
     while (index < length && !p.failed) {
         if (stop)
             break;
@@ -244,8 +318,8 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
         }
         if (index >= length)
             break;
-        const u32 value = head[index++];
-        const u32 header = head[index++];
+        const u32 value = rd(head[index++]);
+        const u32 header = rd(head[index++]);
         const u32 id = header & 0xFFFF;
         const u32 mask = (header >> 16) & 0xF;
         const u32 count = (header >> 20) & 0xFF;
@@ -262,11 +336,14 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
         if (!group) {
             // PicaCore::WriteInternalRegBatch: all counted, the last value written, then the
             // special handler once per value
+            if (g_list_fold && !p.dry && !p.lean && (id == 0x11C || id == 0x11D))
+                for (u32 i = 0; i < count; i++)
+                    GpuWriteMap::Mark(rd(extra[i]) << 3, 4u << 20);
             if (id >= NumRegs)
                 continue;
             p.delay.AddCommands(count);
             const u32 m = PredExpand[mask];
-            R.reg_array[id] = (R.reg_array[id] & ~m) | (extra[count - 1] & m);
+            R.reg_array[id] = (R.reg_array[id] & ~m) | (rd(extra[count - 1]) & m);
             if (id == IrqRequest || id == Trigger0 || id == Trigger0 + 1 || id == DrawArrays ||
                 id == DrawIndexed)
                 for (u32 i = 0; i < count && !stop; i++)
@@ -282,13 +359,16 @@ void IrqPredictor::WalkList(Memory::MemorySystem& memory, PAddr list, u32 size) 
             const auto special_in = [first, n](u32 reg) { return reg - first < n; };
             std::array<u32, 256> extra_copy; // a jump may replace words
             std::memcpy(extra_copy.data(), extra, n * 4);
+            if (swap)
+                for (u32 i = 0; i < n; i++)
+                    extra_copy[i] = Common::swap32(extra_copy[i]);
             for (u32 i = 0; i < n && !stop; i++)
                 write1(first + i, extra_copy[i], mask);
         }
     }
     if (guard_seq)
-        GpuThread::SetItemDraws(guard_draws);
-    if (WiiUMeas::g_on) {
+        GpuThread::SetItemDraws(guard_draws, p.slot);
+    if (meas) {
         // ("ms" of the last two = millions of words, of sub-lists)
         static const char tag = 0;
         WiiUMeas::Service(&tag, "pred", "copy", 0, copy_ns);
@@ -310,12 +390,8 @@ bool IrqPredictor::Predict(const Service::GSP::Command& command, GPU& gpu, Pica:
         p.stale = true; // the right-eye disabler may skip lists: not followed
         return false;
     }
-    if (p.stale) {
-        GpuThread::WaitIdle();
-        p.all = pica.regs;
-        p.delay = pica.delay_generator;
-        p.stale = false;
-    }
+    if (p.stale && !p.dry)
+        Resync(pica);
     p.out.clear();
     p.info.clear();
     p.failed = false;
@@ -416,11 +492,39 @@ bool IrqPredictor::Predict(const Service::GSP::Command& command, GPU& gpu, Pica:
         p.stale = true;
         return false;
     }
+    if (p.dry || p.quiet)
+        return true;
     std::size_t k = 0;
     for (const auto& [id, delay] : p.out)
         GpuThread::PostPredicted(id, delay,
-                                 id == Service::GSP::InterruptId::P3D && k < p.info.size() ? p.info[k++] : 0);
+                                 id == Service::GSP::InterruptId::P3D && k < p.info.size() ? p.info[k++] : 0,
+                                 p.slot ? p.slot->seq : 0);
     return true;
+}
+
+void IrqPredictor::Resync(Pica::PicaCore& pica) {
+    if (slot) {
+        // predasync worker: the items before this one have run (the GPU thread waits for this
+        // slot); the emulation thread acks them at the drain, as WaitIdle did here
+        GpuThread::WaitItemsBefore(slot->seq);
+        slot->resynced = true;
+    } else {
+        GpuThread::WaitIdle();
+    }
+    all = pica.regs;
+    delay = pica.delay_generator;
+    stale = false;
+}
+
+IrqPredictor IrqPredictor::DryCopy(Pica::PicaCore& pica) {
+    if (stale)
+        Resync(pica);
+    IrqPredictor d;
+    d.dry = true;
+    d.stale = false;
+    d.all = all;
+    d.delay = delay;
+    return d;
 }
 
 } // namespace VideoCore

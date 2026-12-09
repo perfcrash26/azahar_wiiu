@@ -38,11 +38,211 @@
 #include "video_core/renderer_software/sw_blitter.h"
 #include "video_core/right_eye_disabler.h"
 #include "video_core/video_core.h"
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#ifdef __WIIU__
+#include <coreinit/thread.h>
+#endif
 
 namespace VideoCore {
 
 namespace {
-IrqPredictor irq_predictor; // the one GPU's (emulation thread)
+IrqPredictor irq_predictor; // the one GPU's (emulation thread; predasync=1: the worker)
+IrqPredictor fill_predictor; // predasync=2: the worker's (copies, vtxguard, write map; posts nothing)
+
+// ---- predasync (bet G): MarkGpuWrites + Predict on a worker on core 0 ----
+struct PredJob {
+    Service::GSP::Command command;
+    std::shared_ptr<GpuThread::PredSlot> slot;
+    bool stale;      // resync the predictor first (a direct register write or a state load before it)
+    u64 list_hash;   // predasyncchk: the submitted list's bytes at submit (0: not checked)
+    bool check;      // predasync=2 + predasyncchk: compare the walks' hashes
+    u64 hash_list, hash_data; // (the emulation thread's lean walk at submit)
+};
+struct PredWorker {
+    std::mutex m;
+    std::condition_variable job_cv, done_cv;
+    std::deque<PredJob> jobs;
+    u64 done_seq = 0;
+    bool quit = false, started = false;
+    std::function<void(PredJob&)> run; // GPU::Execute's: MarkGpuWrites + Predict into the slot
+#ifdef __WIIU__
+    OSThread thread;
+    alignas(16) std::array<u8, 256 * 1024> stack;
+#else
+    std::thread thread;
+#endif
+    // emulation thread: the queued slots not yet drained, in queue order
+    std::vector<std::shared_ptr<GpuThread::PredSlot>> pending;
+    // stats (worker: atomics; emulation thread: plain), logged every 300 vblanks
+    std::atomic<u64> busy_ns{0}, jobs_done{0}, failed{0}, races{0}, checked{0}, max_ns{0};
+    u64 drains[GpuThread::DrainWhyCount] = {}, drain_waits[GpuThread::DrainWhyCount] = {},
+        drain_wait_ns[GpuThread::DrainWhyCount] = {};
+};
+PredWorker pw;
+bool pred_stale = true; // emulation thread: MarkStale requested since the last command (the predictor starts stale)
+
+// predasyncchk without predasync: commands walked (dry) at submit, walked again at the next drain
+struct CheckJob {
+    Service::GSP::Command command;
+    IrqPredictor start; // the predictor state the walk starts from
+    u64 hash_list, hash_data, seq;
+};
+std::deque<CheckJob> checks;
+GPU* check_gpu = nullptr;
+Pica::PicaCore* check_pica = nullptr;
+Memory::MemorySystem* check_memory = nullptr;
+
+void PredWorkerLoop() {
+    std::unique_lock lock{pw.m};
+    for (;;) {
+        pw.job_cv.wait(lock, [] { return !pw.jobs.empty() || pw.quit; });
+        if (pw.jobs.empty())
+            return;
+        PredJob job = std::move(pw.jobs.front());
+        pw.jobs.pop_front();
+        lock.unlock();
+        const auto t0 = std::chrono::steady_clock::now();
+        pw.run(job);
+        if (GpuThread::g_pred_stall_us) { // predstall (test): a forced long job, no yield
+            const auto until = std::chrono::steady_clock::now() +
+                               std::chrono::microseconds(GpuThread::g_pred_stall_us);
+            while (std::chrono::steady_clock::now() < until) {
+            }
+        }
+        const u64 job_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - t0)
+                                                .count());
+        pw.busy_ns += job_ns;
+        if (job_ns > pw.max_ns.load(std::memory_order_relaxed))
+            pw.max_ns.store(job_ns, std::memory_order_relaxed);
+        pw.jobs_done++;
+        const u64 seq = job.slot->seq;
+        GpuThread::SlotFilled(*job.slot);
+        job.slot.reset();
+        lock.lock();
+        pw.done_seq = seq;
+        pw.done_cv.notify_all();
+    }
+}
+
+#ifdef __WIIU__
+int PredWorkerMain(int, const char**) {
+    PredWorkerLoop();
+    return 0;
+}
+#endif
+
+void StartPredWorker() {
+    if (pw.started)
+        return;
+    pw.started = true;
+#ifdef __WIIU__
+    // Core 0, like the DSP worker (the emulation thread and the GPU thread have cores 1 and 2)
+    if (!OSCreateThread(&pw.thread, PredWorkerMain, 0, nullptr, pw.stack.data() + pw.stack.size(),
+                        pw.stack.size(), GpuThread::g_pred_prio, OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
+        LOG_ERROR(HW_GPU, "predasync: worker not created, predictions stay on the emulation thread");
+        GpuThread::g_pred_async = false;
+        pw.started = false;
+        return;
+    }
+    OSSetThreadName(&pw.thread, "Citra predict");
+    OSResumeThread(&pw.thread);
+#else
+    pw.thread = std::thread(PredWorkerLoop);
+#endif
+    LOG_INFO(HW_GPU, "predasync: GSP command predictions on core 0 (priority {})", GpuThread::g_pred_prio);
+}
+
+void StopPredWorker() {
+    if (!pw.started)
+        return;
+    GpuThread::PredDrainIfPending(GpuThread::DrainOther);
+    {
+        std::scoped_lock lock{pw.m};
+        pw.quit = true;
+    }
+    pw.job_cv.notify_all();
+#ifdef __WIIU__
+    int result = 0;
+    OSJoinThread(&pw.thread, &result);
+#else
+    pw.thread.join();
+#endif
+    pw.started = false;
+    pw.quit = false;
+}
+
+u64 HashGuest(const u8* p, u32 size) {
+    return p && size ? Common::ComputeHash64<Common::HashAlgo64::CityHash>(p, size) | 1 : 1;
+}
+
+void MarkPredictorStale() {
+    pred_stale = true; // (predasync=1: the worker resyncs at the next command)
+    if (!GpuThread::g_pred_async || GpuThread::g_pred_lean)
+        irq_predictor.MarkStale(); // (=2: the worker follows when this one resyncs)
+}
+
+void RunChecks() {
+    for (auto& c : checks) {
+        IrqPredictor again = c.start;
+        again.Predict(c.command, *check_gpu, *check_pica, *check_memory);
+        pw.checked++;
+        const bool list = again.hash_list != c.hash_list, data = again.hash_data != c.hash_data;
+        if (list || data) {
+            if (pw.races++ < 40)
+                LOG_ERROR(HW_GPU, "PREDASYNC RACE item {} command {}: written between submit and the drain:{}{}",
+                          c.seq, static_cast<u32>(c.command.id.Value()), list ? " list words" : "",
+                          data ? " vertex/index data" : "");
+        }
+    }
+    checks.clear();
+}
+} // namespace
+
+void GpuThread::PredDrain(u32 why) {
+    if (why >= DrainWhyCount)
+        why = DrainOther;
+    if (g_pred_async && !pw.pending.empty()) {
+        const u64 last = pw.pending.back()->seq;
+        pw.drains[why]++;
+        {
+            std::unique_lock lock{pw.m};
+            if (pw.done_seq < last) {
+                const auto t0 = std::chrono::steady_clock::now();
+                {
+                    WiiUPerf::Scope scope{WiiUPerf::Sub::GpuWait};
+                    pw.done_cv.wait(lock, [last] { return pw.done_seq >= last; });
+                }
+                const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::steady_clock::now() - t0)
+                                                    .count());
+                pw.drain_waits[why]++;
+                pw.drain_wait_ns[why] += ns;
+                WiiUMeas::EmuWait(8, ns / 1000);
+            }
+        }
+        for (auto& s : pw.pending)
+            IntegrateSlot(*s);
+        pw.pending.clear();
+    }
+    if (g_pred_check && !checks.empty()) {
+        pw.drains[why]++;
+        RunChecks();
+    }
+    g_pred_first_pending = 0;
+}
+
+void GpuThread::PredReap() {
+    std::size_t n = 0;
+    while (n < pw.pending.size() && pw.pending[n]->ready.load(std::memory_order_acquire))
+        IntegrateSlot(*pw.pending[n++]);
+    if (n == 0)
+        return;
+    pw.pending.erase(pw.pending.begin(), pw.pending.begin() + n);
+    g_pred_first_pending = pw.pending.empty() ? 0 : pw.pending.front()->seq;
 }
 
 constexpr VAddr VADDR_LCD = 0x1ED02000;
@@ -76,7 +276,9 @@ Pica::PicaCore& GPU::ExecPica() {
     return GpuThread::g_d6 && !GpuThread::OnDecodeThread() ? impl->pica_draw : impl->pica;
 }
 
-GPU::~GPU() = default;
+GPU::~GPU() {
+    StopPredWorker();
+}
 
 PAddr GPU::VirtualToPhysicalAddress(VAddr addr) {
     if (addr == 0) {
@@ -184,12 +386,151 @@ void GPU::Execute(const Service::GSP::Command& command) {
                     seen[seen_next++ % seen.size()] = {a, sz, h};
             }
             lm0 = std::chrono::steady_clock::now(); // the hash is not part of the measured cost
+            t0 = lm0;                                // (nor of the mark lap)
         }
-        MarkGpuWrites(command);
+        if (GpuThread::g_pred_async) {
+            // predasync (bet G): queue the item now, its slot filled by the worker on core 0
+            const bool submit = command.id == Service::GSP::CommandId::SubmitCmdList;
+            const bool stale = std::exchange(pred_stale, false) && !GpuThread::g_pred_lean;
+            if (stale) {
+                // As the synchronous predictor's resync: wait for the GPU thread here (acks)
+                GpuThread::PredDrainIfPending(GpuThread::DrainStale);
+                GpuThread::WaitIdle();
+            }
+            if (!pw.started) {
+                pw.run = [this](PredJob& job) {
+                    const bool is_submit = job.command.id == Service::GSP::CommandId::SubmitCmdList;
+                    auto& slot = *job.slot;
+                    const u8* list = nullptr;
+                    u32 list_size = 0;
+                    if (job.list_hash) {
+                        list_size = job.command.submit_gpu_cmdlist.size;
+                        list = impl->memory.GetPhysicalPointer(
+                            VirtualToPhysicalAddress(job.command.submit_gpu_cmdlist.address));
+                        if (HashGuest(list, list_size) != job.list_hash && pw.races++ < 40)
+                            LOG_ERROR(HW_GPU, "PREDASYNC RACE item {}: list rewritten before the worker read it", slot.seq);
+                    }
+                    IrqPredictor& pr = GpuThread::g_pred_lean ? fill_predictor : irq_predictor;
+                    if (job.stale)
+                        pr.MarkStale();
+                    pr.slot = &slot;
+                    pr.quiet = GpuThread::g_pred_lean;
+                    pr.hashing = job.check;
+                    pr.hash_list = pr.hash_data = 0;
+                    const bool marks = !GpuThread::g_pred_emu_marks; // predmark=1: done at submit
+                    const bool fold = g_list_fold && is_submit;
+                    if (!fold && marks)
+                        MarkGpuWrites(job.command);
+                    const bool ok = pr.Predict(job.command, *this, impl->pica, impl->memory);
+                    if (fold && !ok && marks)
+                        MarkGpuWrites(job.command);
+                    pr.slot = nullptr;
+                    if (job.check) {
+                        pw.checked++;
+                        const bool l = pr.hash_list != job.hash_list, d = pr.hash_data != job.hash_data;
+                        if ((l || d) && pw.races++ < 40)
+                            LOG_ERROR(HW_GPU, "PREDASYNC RACE item {} command {}: written between submit and the worker's walk:{}{}",
+                                      slot.seq, static_cast<u32>(job.command.id.Value()), l ? " list words" : "",
+                                      d ? " vertex/index data" : "");
+                    }
+                    if (job.list_hash) {
+                        pw.checked++;
+                        if (HashGuest(list, list_size) != job.list_hash && pw.races++ < 40)
+                            LOG_ERROR(HW_GPU, "PREDASYNC RACE item {}: list rewritten while the worker read it", slot.seq);
+                    }
+                    if (!ok)
+                        pw.failed++;
+                    if (ok && is_submit) {
+                        slot.addr = pr.first_addr;
+                        slot.words = std::move(pr.first_list);
+                        slot.subs = std::move(pr.sub_lists);
+                    }
+                    slot.predicted = ok;
+                };
+                StartPredWorker();
+            }
+            if (GpuThread::g_pred_async) {
+                auto process = impl->system.Kernel().GetCurrentProcess();
+                auto slot = std::make_shared<GpuThread::PredSlot>();
+                u64 list_hash = 0;
+                // predasync=2: the interrupts are predicted here, as without predasync (lean walk)
+                int emu_predicted = -1;
+                bool resync = false;
+                u64 hash_list = 0, hash_data = 0;
+                if (GpuThread::g_pred_lean) {
+                    if (GpuThread::g_pred_emu_marks)
+                        MarkGpuWrites(command); // predmark=1: CPU reads never wait for the worker
+                    resync = irq_predictor.IsStale();
+                    irq_predictor.lean = true;
+                    irq_predictor.hashing = GpuThread::g_pred_check;
+                    irq_predictor.hash_list = irq_predictor.hash_data = 0;
+                    emu_predicted = irq_predictor.Predict(command, *this, impl->pica, impl->memory) ? 1 : 0;
+                    hash_list = irq_predictor.hash_list;
+                    hash_data = irq_predictor.hash_data;
+                }
+                if (GpuThread::g_pred_check && submit && !GpuThread::g_pred_lean)
+                    list_hash = HashGuest(impl->memory.GetPhysicalPointer(
+                                              VirtualToPhysicalAddress(command.submit_gpu_cmdlist.address)),
+                                          command.submit_gpu_cmdlist.size);
+                lap(0);
+                const u64 seq = GpuThread::PushSlot(
+                    [this, command, process, slot] {
+                        if (slot->predicted && command.id == Service::GSP::CommandId::SubmitCmdList) {
+                            ListPool::Give(std::move(impl->pica.preloaded)); // predpool
+                            impl->pica.preloaded = std::move(slot->words);
+                            impl->pica.preloaded_addr = slot->addr;
+                            for (auto& left : impl->pica.preloaded_sub)
+                                ListPool::Give(std::move(left.second));
+                            impl->pica.preloaded_sub.assign(std::make_move_iterator(slot->subs.begin()),
+                                                            std::make_move_iterator(slot->subs.end()));
+                            slot->subs.clear();
+                        }
+                        ExecuteOn(command, *process);
+                    },
+                    slot, submit, emu_predicted);
+                pw.pending.push_back(slot);
+                {
+                    std::scoped_lock lock{pw.m};
+                    pw.jobs.push_back({command, std::move(slot), stale || resync, list_hash,
+                                       GpuThread::g_pred_lean && GpuThread::g_pred_check, hash_list, hash_data});
+                }
+                pw.job_cv.notify_one();
+                if (!GpuThread::g_pred_first_pending)
+                    GpuThread::g_pred_first_pending = seq;
+                lap(1);
+                return;
+            }
+            // (the worker could not be started: synchronous from here on)
+            if (stale)
+                irq_predictor.MarkStale();
+        }
+        if (GpuThread::g_pred_check) {
+            // predasyncchk (synchronous predictions): walk dry now, again at the next drain point
+            if (std::exchange(pred_stale, false))
+                GpuThread::PredDrainIfPending(GpuThread::DrainStale);
+            check_gpu = this;
+            check_pica = &impl->pica;
+            check_memory = &impl->memory;
+            IrqPredictor start = irq_predictor.DryCopy(impl->pica); // (resyncs it first if stale)
+            IrqPredictor now = start;
+            now.Predict(command, *this, impl->pica, impl->memory);
+            const u64 seq = GpuThread::NextSeq();
+            checks.push_back({command, std::move(start), now.hash_list, now.hash_data, seq});
+            if (!GpuThread::g_pred_first_pending)
+                GpuThread::g_pred_first_pending = seq;
+            t0 = WiiUMeas::g_on ? std::chrono::steady_clock::now() : t0;
+        }
+        // listfold (N3): a predicted list gets its write-map marks during the predictor's walk
+        const bool fold = g_list_fold && command.id == Service::GSP::CommandId::SubmitCmdList &&
+                          GpuThread::Predicting();
+        if (!fold)
+            MarkGpuWrites(command);
         lap(0);
         // DMA copies through the process that queued it
         auto process = impl->system.Kernel().GetCurrentProcess();
         const bool predicted = GpuThread::Predicting() && irq_predictor.Predict(command, *this, impl->pica, impl->memory);
+        if (fold && !predicted)
+            MarkGpuWrites(command); // the walk failed: the full scan, as before
         lap(1);
         if (list_meas) {
             static u64 n[2], bytes[2], ns[2];
@@ -551,7 +892,7 @@ void GPU::WriteReg(VAddr addr, u32 data) {
         }
         // Fills, transfers and command lists started this way are not predicted (predictirq):
         // wait for them, and resync the predictor's registers before the next prediction
-        irq_predictor.MarkStale();
+        MarkPredictorStale();
         GpuThread::Push([this, addr, data] { WriteReg(addr, data); }, false, true);
         return;
     }
@@ -818,6 +1159,23 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
                  p3_calls[4].load(), p3_calls[5].load(), p3_calls[6].load(), p3_calls[7].load());
         for (auto& c : p3_calls)
             c = 0;
+        if (GpuThread::g_pred_async || GpuThread::g_pred_check) {
+            static const char* const why[] = {"deliver", "idle", "fence", "read", "write", "stale", "other"};
+            std::string text;
+            for (u32 w = 0; w < GpuThread::DrainWhyCount; w++)
+                if (pw.drains[w])
+                    text += fmt::format(" {}={}/{}w/{:.2f}ms", why[w], pw.drains[w], pw.drain_waits[w],
+                                        pw.drain_wait_ns[w] / 1e6);
+            LOG_INFO(HW_GPU,
+                     "PREDASYNC per 300 vblanks: jobs={} worker busy={:.1f}ms max job={:.2f}ms failed={} "
+                     "bound={}; GPU slot waits={} ({:.2f}ms); drains (count/waited/wait):{}; race checks={} races={}",
+                     pw.jobs_done.exchange(0), pw.busy_ns.exchange(0) / 1e6, pw.max_ns.exchange(0) / 1e6,
+                     pw.failed.exchange(0), g_pred_bound_hits.load(),
+                     GpuThread::g_slot_waits.exchange(0), GpuThread::g_slot_wait_ns.exchange(0) / 1e6,
+                     text.empty() ? std::string(" none") : text, pw.checked.exchange(0), pw.races.load());
+            for (u32 w = 0; w < GpuThread::DrainWhyCount; w++)
+                pw.drains[w] = pw.drain_waits[w] = pw.drain_wait_ns[w] = 0;
+        }
     }
 
     // Reschedule recurrent event
@@ -875,8 +1233,9 @@ void GPU::ReleaseRenderer() {
 
 template <class Archive>
 void GPU::serialize(Archive& ar, const u32 file_version) {
+    GpuThread::PredDrainIfPending(GpuThread::DrainOther);
     ar & impl->pica;
-    irq_predictor.MarkStale();
+    MarkPredictorStale();
     if constexpr (Archive::is_loading::value) {
         if (GpuThread::g_d6) {
             // D6: the draw thread's instance starts from the same state (a copy through the same

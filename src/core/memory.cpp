@@ -262,6 +262,8 @@ public:
         // range (GuardGpuRead's fast path), so only the read ranges know who still reads it
         if (!write)
             return !cache_marker.IsCached(vaddr);
+        // predasync: the worker may still be marking or have unmerged read ranges
+        VideoCore::GpuThread::PredDrainIfPending(VideoCore::GpuThread::DrainWrite);
         if (VideoCore::GpuThread::g_guard_time) [[unlikely]] {
             const u64 dt = NowUs() - guard_marked_at[i];
             static constexpr u64 edges[7] = {100, 250, 500, 1000, 2000, 4000, 8000};
@@ -494,6 +496,17 @@ public:
 
     /// Whether a CPU read of [start, start + size) has to wait for the GPU thread
     bool ReadNeedsGpu(VAddr start, u32 size) const {
+        // predasync: write-map marks of queued commands may still be on the worker. Marks only
+        // accumulate, so a "may be written" now stays so (and the caller's RunSync waits for the
+        // worker's slots anyway); only a "not written" needs the worker drained and a second look
+        if (ReadNeedsGpuNow(start, size))
+            return true;
+        if (!VideoCore::GpuThread::g_pred_first_pending || VideoCore::GpuThread::g_pred_emu_marks)
+            return false;
+        VideoCore::GpuThread::PredDrain(VideoCore::GpuThread::DrainRead);
+        return ReadNeedsGpuNow(start, size);
+    }
+    bool ReadNeedsGpuNow(VAddr start, u32 size) const {
         const VAddr end = start + size;
         bool needs = false;
         const auto check = [&](VAddr region_start, VAddr region_end, PAddr paddr_region_start) {
@@ -866,6 +879,7 @@ void MemorySystem::MapPages(PageTable& page_table, u32 base, u32 size, MemoryRef
                                      FlushMode::FlushAndInvalidate);
     }
 
+    VideoCore::GpuThread::PredDrainIfPending(VideoCore::GpuThread::DrainOther);
     impl->guard_epoch++; // vtxguard: remapped pages lose their marks
     u32 end = base + size;
     const u32 fm_first = base;

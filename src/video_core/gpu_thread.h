@@ -19,7 +19,9 @@ class FeatureKeys;
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 #include "common/common_types.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
@@ -70,8 +72,81 @@ void Wake();
 /// their Push); the GPU thread then only checks its own against them (MismatchCount).
 void SetPredict(bool on);
 bool Predicting();
-void PostPredicted(Service::GSP::InterruptId id, u64 delay_ns, u64 info = 0);
+/// seq: the item that raises it (0: the item the next Push queues)
+void PostPredicted(Service::GSP::InterruptId id, u64 delay_ns, u64 info = 0, u64 seq = 0);
 u64 MismatchCount();
+
+/// vtxguard: a range a queued item reads (see AddReadRange)
+struct ReadRange {
+    PAddr origin, start;
+    u32 size;
+    u32 draw; // 1, 2, ... within its item
+    bool copied;
+};
+struct Copy;
+
+/// predasync=1 (bet G, default off, with predictirq): the GSP commands' write-map marks and
+/// interrupt prediction (GPU::MarkGpuWrites, IrqPredictor::Predict) run on a worker on core 0
+/// instead of the emulation thread. Each command's item is queued at once with a slot the worker
+/// fills; the GPU thread waits for the slot before it runs the item. The emulation thread drains
+/// the worker (waits for every queued prediction and takes in its results, IntegrateSlot) before
+/// anything that depends on them: delivering interrupts of an item it acked, idling, the frame
+/// fence, CPU reads/writes of GPU-cached or guarded memory, a predictor resync. So interrupts go
+/// out at the same points as without it.
+struct PredSlot {
+    u64 seq = 0;
+    std::atomic<bool> ready{false};
+    bool predicted = false; // its interrupts were posted (PostPredicted with seq)
+    bool resynced = false;  // the predictor resynced first (after a failed prediction)
+    bool decides = true;    // predasync=1: predicted decides the item's; =2: the emulation thread did
+    u32 draws = 0;          // vtxguard: draws counted
+    Copy* copies = nullptr; // vtxguard: hot ranges copied by the worker (the GPU thread takes them)
+    std::vector<ReadRange> ranges; // vtxguard: merged into the emulation thread's list at the drain
+    PAddr addr = 0;                // SubmitCmdList: the list's words and sub-lists as read
+    std::vector<u32> words;
+    std::vector<std::pair<PAddr, std::vector<u32>>> subs;
+};
+extern bool g_pred_async;
+/// predasyncchk=1: race check. With predasync: the submitted list is hashed at submit and again
+/// when the worker reads it. Without: every command is walked again at the next drain point (list,
+/// sub-lists and the vertex data its draws read) and compared with a walk at submit: any guest
+/// write in that window (the most predasync can let through) shows as a PREDASYNC RACE line
+extern bool g_pred_check;
+/// predprio (default 16: below the DSP worker's 15 on core 0, so a long prediction job never holds
+/// back an audio frame the emulation thread joins; pa35 freeze): the worker's thread priority on the Wii U
+inline int g_pred_prio = 16;
+/// predstall=<us> (test only): the worker busy-spins this long after each job
+inline u32 g_pred_stall_us = 0;
+/// predasync=2: the emulation thread still predicts the interrupts (a lean walk), the worker only
+/// copies the lists, marks vtxguard ranges and write-map pages: drains only at memory accesses
+inline bool g_pred_lean = false;
+/// predmark=1 (with predasync=2): the write-map marks (MarkGpuWrites) stay on the emulation thread, so a
+/// CPU read of GPU-cached memory never drains the worker
+inline bool g_pred_emu_marks = false;
+/// Emulation thread: takes in the finished prefix of the queued slots without waiting
+void PredReap();
+/// Emulation thread: the oldest queued command not yet drained (0: none)
+inline u64 g_pred_first_pending = 0;
+/// Emulation thread: drain the worker (gpu.cpp); why: the meas/stat bucket
+void PredDrain(u32 why);
+inline void PredDrainIfPending(u32 why) {
+    if (g_pred_first_pending)
+        PredDrain(why);
+}
+enum PredDrainWhy : u32 { DrainDeliver, DrainIdle, DrainFence, DrainRead, DrainWrite, DrainStale, DrainOther, DrainWhyCount };
+/// Queues a GSP command item whose prediction slot the worker fills; returns its seq
+/// predicted: -1 the slot decides (predasync=1), else the emulation thread's prediction (=2)
+u64 PushSlot(std::function<void()> work, std::shared_ptr<PredSlot> slot, bool decodable,
+             int predicted = -1);
+/// Emulation thread, at a drain, in queue order: the slot's results (acks, unpredicted, read ranges)
+void IntegrateSlot(PredSlot& slot);
+/// Worker: waits until the items queued before seq have run (no ack: the emulation thread acks
+/// at the drain, IntegrateSlot)
+void WaitItemsBefore(u64 seq);
+/// GPU thread waits for slots (meas / stats)
+extern std::atomic<u64> g_slot_wait_ns, g_slot_waits;
+/// Worker wakes slot waiters
+void SlotFilled(PredSlot& slot);
 /// GPU-side interrupts, delivered on the emulation thread.
 void PostInterrupt(Service::GSP::InterruptId id, u64 delay_ns);
 /// Delivers the interrupts of the items the emulation thread has waited for; true when any.
@@ -86,11 +161,12 @@ void WaitCompleted(u64 seq);
 /// vtxguard: queued item seq will read [start, start + size) on the GPU thread, from a pointer
 /// to origin (<= start: a loader's base, the lowest index's vertex being start) (emulation thread)
 /// draw: its 1-based ordinal in the item (the GPU thread counts DrawBegin/DrawEnd the same way)
-void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size);
+void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, PredSlot* slot = nullptr);
 /// vtxguard: a range on hot pages, copied now for the item the next Push queues (emulation thread)
-void CopyAtQueue(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, const u8* src);
+void CopyAtQueue(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, const u8* src,
+                 PredSlot* slot = nullptr);
 /// vtxguard: draws the predictor counted in the item the next Push queues (emulation thread)
-void SetItemDraws(u32 draws);
+void SetItemDraws(u32 draws, PredSlot* slot = nullptr);
 /// vtxguard: PicaCore::DrawArrays brackets (GPU thread)
 void DrawBegin();
 void DrawEnd();

@@ -33,7 +33,6 @@
 #endif
 
 namespace VideoCore::GpuThread {
-namespace {
 
 // vtxguard: a range an item reads, copied before the CPU overwrote it. A list, newest first:
 // the emulation thread may prepend to the running item's list while the GPU thread reads it
@@ -43,6 +42,12 @@ struct Copy {
     Copy* next;
 };
 
+bool g_pred_async = false;
+bool g_pred_check = false;
+std::atomic<u64> g_slot_wait_ns{0}, g_slot_waits{0};
+
+namespace {
+
 struct Item {
     std::function<void()> work;
     bool swap;
@@ -51,19 +56,17 @@ struct Item {
     Copy* copies = nullptr; // vtxguard (added under the mutex until it runs; freed after it)
     u32 draws = 0;          // vtxguard: draws the predictor counted in it (checked when it ran)
     bool decodable = false; // D6: a command-list item (run on the decode thread)
+    std::shared_ptr<PredSlot> slot; // predasync: filled by the predictor worker before it runs
 };
 
 // vtxguard, emulation thread: the ranges of the items the GPU thread hasn't finished
-struct ReadRange {
-    PAddr origin, start;
-    u32 size;
-    u32 draw; // 1, 2, ... within its item
-    bool copied;
-};
 std::deque<std::pair<u64, std::vector<ReadRange>>> read_ranges;
 u32 next_item_draws = 0; // emulation thread: the predictor's count for the next Push
-struct Copy;
 Copy* next_item_copies = nullptr; // emulation thread: CopyAtQueue's copies for the next Push
+
+// predasync: the GPU thread (and nobody else) waits here for a slot the worker fills
+std::mutex slot_mutex;
+std::condition_variable slot_cv;
 
 // The running item: its copies (prepended by the emulation thread under draw_lock) and how
 // many of its draws have begun and finished. draw_lock orders "draw k not begun yet, copy its
@@ -168,10 +171,24 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     // (Memory::GuardGpuRead). In-place arrays stay on except on pages the CPU writes
     g_guard_on = Predicting() && k.On("vtxguard", true);
     g_guard_time = g_guard_on && k.On("guardtime", false);
+    // predasync=1 (bet G): predictions and write-map marks on a core-0 worker (not with D6)
+    g_pred_async = Predicting() && !g_d6 && k.On("predasync", true);
+    g_pred_check = Predicting() && !g_d6 && k.On("predasyncchk", false);
+    // predasync=2: the interrupt walk stays on the emulation thread (lean: no copy, guard, marks)
+    g_pred_lean = g_pred_async && k.Num("predasync", 2) == 2;
+    g_pred_emu_marks = g_pred_lean && k.On("predmark", true);
+    g_pred_prio = std::clamp(std::atoi(k.Get("predprio", "16").c_str()), 0, 31);
+    // predstall=<us> (test): the worker spins this long after each job (a forced long job: does the
+    // DSP worker on the same core still get its frames done?)
+    g_pred_stall_us = static_cast<u32>(std::max(0, std::atoi(k.Get("predstall", "0").c_str())));
+    if (g_pred_async || g_pred_check)
+        LOG_INFO(HW_GPU, "predasync {} (race check {})", g_pred_lean ? "2 (lean)" : g_pred_async ? "1" : "off",
+                 g_pred_check ? "on" : "off");
     g_swap_depth = static_cast<u32>(std::clamp(std::atoi(k.Get("swapdepth", "2").c_str()), 1, 4));
     LOG_INFO(HW_GPU, "vtxguard {}", g_guard_on ? "on" : "off");
     VideoCore::g_pred_zero = k.On("predzero", true);
     VideoCore::g_pred_split = k.On("predsplit", false);
+    VideoCore::g_list_fold = k.On("listfold", false); // N3 (pa29): write-map marks in the predictor walk
     // p133: MK7 +3.2% (play), +2.2% (steady), NSMB2 +0.4%; hashes unchanged
     VideoCore::ListPool::g_on = k.On("predpool", true);
     VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
@@ -212,6 +229,61 @@ void Push(std::function<void()> work, bool swap, bool unpredicted, bool decodabl
         queued_swaps += swap;
     }
     work_ready.notify_one();
+}
+
+u64 PushSlot(std::function<void()> work, std::shared_ptr<PredSlot> slot, bool decodable,
+             int predicted) {
+    u64 seq;
+    {
+        std::scoped_lock lock{mutex};
+        seq = ++pushed;
+        slot->seq = seq;
+        slot->decides = predicted < 0;
+        if (predicted == 0)
+            last_unpredicted = seq;
+        // predicted and draws come from the slot when the GPU thread takes the item;
+        // last_unpredicted is set at the drain (IntegrateSlot) if the prediction failed
+        queue.push_back({std::move(work), false, predict && predicted > 0, seq});
+        queue.back().copies = next_item_copies;
+        queue.back().decodable = decodable;
+        queue.back().slot = std::move(slot);
+        next_item_draws = 0;
+        next_item_copies = nullptr;
+    }
+    work_ready.notify_one();
+    return seq;
+}
+
+void SlotFilled(PredSlot& slot) {
+    {
+        std::scoped_lock lock{slot_mutex};
+        slot.ready.store(true, std::memory_order_release);
+    }
+    slot_cv.notify_all();
+}
+
+void WaitItemsBefore(u64 seq) {
+    std::unique_lock lock{mutex};
+    work_done.wait(lock, [seq] { return completed + 1 >= seq; });
+}
+
+void IntegrateSlot(PredSlot& slot) {
+    // As the synchronous predictor's WaitIdle before a resync did (pushed was seq - 1 then)
+    if (slot.decides) {
+        if (slot.resynced)
+            Ack(slot.seq - 1);
+        if (!slot.predicted)
+            last_unpredicted = std::max(last_unpredicted, slot.seq);
+    }
+    if (!slot.ranges.empty()) {
+        if (slot.seq > Completed()) {
+            for (const auto& r : slot.ranges) {
+                AddReadRange(slot.seq, r.draw, r.origin, r.start, r.size);
+                read_ranges.back().second.back().copied = r.copied;
+            }
+        }
+        slot.ranges.clear();
+    }
 }
 
 void WaitIdle() {
@@ -285,6 +357,11 @@ void ThrottleSwaps() {
 void FrameFence() {
     if (!enabled || OnGpuThread())
         return;
+    // predasync: a command queued up to frame_marks[0] may still be predicted (or failed)
+    if (g_pred_lean)
+        PredReap(); // (no emulated effect: only the vtxguard read ranges)
+    else if (g_pred_first_pending && g_pred_first_pending <= frame_marks[0])
+        PredDrain(DrainFence);
     if (predict) {
         // Only items without predictions need the GPU thread to have run them
         WaitFor(std::min(frame_marks[0], last_unpredicted), 1);
@@ -323,6 +400,8 @@ void FrameFence() {
 bool SyncForIdle() {
     if (!enabled)
         return false;
+    if (!g_pred_lean)
+        PredDrainIfPending(DrainIdle); // acks everything queued: every prediction must be in
     if (pushed > acked) {
         if (predict) {
             WaitFor(last_unpredicted, 0);
@@ -344,6 +423,33 @@ bool Busy() {
 }
 
 namespace {
+// predasync, GPU thread: wait until the worker has filled the item's slot, then take its
+// prediction results (the emulation thread no longer touches the item: it was popped)
+void TakeSlot(Item& item) {
+    PredSlot& s = *item.slot;
+    if (!s.ready.load(std::memory_order_acquire)) {
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            std::unique_lock lock{slot_mutex};
+            slot_cv.wait(lock, [&s] { return s.ready.load(std::memory_order_acquire); });
+        }
+        g_slot_wait_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                               std::chrono::steady_clock::now() - t0)
+                                               .count());
+        g_slot_waits++;
+    }
+    if (s.decides)
+        item.predicted = predict && s.predicted;
+    item.draws = s.draws;
+    if (Copy* extra = std::exchange(s.copies, nullptr)) {
+        // after any CopyBeforeWrite copies: those are newer (as with CopyAtQueue's at Push)
+        Copy** tail = &item.copies;
+        while (*tail)
+            tail = &(*tail)->next;
+        *tail = extra;
+    }
+}
+
 // An item starts on the draw (GPU) thread: vtxguard's running-item state
 void ItemBegin(Item& item) {
     current_seq = item.seq;
@@ -803,6 +909,8 @@ void Serve(const std::atomic<bool>& stop) {
             queue.pop_front();
             running = true;
         }
+        if (item.slot)
+            TakeSlot(item);
         ItemBegin(item);
         item.work();
         ItemEnd(item);
@@ -864,10 +972,11 @@ bool Predicting() {
     return enabled && predict;
 }
 
-void PostPredicted(Service::GSP::InterruptId id, u64 delay_ns, u64 info) {
-    // Emulation thread, before the Push of the item that raises it (seq pushed + 1)
+void PostPredicted(Service::GSP::InterruptId id, u64 delay_ns, u64 info, u64 item) {
+    // Emulation thread, before the Push of the item that raises it (seq pushed + 1), or the
+    // predasync worker with the item's seq (its slot not yet filled: the GPU thread waits)
     std::scoped_lock lock{mailbox_mutex};
-    const u64 seq = pushed + 1;
+    const u64 seq = item ? item : pushed + 1;
     mailbox.push_back({id, delay_ns, seq});
     verify[VerifyIndex(id)].push_back({id, delay_ns, seq, info});
     mailbox_full.store(true, std::memory_order_release);
@@ -879,6 +988,9 @@ u64 MismatchCount() {
 }
 
 bool DeliverInterrupts() {
+    // predasync: an acked item may still be waiting for its prediction (posted by the worker)
+    if (g_pred_first_pending && !g_pred_lean && g_pred_first_pending <= acked)
+        PredDrain(DrainDeliver);
     if (!mailbox_full.load(std::memory_order_acquire))
         return false;
     std::vector<std::pair<Service::GSP::InterruptId, u64>> ready;
@@ -907,7 +1019,11 @@ std::atomic<u64> g_gpu_idle_ns{0}; // pa5
 u64 g_throttle_ns = 0, g_throttles = 0;
 std::atomic<bool> g_overlay_live{false};
 
-void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size) {
+void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, PredSlot* slot) {
+    if (slot) {
+        slot->ranges.push_back({origin, start, size, draw, false});
+        return;
+    }
     // Finished items' lists are kept for reuse (no allocation per queued item)
     static std::vector<std::vector<ReadRange>> spare;
     const u64 done = Completed();
@@ -927,7 +1043,14 @@ void AddReadRange(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size) {
     read_ranges.back().second.push_back({origin, start, size, draw, false});
 }
 
-void CopyAtQueue(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, const u8* src) {
+void CopyAtQueue(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, const u8* src,
+                 PredSlot* slot) {
+    if (slot) { // predasync worker: into the slot (the emulation thread takes the ranges at the drain)
+        slot->ranges.push_back({origin, start, size, draw, true});
+        slot->copies = new Copy{origin, start, start + size, std::make_unique<u8[]>(size), slot->copies};
+        std::memcpy(slot->copies->data.get(), src, size);
+        return;
+    }
     AddReadRange(seq, draw, origin, start, size);
     read_ranges.back().second.back().copied = true;
     Copy* c = new Copy{origin, start, start + size, std::make_unique<u8[]>(size), next_item_copies};
@@ -937,7 +1060,11 @@ void CopyAtQueue(u64 seq, u32 draw, PAddr origin, PAddr start, u32 size, const u
     g_guard.queue_bytes += size;
 }
 
-void SetItemDraws(u32 draws) {
+void SetItemDraws(u32 draws, PredSlot* slot) {
+    if (slot) {
+        slot->draws = draws;
+        return;
+    }
     next_item_draws = draws;
 }
 

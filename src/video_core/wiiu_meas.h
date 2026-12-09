@@ -48,7 +48,7 @@ struct Counters {
     u64 tex_uploads = 0, tex_bytes = 0, pipe_switch = 0, fb_switch = 0;
     u64 gpu_busy_us = 0, gpu_frame_us = 0, gpu_frames = 0;
     // Emulation-thread waits on the GPU thread by site (Bet 0 W2): count and microseconds
-    u64 emu_wait_n[8] = {}, emu_wait_us[8] = {};
+    u64 emu_wait_n[9] = {}, emu_wait_us[9] = {};
     u64 rep_draws = 0, rep_state = 0, rep_uni = 0, rep_full = 0, rep_state_prev = 0;
     u64 lut_same = 0, lut_written = 0; // LUT tables re-sent unchanged vs written
     u64 lut_states = 0, lut_states_seen = 0; // whole light+fog LUT contents after an update, seen before
@@ -179,9 +179,10 @@ inline void GpuFrame(u64 busy_us, u64 frame_us) {
     }
 }
 /// Sites: 0 idle (SyncForIdle), 1 frame fence, 2 swap throttle, 3 register read (WaitIdle),
-/// 4 RunSync memory flush, 5 RunSync GSP, 6 RunSync rasterizer flush/invalidate/clear
+/// 4 RunSync memory flush, 5 RunSync GSP, 6 RunSync rasterizer flush/invalidate/clear, 7 other,
+/// 8 predasync drain (waiting for the core-0 predictor)
 inline void EmuWait(u32 site, u64 us) {
-    if (g_on && site < 8) {
+    if (g_on && site < 9) {
         g.emu_wait_n[site]++;
         g.emu_wait_us[site] += us;
     }
@@ -247,9 +248,9 @@ inline void Frame() {
              g.uni_hit / f, g.uni_miss / f, g.uni_bytes / f, g.vtx_bytes / f, g.idx_bytes / f,
              g.tex_uploads / f, g.tex_bytes / f, g.pipe_switch / f, g.fb_switch / f);
     {
-        static const char* names[8] = {"idle", "fence", "throttle", "regread", "memsync", "gsp", "rastersync", "other"};
+        static const char* names[9] = {"idle", "fence", "throttle", "regread", "memsync", "gsp", "rastersync", "other", "preddrain"};
         std::string text;
-        for (int s = 0; s < 8; s++)
+        for (int s = 0; s < 9; s++)
             if (g.emu_wait_n[s])
                 text += fmt::format(" {}={:.1f}x/{:.2f}ms", names[s], g.emu_wait_n[s] / f,
                                     g.emu_wait_us[s] / 1000.0 / f);
