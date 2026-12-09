@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "common/wiiu_perf.h"
 #include "common/logging/log.h"
 #include "video_core/pica/vertex_workers.h"
 
@@ -95,7 +96,7 @@ void Start(u32 helpers, u32 gpu_core) {
     static const OSThreadAttributes core_attr[3] = {OS_THREAD_ATTRIB_AFFINITY_CPU0,
                                                     OS_THREAD_ATTRIB_AFFINITY_CPU1,
                                                     OS_THREAD_ATTRIB_AFFINITY_CPU2};
-    const OSThreadAttributes affinity[MaxHelpers] = {core_attr[gpu_core == 0 ? 1 : 0],
+    const OSThreadAttributes affinity[MaxHelpers] = {core_attr[gpu_core == 0 || WiiUPerf::g_core0_off ? 1 : 0],
                                                      core_attr[gpu_core == 2 ? 1 : 2]};
     LOG_INFO(HW_GPU, "Parallel vertex shading: {} helpers, PICA work on core {}", helpers, gpu_core);
     for (u32 i = 0; i < helpers; i++) {

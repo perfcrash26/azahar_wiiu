@@ -154,7 +154,7 @@ void StartPredWorker() {
 #ifdef __WIIU__
     // Core 0, like the DSP worker (the emulation thread and the GPU thread have cores 1 and 2)
     if (!OSCreateThread(&pw.thread, PredWorkerMain, 0, nullptr, pw.stack.data() + pw.stack.size(),
-                        pw.stack.size(), GpuThread::g_pred_prio, OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
+                        pw.stack.size(), GpuThread::g_pred_prio, static_cast<OSThreadAttributes>(WiiUPerf::Core0Affinity()))) {
         LOG_ERROR(HW_GPU, "predasync: worker not created, predictions stay on the emulation thread");
         GpuThread::g_pred_async = false;
         pw.started = false;

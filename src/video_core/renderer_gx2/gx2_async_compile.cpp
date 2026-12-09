@@ -13,6 +13,7 @@
 #include <utility>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
+#include "common/wiiu_perf.h"
 #include "common/logging/log.h"
 #include "video_core/renderer_gx2/gx2_async_compile.h"
 
@@ -61,7 +62,7 @@ void Start() {
         return;
     started = true;
     OSCreateThread(&thread, Main, 0, nullptr, stack + sizeof(stack), sizeof(stack), 20,
-                   OS_THREAD_ATTRIB_AFFINITY_CPU0);
+                   static_cast<OSThreadAttributes>(WiiUPerf::Core0Affinity()));
     OSSetThreadName(&thread, "GX2 compile");
     OSResumeThread(&thread);
 }

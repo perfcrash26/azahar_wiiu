@@ -255,7 +255,7 @@ void DspHle::Impl::StartWorker() {
     // the emulation thread's 16, so a frame isn't left waiting behind other core-0 work
     if (!OSCreateThread(&worker_thread, WorkerMain, 0, reinterpret_cast<char*>(this),
                         worker_stack.data() + worker_stack.size(), worker_stack.size(), g_dsp_prio,
-                        OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
+                        static_cast<OSThreadAttributes>(WiiUPerf::Core0Affinity()))) {
         LOG_ERROR(Audio_DSP, "dspasync: worker not created, DSP stays on the emulation thread");
         memory_system.SetDspJoin(nullptr, nullptr);
         return;

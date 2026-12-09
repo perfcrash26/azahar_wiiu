@@ -878,7 +878,7 @@ void Serve(const std::atomic<bool>& stop) {
         d6_stop = &stop;
 #ifdef __WIIU__
         OSCreateThread(&decode_thread, DecodeMain, 0, nullptr, decode_stack + sizeof(decode_stack),
-                       sizeof(decode_stack), 16, OS_THREAD_ATTRIB_AFFINITY_CPU0);
+                       sizeof(decode_stack), 16, static_cast<OSThreadAttributes>(WiiUPerf::Core0Affinity()));
         OSSetThreadName(&decode_thread, "Citra PICA decode");
         OSResumeThread(&decode_thread);
         ServeD6();

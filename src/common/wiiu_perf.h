@@ -103,6 +103,12 @@ void SetGuestFuncOf(GuestFuncFn fn);
 
 std::uint64_t Now();
 extern bool g_scopes; // battery key scopes (default on): bucket timing
+// core0off (2026-12-08 core-0 stalls): our worker threads (DSP, predict, vertex helper, decode, async compile, AX)
+// go to core 2 instead of core 0. Affinity bits: CPU0 1, CPU1 2, CPU2 4.
+extern bool g_core0_off;
+inline unsigned Core0Affinity() {
+    return g_core0_off ? 4u : 1u;
+}
 /// pa16 sensitivity test (keys c1spin / c2spin, microseconds): busy-wait added per GSP command-queue
 /// trigger on the emulation thread, and per present on the GPU thread
 extern std::uint32_t g_spin_c1_us, g_spin_c2_us;

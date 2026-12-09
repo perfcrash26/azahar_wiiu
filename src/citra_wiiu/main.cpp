@@ -660,6 +660,8 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
             LOG_INFO(Frontend, "GX2 GPU present on (angle {}, flip {})", gpu_present_angle,
                      gpu_present_flip);
     }
+    // core0off (2026-12-08 core-0 stalls): our worker threads on core 2 instead of core 0 (read before any start)
+    WiiUPerf::g_core0_off = KeyOn("core0off", false);
     // Parallel vertex shading on the cores without the PICA work (vsthreads=N, default 2).
     // vstgpucore=N overrides the PICA core the helpers avoid (A/B runs)
     {
@@ -737,7 +739,7 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
         Service::GSP::g_irq_extra_ns = 1000ull * std::strtoull(Key("irqdelay", "0").c_str(), nullptr, 10); // pa32 bet G
         // pa7/pa8: AX (and its interrupt thread) on core 0, off the GPU thread's core: MK7 +5.1..5.9%,
         // NSMB2 -1.2%, exact, no playback underruns. axcore=2: as before
-        AudioCore::g_ax_core = static_cast<int>(std::strtol(Key("axcore", "0").c_str(), nullptr, 10));
+        AudioCore::g_ax_core = static_cast<int>(std::strtol(Key("axcore", WiiUPerf::g_core0_off ? "2" : "0").c_str(), nullptr, 10));
         AudioCore::g_dsp_prio = static_cast<int>(std::strtol(Key("dspprio", "15").c_str(), nullptr, 10)); // pa8 A/B
         AudioCore::g_dsp_early = static_cast<int>(std::strtol(Key("dspearly", "0").c_str(), nullptr, 10)); // pa28 design B
         AudioCore::g_dsp_dbuf = KeyOn("dspdbuf", true); // design D: double-buffered results (timing change)
