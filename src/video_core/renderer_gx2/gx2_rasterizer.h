@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include "video_core/rasterizer_accelerated.h"
 #include "video_core/shader/generator/shader_uniforms.h"
 #include "video_core/renderer_gx2/gx2_texture_runtime.h"
@@ -30,6 +31,15 @@ constexpr u32 STREAM_BUFFER_SIZE = 8 * 1024 * 1024;
 /// texmemo (battery key): SyncTextureUnits keeps the last result when the texture-unit registers
 /// and VideoCore::g_cache_gen are unchanged (exact: the lookups are functions of those)
 extern bool g_tex_memo;
+/// proj2d (default off, A/B): Projection2D textures on unit 0 bind as 2D textures (off: null texture)
+extern bool g_proj2d;
+/// drawlog=<first vblank>,<last vblank>: one DRAWLOG line per draw
+inline u32 g_drawlog_first = 0, g_drawlog_last = 0;
+/// skippipe=<hex>,<hex>: pipelines whose draws are dropped (debug)
+inline std::vector<u64> g_skip_pipes;
+inline std::vector<u64> g_skip_tex; // skiptex=<hex address>,...: draws sampling these textures are dropped (debug)
+inline std::vector<u64> g_red_pipes; // redpipe=<hex>,...: these pipelines draw solid red (debug)
+inline u32 g_pipe_out = 0; // pipeout=<n>: what redpipe pipelines show (0 red, 1 tex0, 2 vertex colour, 3 light, 4 alpha, 5 tex0 alpha)
 /// vsmemo (battery key): the hardware vertex shader's key hash is reused when its config and
 /// extra state are byte-equal to the previous draw's (the hash is a function of those bytes)
 extern bool g_vs_memo;
@@ -70,6 +80,7 @@ public:
 private:
     struct Pipeline {
         Program program;
+        u64 hash = 0; // fragment (+ vertex) shader hash, as in the shaderdump file names
         s32 vs_block = -1;
         s32 fs_block = -1;
         s32 vs_pica_block = -1; // hardware vertex shaders: the PICA uniforms

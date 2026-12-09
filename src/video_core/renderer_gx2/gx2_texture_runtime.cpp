@@ -162,6 +162,33 @@ void main() {
 }
 )";
 
+// reinterp: a D24S8 depth buffer read as an RGBA8 texture (as d24s8_to_rgba8.frag in the GL
+// backend: r = stencil, g/b/a = depth bits 23-16, 15-8, 7-0). frag_texcoord is the source pixel
+// position; the depth comes from an R24 texture copy of the depth buffer. Float arithmetic only
+// (exact below 2^24). Mode 1 (default, reinterpbytes=1) reads the copy through an RGBA8 view:
+// all four bytes, stencil included (Pokemon OR draws its outlines from the stencil byte).
+constexpr const char* D24_PIXEL_SHADER = R"(#version 430 core
+in vec2 frag_texcoord;
+out vec4 color;
+layout(binding = 0) uniform sampler2D depth_tex;
+layout(binding = 0, std140) uniform d24_data {
+    vec4 d24_mode; // x: 1 = depth_tex is an RGBA8 view of the R24_X8 copy (stencil in a)
+};
+void main() {
+    vec2 size = vec2(textureSize(depth_tex, 0));
+    if (d24_mode.x > 0.5) {
+        // bytes: r = depth bits 0-7, g = 8-15, b = 16-23, a = stencil
+        color = texture(depth_tex, frag_texcoord / size).abgr;
+        return;
+    }
+    float d = floor(texture(depth_tex, frag_texcoord / size).x * 16777215.0 + 0.5);
+    float hi = floor(d / 65536.0);
+    float mid = floor((d - hi * 65536.0) / 256.0);
+    float lo = d - hi * 65536.0 - mid * 256.0;
+    color = vec4(0.0, hi, mid, lo) / 255.0;
+}
+)";
+
 constexpr VertexAttrib QUAD_ATTRIBS[] = {
     {"position", 0, 2},
     {"texcoord", 8, 2},
@@ -278,6 +305,9 @@ TextureRuntime::~TextureRuntime() {
     fill_program.Release();
     depth_program.Release();
     etc_program.Release();
+    d24_program.Release();
+    if (d24_texture.surface.image)
+        FreeGPU(d24_texture.surface.image);
     FreeGPU(dummy_color.surface.image);
 }
 
@@ -327,12 +357,129 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    static u32 logged = 0;
+    if (logged < 4) {
+        logged++;
+        LOG_INFO(Render, "REINTERP {} {:08x} {}x{} -> {} {:08x} {}x{} extent {}x{}",
+                 VideoCore::PixelFormatAsString(source.pixel_format), source.addr, source.width,
+                 source.height, VideoCore::PixelFormatAsString(dest.pixel_format), dest.addr,
+                 dest.width, dest.height, copy.extent.width, copy.extent.height);
+    }
+    if (g_reinterp && source.pixel_format == PixelFormat::D24S8 &&
+        dest.pixel_format == PixelFormat::RGBA8 && copy.src_level == 0 && copy.dst_level == 0 &&
+        ReinterpretD24S8(source, dest, copy)) {
+        return true;
+    }
     WarnOnce("format reinterpretation");
     return false;
 }
 
+extern "C" void GX2ConvertDepthBufferToTextureSurface(GX2DepthBuffer* src, GX2Surface* dst,
+                                                      uint32_t dst_mip, uint32_t dst_slice);
+
+bool TextureRuntime::ReinterpretD24S8(Surface& source, Surface& dest,
+                                      const VideoCore::TextureCopy& copy) {
+    if (!d24_tried) {
+        d24_tried = true;
+        std::string log;
+        d24_program = CompileProgram(QUAD_VERTEX_SHADER, D24_PIXEL_SHADER, QUAD_ATTRIBS, log);
+        if (d24_program) {
+            d24_sampler = SamplerLocation(d24_program.pixel, "depth_tex");
+            d24_block = UniformBlockLocation(d24_program.pixel, "d24_data");
+        }
+        if (!d24_program || d24_sampler < 0) {
+            LOG_ERROR(Render, "GX2: D24S8 reinterpret shader failed ({}): {}", d24_sampler, log);
+            d24_program.Release();
+        }
+        LOG_INFO(Render, "GX2 D24S8 -> RGBA8 reinterpretation {}", d24_program ? "on" : "off");
+    }
+    GX2DepthBuffer& depth = source.DepthBuffer();
+    if (!d24_program || !depth.surface.image || !dest.Texture().surface.image)
+        return false;
+
+    // The depth buffer as an R24 texture (same size; reallocated when the size changes)
+    GX2Surface& s = d24_texture.surface;
+    if (s.width != depth.surface.width || s.height != depth.surface.height || !s.image) {
+        if (s.image)
+            FreeGPU(s.image);
+        s = {};
+        s.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        s.width = depth.surface.width;
+        s.height = depth.surface.height;
+        s.depth = 1;
+        s.mipLevels = 1;
+        s.format = GX2_SURFACE_FORMAT_UNORM_R24_X8;
+        s.aa = GX2_AA_MODE1X;
+        s.use = GX2_SURFACE_USE_TEXTURE;
+        s.tileMode = GX2_TILE_MODE_DEFAULT;
+        GX2CalcSurfaceSizeAndAlignment(&s);
+        s.image = AllocGPU(s.imageSize, s.alignment);
+        d24_texture.viewFirstMip = 0;
+        d24_texture.viewNumMips = 1;
+        d24_texture.viewFirstSlice = 0;
+        d24_texture.viewNumSlices = 1;
+        d24_texture.compMap = 0x00010203;
+        GX2InitTextureRegs(&d24_texture);
+        // The same image as RGBA8 (32 bits per texel either way): bytes, stencil included
+        d24_bytes = d24_texture;
+        d24_bytes.surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        GX2InitTextureRegs(&d24_bytes);
+    }
+
+    context.MakeCurrent();
+    GX2Invalidate(GX2_INVALIDATE_MODE_DEPTH_BUFFER, depth.surface.image, depth.surface.imageSize);
+    GX2ConvertDepthBufferToTextureSurface(&depth, &s, 0, 0);
+    // The conversion sets GX2 state behind the bind cache's back
+    ContextLost();
+    context.MakeCurrent();
+    g_state_epoch++;
+    GX2Invalidate(static_cast<GX2InvalidateMode>(GX2_INVALIDATE_MODE_COLOR_BUFFER |
+                                                 GX2_INVALIDATE_MODE_TEXTURE),
+                  s.image, s.imageSize);
+
+    // frag_texcoord = source pixel position; NDC y = +1 is the viewport's first row (DrawQuad)
+    const float x0 = static_cast<float>(copy.src_offset.x);
+    const float y0 = static_cast<float>(copy.src_offset.y);
+    const float x1 = x0 + static_cast<float>(copy.extent.width);
+    const float y1 = y0 + static_cast<float>(copy.extent.height);
+    const float vertices[] = {-1.0f, 1.0f, x0, y0, 1.0f, 1.0f, x1, y0,
+                              1.0f, -1.0f, x1, y1, -1.0f, -1.0f, x0, y1};
+    u8* vertex_data = stream.Allocate(sizeof(vertices), GX2_VERTEX_BUFFER_ALIGNMENT);
+    std::memcpy(vertex_data, vertices, sizeof(vertices));
+    StreamBuffer::Commit(vertex_data, sizeof(vertices), GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+
+    GX2SetColorBuffer(&dest.ColorBuffer(), GX2_RENDER_TARGET_0);
+    GX2SetViewport(static_cast<float>(copy.dst_offset.x), static_cast<float>(copy.dst_offset.y),
+                   static_cast<float>(copy.extent.width), static_cast<float>(copy.extent.height),
+                   0.0f, 1.0f);
+    GX2SetScissor(copy.dst_offset.x, copy.dst_offset.y, copy.extent.width, copy.extent.height);
+    GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+    SetChannelMask(GX2_CHANNEL_MASK_RGBA);
+    GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+    d24_program.Bind();
+    const bool bytes = g_reinterp_bytes && d24_block >= 0;
+    GX2SetPixelTexture(bytes ? &d24_bytes : &d24_texture, d24_sampler);
+    if (d24_block >= 0) {
+        const float mode[4] = {bytes ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+        u8* block = stream.Allocate(GX2_UNIFORM_BLOCK_ALIGNMENT, GX2_UNIFORM_BLOCK_ALIGNMENT);
+        CopySwapped32(block, mode, sizeof(mode));
+        StreamBuffer::Commit(block, sizeof(mode), GX2_INVALIDATE_MODE_UNIFORM_BLOCK);
+        GX2SetPixelUniformBlock(d24_block, sizeof(mode), block);
+    }
+    GX2SetPixelSampler(&nearest_sampler, d24_sampler);
+    GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
+    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
+    MarkBusy();
+    return true;
+}
+
 bool g_rt_flush = false;
 bool g_etc_gpu = true;
+int g_depth_fill = 0;
+bool g_reinterp = false;
+bool g_reinterp_bytes = true;
 bool g_exp_uniskip = false, g_exp_funiskip = false, g_exp_lutskip = false, g_exp_cpuvsskip = false;
 
 namespace {
@@ -793,7 +940,16 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
     if (IsDepth()) {
         WarnOnce("depth downloads");
-        std::memset(staging.mapped.data(), 0, staging.mapped.size());
+        static u32 logged = 0;
+        if (logged < 40) {
+            logged++;
+            LOG_INFO(Render, "DEPTHDL {} {:08x} {}x{} rect x {}-{} y {}-{} bytes {}",
+                     VideoCore::PixelFormatAsString(pixel_format), addr, width, height,
+                     download.texture_rect.left, download.texture_rect.right,
+                     download.texture_rect.bottom, download.texture_rect.top,
+                     staging.mapped.size());
+        }
+        std::memset(staging.mapped.data(), g_depth_fill, staging.mapped.size());
         return;
     }
     if (download.texture_level != 0 || !texture.surface.image) {

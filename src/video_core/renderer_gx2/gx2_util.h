@@ -238,6 +238,11 @@ extern bool g_rt_flush; // rtflush: see NoteRendered (gx2_texture_runtime.h)
 // blocks; lutskip = LUTs uploaded once; cpuvsskip = draws that would fall back to the CPU are dropped
 extern bool g_exp_uniskip, g_exp_funiskip, g_exp_lutskip, g_exp_cpuvsskip;
 extern bool g_etc_gpu;  // etcgpu: ETC1/ETC1A4 uploads decoded by a GX2 draw (TextureRuntime)
+/// depthfill=<byte> (Pokemon probe): what unimplemented depth downloads write (default 0)
+extern int g_depth_fill;
+/// reinterp (default on): D24S8 depth buffers read as RGBA8 textures are converted on the GPU
+extern bool g_reinterp;
+extern bool g_reinterp_bytes; // reinterpbytes (default on): stencil byte read too
 /// lutsame (default on): LUT re-sends identical to the last written contents skip the GPU wait
 void SetLutSkipSame(bool on);
 

@@ -191,10 +191,16 @@ const RasterizerGX2::Pipeline* RasterizerGX2::GetPipeline(const HwVertexShader* 
         const auto end = fragment_source.rfind('}');
         fragment_source.insert(end, "color = vec4(sampleTexUnit0().rgb, 1.0);\n");
     }
-    if (DebugMask() & 256) {
-        // Force a solid colour: shows whether geometry rasterizes at all
+    if ((DebugMask() & 256) ||
+        std::find(g_red_pipes.begin(), g_red_pipes.end(), static_cast<u64>(hash)) != g_red_pipes.end()) {
+        // Force a solid colour: shows whether geometry rasterizes at all (redpipe=<hex>,...: those only)
         const auto end = fragment_source.rfind('}');
-        fragment_source.insert(end, "color = vec4(1.0, 0.0, 0.0, 1.0);\n");
+        fragment_source.insert(end, g_pipe_out == 1   ? "color = vec4(sampleTexUnit0().rgb, 1.0);\n"
+                                   : g_pipe_out == 2 ? "color = vec4(primary_color.rgb, 1.0);\n"
+                                   : g_pipe_out == 3 ? "color = vec4(primary_fragment_color.rgb, 1.0);\n"
+                                   : g_pipe_out == 4 ? "color = vec4(vec3(combiner_output.a), 1.0);\n"
+                                   : g_pipe_out == 5 ? "color = vec4(sampleTexUnit0().aaa, 1.0);\n"
+                                                     : "color = vec4(1.0, 0.0, 0.0, 1.0);\n");
     }
     if (DebugMask() & 48) {
         const auto pos = fragment_source.find("gl_FragDepth = depth;");
@@ -234,6 +240,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::GetPipeline(const HwVertexShader* 
         }
         FinishProgram(pipeline.program, PipelineAttribs());
         FindPipelineLocations(pipeline);
+        pipeline.hash = hash;
         return &pipelines.emplace(hash, std::move(pipeline)).first->second;
     }
     pipeline.program = CompileProgram(vs_source, fragment_source, PipelineAttribs(), log);
@@ -247,6 +254,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::GetPipeline(const HwVertexShader* 
              pipelines.size() + 1);
 
     FindPipelineLocations(pipeline);
+    pipeline.hash = hash;
     return &pipelines.emplace(hash, std::move(pipeline)).first->second;
 }
 

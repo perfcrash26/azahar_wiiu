@@ -52,6 +52,9 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     VideoCore::g_wipe_log = k.On("wipelog", false);
     // ETC1/ETC1A4 decoded by a GX2 draw (p112: NSMB2 47.2 -> 48.8 fps, slow frames halved, exact)
     g_etc_gpu = k.On("etcgpu", true);
+    g_depth_fill = static_cast<int>(k.Num("depthfill", 0));
+    g_reinterp = k.On("reinterp", false); // Pokemon OR intro: D24S8 depth read as RGBA8
+    g_reinterp_bytes = k.On("reinterpbytes", true);
     g_exp_uniskip = k.On("uniskip", false);
     g_exp_funiskip = k.On("funiskip", false);
     g_exp_lutskip = k.On("lutskip", false);
@@ -81,6 +84,29 @@ void ApplyKeys(const Common::FeatureKeys& k, bool gx2, bool battery) {
     // on for play, off in batteries (deterministic frames)
     AsyncCompile::SetEnabled(gx2 && k.On("gx2async", !battery));
     g_tex_memo = k.On("texmemo", true); // D2c: repeat texture-unit lookups skipped (p73 MK7 +1.4%)
+    g_proj2d = k.On("proj2d", false); // Pokemon OR intro: projected sunlight texture (was black)
+    // lightfix: light uniforms follow their own dirty bits on big-endian hosts; matches the PC reference
+    // (Pokemon, NSMB2, MK7). F4 (MK7 yellow flash) is a Cemu-only artifact, not on the console (pg2/pg6)
+    VideoCore::g_light_fix = k.On("lightfix", true);
+    const auto hex_list = [&](const char* key, std::vector<u64>& out) {
+        out.clear();
+        const std::string list = k.Get(key);
+        for (size_t pos = 0; pos < list.size();) {
+            const size_t comma = std::min(list.find(',', pos), list.size());
+            out.push_back(std::strtoull(list.substr(pos, comma - pos).c_str(), nullptr, 16));
+            pos = comma + 1;
+        }
+    };
+    hex_list("skippipe", g_skip_pipes);
+    hex_list("skiptex", g_skip_tex);
+    hex_list("redpipe", g_red_pipes);
+    g_pipe_out = k.Num("pipeout", 0);
+    if (const std::string d = k.Get("drawlog"); !d.empty()) {
+        g_drawlog_first = static_cast<u32>(std::strtoul(d.c_str(), nullptr, 10));
+        const auto comma = d.find(',');
+        g_drawlog_last = comma == std::string::npos ? g_drawlog_first + 2
+                                                    : static_cast<u32>(std::strtoul(d.c_str() + comma + 1, nullptr, 10));
+    }
     g_fetch_memo = k.On("fetchmemo", false); // C1: repeat fetch-shader layouts skipped
     g_vs_memo = k.On("vsmemo", true);        // D2d: repeat HW VS key hashes skipped (p73 MK7 +0.8%)
     VideoCore::g_fb_memo =

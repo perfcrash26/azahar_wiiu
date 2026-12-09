@@ -212,7 +212,8 @@ void RasterizerAccelerated::SyncDrawUniforms() {
 
     // Sync light uniforms
     for (u32 light_index = 0; light_index < 8; light_index++) {
-        if (!dirty.CheckLight(light_index)) {
+        // lightfix=0 (A/B): the old u16 view, which on a big-endian host reads light (i ^ 3)
+        if (g_light_fix ? !dirty.CheckLight(light_index) : !dirty.lights[light_index]) {
             continue;
         }
 

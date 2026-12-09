@@ -256,6 +256,7 @@ void RasterizerGX2::TickFrame() {
 
 
 bool g_tex_memo = false;
+bool g_proj2d = false;
 bool g_vs_memo = false;
 bool g_fetch_memo = false;
 
@@ -277,7 +278,11 @@ void RasterizerGX2::SyncTextureUnits() {
         if (!texture.enabled) {
             continue;
         }
-        if (i == 0 && texture.config.type != TextureType::Texture2D) {
+        // Projection2D is a plain 2D texture (the fragment shader divides by texcoord0_w), as in
+        // the GL backend: Pokemon OR's intro projects its sunlight pattern this way, and a null
+        // texture there turned the foliage, ground and pond black
+        if (i == 0 && texture.config.type != TextureType::Texture2D &&
+            (texture.config.type != TextureType::Projection2D || !g_proj2d)) {
             static bool warned = false;
             if (!warned) {
                 LOG_WARNING(Render, "GX2: texture type {} is not implemented",
@@ -451,6 +456,62 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const HwVertexShader* hw
     CRUMB("pipeline done");
     if (!pipeline) {
         return nullptr;
+    }
+    if (!g_skip_pipes.empty()) [[unlikely]] {
+        // skippipe=<hex hash>,...: draws with these pipelines are dropped (debug)
+        for (const u64 h : g_skip_pipes)
+            if (h == pipeline->hash)
+                return nullptr;
+    }
+    if (!g_skip_tex.empty()) [[unlikely]] {
+        // skiptex=<hex address>,...: draws sampling one of these textures are dropped (debug)
+        const auto pica_textures = regs.texturing.GetTextures();
+        for (const auto& t : pica_textures)
+            if (t.enabled)
+                for (const u64 a : g_skip_tex)
+                    if (a == t.config.GetPhysicalAddress())
+                        return nullptr;
+    }
+    if (g_drawlog_last) [[unlikely]] {
+        // drawlog=<first vblank>,<last vblank>: one line per draw (Pokemon black-scene hunt)
+        const u32 vb = VideoCore::XferVblank();
+        if (vb >= g_drawlog_first && vb <= g_drawlog_last) {
+            std::string tex;
+            const auto pica_textures = regs.texturing.GetTextures();
+            for (u32 i = 0; i < pica_textures.size(); i++) {
+                const auto& t = pica_textures[i];
+                if (!t.enabled)
+                    continue;
+                tex += fmt::format(" t{}={:08x}/f{}/ty{}/{}x{}", i, t.config.GetPhysicalAddress(),
+                                   static_cast<u32>(t.format), static_cast<u32>(t.config.type.Value()),
+                                   t.config.width.Value(), t.config.height.Value());
+            }
+            LOG_INFO(Render,
+                     "DRAWLOG vb {} pipe {:016x} hw {} prog {:016x} color {:08x}/f{} depth {:08x}/f{} light {} "
+                     "blend {} depthtest {}/{} write {}{}",
+                     vb, pipeline->hash, hw != nullptr, pica.vs_setup.GetProgramCodeHash(), fb_regs.GetColorBufferPhysicalAddress(),
+                     static_cast<u32>(fb_regs.color_format.Value()),
+                     using_depth_fb ? fb_regs.GetDepthBufferPhysicalAddress() : 0,
+                     static_cast<u32>(fb_regs.depth_format.Value()),
+                     regs.lighting.disable ? 0 : 1, output_merger.alphablend_enable.Value(),
+                     output_merger.depth_test_enable.Value(),
+                     static_cast<u32>(output_merger.depth_test_func.Value()),
+                     output_merger.depth_write_enable.Value(), tex);
+            if (!regs.lighting.disable) {
+                const auto& l0 = fs_data.light_src[0];
+                const auto& r0 = regs.lighting.light[0];
+                LOG_INFO(Render,
+                         "DRAWLIGHT vb {} uni gamb {:.3f},{:.3f},{:.3f} l0 diff {:.3f},{:.3f},{:.3f} "
+                         "amb {:.3f},{:.3f},{:.3f} pos {:.2f},{:.2f},{:.2f} | regs gamb {} l0 diff {} amb {} "
+                         "num {} dirty {}",
+                         vb, fs_data.lighting_global_ambient.x, fs_data.lighting_global_ambient.y,
+                         fs_data.lighting_global_ambient.z, l0.diffuse.x, l0.diffuse.y,
+                         l0.diffuse.z, l0.ambient.x, l0.ambient.y, l0.ambient.z, l0.position.x,
+                         l0.position.y, l0.position.z, regs.lighting.global_ambient.r.Value(),
+                         r0.diffuse.r.Value(), r0.ambient.r.Value(), regs.lighting.max_light_index.Value(),
+                         fs_data_dirty);
+            }
+        }
     }
     {
         // meas=1: how often consecutive draws change pipeline or colour target

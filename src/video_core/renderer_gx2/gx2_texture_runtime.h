@@ -96,6 +96,7 @@ private:
     void ClearDepth(Surface& surface, const VideoCore::TextureClear& clear);
 
     /// Draws src_rect of source (or a solid colour when source is null) into dst_rect of dest.
+    bool ReinterpretD24S8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
     void DrawQuad(const Surface* source, const Common::Rectangle<u32>& src_rect, Surface& dest,
                   const Common::Rectangle<u32>& dst_rect, const Common::Vec4f* fill_color);
 
@@ -109,6 +110,13 @@ private:
     s32 etc_sampler{};
     s32 etc_block{};
     bool etc_tried{};
+    // reinterp: D24S8 depth read as an RGBA8 texture (Pokemon OR), see Reinterpret
+    Program d24_program;
+    s32 d24_sampler{};
+    bool d24_tried{};
+    GX2Texture d24_texture{};
+    GX2Texture d24_bytes{}; // RGBA8 view of d24_texture's image
+    s32 d24_block{};
     s32 copy_sampler{};
     s32 fill_block{};
     s32 depth_block{};
