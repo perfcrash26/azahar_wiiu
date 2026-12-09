@@ -71,6 +71,13 @@ public:
     void STFD(u32 f, u32 a, s32 off) { Emit(D(54, f, a, off)); }
     void FADDS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (21u << 1)); }
     void FSUBS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (20u << 1)); }
+    // A-form single fused ops: d = +-(a * c +- b), one rounding
+    void FMA4(u32 xo, u32 d, u32 a, u32 c, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (c << 6) | (xo << 1)); }
+    void FMADDS(u32 d, u32 a, u32 c, u32 b) { FMA4(29, d, a, c, b); }
+    void FMSUBS(u32 d, u32 a, u32 c, u32 b) { FMA4(28, d, a, c, b); }
+    void FNMADDS(u32 d, u32 a, u32 c, u32 b) { FMA4(31, d, a, c, b); }
+    void FNMSUBS(u32 d, u32 a, u32 c, u32 b) { FMA4(30, d, a, c, b); }
+    void FNEG(u32 d, u32 b) { Emit((63u << 26) | (d << 21) | (b << 11) | (40u << 1)); }
     void FMULS(u32 d, u32 a, u32 c) { Emit((59u << 26) | (d << 21) | (a << 16) | (c << 6) | (25u << 1)); }
     void FDIVS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (18u << 1)); }
     void MFFS(u32 d) { Emit((63u << 26) | (d << 21) | (583u << 1)); }

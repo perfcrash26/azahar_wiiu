@@ -191,6 +191,9 @@ u32 g_fixed = 0;
 bool g_cached_branch = false;
 bool g_sched_lookup = false;
 bool g_vmla_hw = false;
+bool g_vfp_relaxed = false;
+bool g_vfp_relaxed_ni = false;
+bool g_vfp_relaxed_mla = false;
 bool g_count = false;
 u32 g_ldst_runs[LdStKinds] = {};
 void (*g_trace)(const char* line, int len) = nullptr;
@@ -253,6 +256,11 @@ struct CountRegion {
     u32 cls_n[ClsCount], cls_w[ClsCount];
     u32 slow_words = 0; // inline slow paths inside [body, end), not counted
     u16 flag_set[4] = {}, flag_dead_in[4] = {}, flag_dead_out[4] = {}; // N Z C V (C7b potential)
+    // G3 spike (VFP in FPRs): VFP data ops; S-register reads and how many read a value already
+    // loaded or computed in this region; writes and how many are overwritten before any read or
+    // region end; data ops per run of back-to-back VFP instructions (1, 2-3, 4-7, 8+); op kinds
+    u16 vfp_ops = 0, vfp_reads = 0, vfp_reads_known = 0, vfp_writes = 0, vfp_writes_dead = 0;
+    u16 vfp_runs[4] = {}, vfp_kind[10] = {};
     u8 end_kind = 0; // EndKind: why the region ended (superblock potential)
     std::vector<std::pair<const u32*, const u32*>> slow;
 };
@@ -448,6 +456,107 @@ void FlagAnalysis(Memory::MemorySystem& memory, u32 start, u32 n, CountRegion& r
         }
     }
 }
+// G3 spike: VFP use inside one region (see CountRegion::vfp_*). S registers 0-63 (a D register is
+// its two S halves).
+enum VfpKind { VkAdd, VkMul, VkMla, VkDiv, VkExt, VkLdr, VkStr, VkLdm, VkStm, VkMov, VkKinds };
+constexpr const char* VfpKindNames[VkKinds] = {"vadd/vsub", "vmul/vnmul", "vmla-family", "vdiv", "vext(cvt/cmp/mov/abs/neg/sqrt)",
+                                               "vldr", "vstr", "vldm/vpop", "vstm/vpush", "vmov-core"};
+constexpr u32 VBits(u32 v, int lo, int hi) {
+    return (v >> lo) & ((1u << (hi - lo + 1)) - 1);
+}
+constexpr u32 VBit(u32 v, int b) {
+    return (v >> b) & 1;
+}
+void VfpAnalysis(Memory::MemorySystem& memory, u32 start, u32 n, CountRegion& r) {
+    u64 known = 0;      // S registers holding a value loaded or computed in this region
+    u64 unread = 0;     // S registers written and not read since
+    int run_ops = -1;   // data ops in the current run of VFP instructions (-1: none)
+    const auto end_run = [&] {
+        if (run_ops > 0)
+            r.vfp_runs[run_ops == 1 ? 0 : run_ops <= 3 ? 1 : run_ops <= 7 ? 2 : 3]++;
+        run_ops = -1;
+    };
+    const auto mask = [](u32 s, bool dbl, u32 count = 1) {
+        u64 m = 0;
+        for (u32 i = 0; i < count * (dbl ? 2 : 1) && s + i < 64; i++)
+            m |= 1ull << (s + i);
+        return m;
+    };
+    const auto read = [&](u64 m) {
+        r.vfp_reads += static_cast<u16>(__builtin_popcountll(m));
+        r.vfp_reads_known += static_cast<u16>(__builtin_popcountll(m & known));
+        unread &= ~m;
+    };
+    const auto write = [&](u64 m) {
+        r.vfp_writes += static_cast<u16>(__builtin_popcountll(m));
+        r.vfp_writes_dead += static_cast<u16>(__builtin_popcountll(m & unread));
+        unread |= m;
+        known |= m;
+    };
+    for (u32 i = 0; i < n && i < 64; i++) {
+        const u32 inst = memory.Read32(start + 4 * i);
+        const u32 cp = VBits(inst, 8, 11);
+        const bool vfp_cp = (inst >> 28) != 0xf && (cp == 10 || cp == 11);
+        const bool dbl = cp == 11;
+        const auto sreg = [&](u32 v, u32 bit) { return dbl ? 2 * (v | (bit << 4)) : (v << 1 | bit); };
+        if (vfp_cp && VBits(inst, 24, 27) == 0xe && !VBit(inst, 4)) { // data processing
+            if (run_ops < 0)
+                run_ops = 0;
+            run_ops++;
+            r.vfp_ops++;
+            const u32 opc = (VBit(inst, 23) << 2) | (VBit(inst, 21) << 1) | VBit(inst, 20);
+            const u32 d = sreg(VBits(inst, 12, 15), VBit(inst, 22));
+            const u32 nn = sreg(VBits(inst, 16, 19), VBit(inst, 7));
+            const u32 m = sreg(VBits(inst, 0, 3), VBit(inst, 5));
+            if (opc == 7) { // extension ops: one source (Vm), VCMP writes FPSCR only
+                r.vfp_kind[VkExt]++;
+                const u32 op2 = VBits(inst, 16, 19);
+                read(mask(m, dbl));
+                if (op2 == 4 || op2 == 5)
+                    read(mask(d, dbl)); // VCMP reads Vd
+                else
+                    write(mask(d, dbl));
+                continue;
+            }
+            r.vfp_kind[opc == 3 ? VkAdd : opc == 2 ? VkMul : opc == 4 ? VkDiv : VkMla]++;
+            read(mask(nn, dbl) | mask(m, dbl));
+            if (opc <= 1)
+                read(mask(d, dbl)); // VMLA family accumulates into Vd
+            write(mask(d, dbl));
+            continue;
+        }
+        if (vfp_cp && VBits(inst, 25, 27) == 6) { // VLDR/VSTR/VLDM/VSTM
+            if (run_ops < 0)
+                run_ops = 0;
+            const bool load = VBit(inst, 20);
+            const bool single = VBits(inst, 21, 24) == 0 || (VBit(inst, 24) && !VBit(inst, 21)); // P=1,W=0: VLDR/VSTR
+            const u32 d = sreg(VBits(inst, 12, 15), VBit(inst, 22));
+            const u32 count = single ? 1 : (dbl ? VBits(inst, 0, 7) / 2 : VBits(inst, 0, 7));
+            const u64 m = mask(d, dbl, count ? count : 1);
+            r.vfp_kind[single ? (load ? VkLdr : VkStr) : (load ? VkLdm : VkStm)]++;
+            if (load)
+                write(m);
+            else
+                read(m);
+            continue;
+        }
+        if (vfp_cp && VBits(inst, 24, 27) == 0xe && VBit(inst, 4) && VBits(inst, 21, 23) == 0) { // VMOV core<->S
+            if (run_ops < 0)
+                run_ops = 0;
+            r.vfp_kind[VkMov]++;
+            const u64 m = mask(VBits(inst, 16, 19) << 1 | VBit(inst, 7), false);
+            if (VBit(inst, 20))
+                read(m);
+            else
+                write(m);
+            continue;
+        }
+        end_run();
+    }
+    end_run();
+}
+u64 vfp_total[5], vfp_runs_total[4], vfp_kind_total[VkKinds];
+
 u64 flag_set_total[4], flag_dead_in_total[4], flag_dead_out_total[4];
 u64 fallback_why[4];
 std::unordered_map<u32, std::pair<u64, u32>> fallback_pcs; // pc -> (blocks, first instruction)
@@ -494,6 +603,21 @@ void CountReport() {
                                  100.0 * flag_dead_in_total[f] / std::max<u64>(flag_set_total[f], 1),
                                  100.0 * flag_dead_out_total[f] / std::max<u64>(flag_set_total[f], 1));
         LOG_INFO(Core_ARM11, "JITCOUNT flags (C7b potential):{}", fline);
+    }
+    if (vfp_total[0]) {
+        std::string kinds;
+        for (int k = 0; k < VkKinds; k++)
+            kinds += fmt::format(" {}:{:.1f}%", VfpKindNames[k], 100.0 * vfp_kind_total[k] / t.arm);
+        const double runs = std::max<double>(1.0, vfp_runs_total[0] + vfp_runs_total[1] + vfp_runs_total[2] + vfp_runs_total[3]);
+        LOG_INFO(Core_ARM11,
+                 "JITCOUNT VFP (G3): data ops {:.1f}% of ARM; S reads {:.2f}/data op, {:.0f}% already in the "
+                 "region; S writes {:.0f}% overwritten unread; data ops per VFP run 1:{:.0f}% 2-3:{:.0f}% "
+                 "4-7:{:.0f}% 8+:{:.0f}% (of runs); kinds (% of ARM):{}",
+                 100.0 * vfp_total[0] / t.arm, double(vfp_total[1]) / vfp_total[0],
+                 100.0 * vfp_total[2] / std::max<u64>(vfp_total[1], 1),
+                 100.0 * vfp_total[4] / std::max<u64>(vfp_total[3], 1), 100.0 * vfp_runs_total[0] / runs,
+                 100.0 * vfp_runs_total[1] / runs, 100.0 * vfp_runs_total[2] / runs,
+                 100.0 * vfp_runs_total[3] / runs, kinds);
     }
     std::vector<std::pair<u64, u32>> ops;
     for (u32 k = 0; k < 64 + 1024; k++)
@@ -601,6 +725,15 @@ void Jit::CountFold() {
             flag_dead_in_total[f] += c * r.flag_dead_in[f];
             flag_dead_out_total[f] += c * r.flag_dead_out[f];
         }
+        vfp_total[0] += c * r.vfp_ops;
+        vfp_total[1] += c * r.vfp_reads;
+        vfp_total[2] += c * r.vfp_reads_known;
+        vfp_total[3] += c * r.vfp_writes;
+        vfp_total[4] += c * r.vfp_writes_dead;
+        for (int k = 0; k < 4; k++)
+            vfp_runs_total[k] += c * r.vfp_runs[k];
+        for (int k = 0; k < VkKinds; k++)
+            vfp_kind_total[k] += c * r.vfp_kind[k];
         t.ends[r.end_kind] += c;
         t.end_arm[r.end_kind] += c * r.n;
         t.folded.push_back({r.pc, r.n, words, r.loop, r.target[0], r.target[1], c});
@@ -1549,6 +1682,33 @@ private:
         const s32 sd = slot((Bits(inst, 12, 15) << 1) | Bit(inst, 22));
         const s32 sn = slot((Bits(inst, 16, 19) << 1) | Bit(inst, 7));
         const s32 sm = slot((Bits(inst, 0, 3) << 1) | Bit(inst, 5));
+        if (g_vfp_relaxed) {
+            // vfprelaxed (G3): plain FPSCR -> the FPU result as it is (vector / rounding modes
+            // still go to dyncom)
+            e.LWZ(R4, CPU, o.fpscr);
+            e.ANDIS_(R0, R4, 0x00f7);
+            u32* vector = e.BC(EQ, false);
+            e.LFS(1, CPU, sn);
+            e.LFS(2, CPU, sm);
+            if (opc == 4)
+                e.FDIVS(3, 1, 2);
+            else if (opc == 2)
+                e.FMULS(3, 1, 2);
+            else if (Bit(inst, 6))
+                e.FSUBS(3, 1, 2);
+            else
+                e.FADDS(3, 1, 2);
+            if (opc == 2 && Bit(inst, 6))
+                e.FNEG(3, 3); // VNMUL
+            e.STFS(3, CPU, sd);
+            u32* done = e.B();
+            e.Bind(vector);
+            e.MR(R3, CPU);
+            e.LoadImm(R4, inst);
+            e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+            e.Bind(done);
+            return;
+        }
         u32* slow[4];
         e.LWZ(R4, CPU, o.fpscr);
         e.ANDIS_(R0, R4, 0x00f7); // LEN, STRIDE, RMode
@@ -1654,6 +1814,31 @@ private:
         const s32 sn = slot((Bits(inst, 16, 19) << 1) | Bit(inst, 7));
         const s32 sm = slot((Bits(inst, 0, 3) << 1) | Bit(inst, 5));
         const bool neg_acc = Bit(inst, 20), neg_product = Bit(inst, 6);
+        if (g_vfp_relaxed && g_vfp_relaxed_mla) {
+            // vfprelaxed (G3): rounded once, as dyncom's multiply_accumulate (fused PowerPC ops)
+            e.LWZ(R4, CPU, o.fpscr);
+            e.ANDIS_(R0, R4, 0x00f7);
+            u32* vector = e.BC(EQ, false);
+            e.LFS(1, CPU, sn);
+            e.LFS(2, CPU, sm);
+            e.LFS(5, CPU, sd);
+            if (!neg_acc && !neg_product)
+                e.FMADDS(6, 1, 2, 5); // VMLA d + n*m
+            else if (!neg_acc)
+                e.FNMSUBS(6, 1, 2, 5); // VMLS d - n*m
+            else if (!neg_product)
+                e.FMSUBS(6, 1, 2, 5); // VNMLS n*m - d
+            else
+                e.FNMADDS(6, 1, 2, 5); // VNMLA -(d + n*m)
+            e.STFS(6, CPU, sd);
+            u32* done = e.B();
+            e.Bind(vector);
+            e.MR(R3, CPU);
+            e.LoadImm(R4, inst);
+            e.CallAbs(reinterpret_cast<const void*>(&JitVfpCdp));
+            e.Bind(done);
+            return;
+        }
         std::vector<u32*> slow;
         e.LWZ(R4, CPU, o.fpscr);
         e.ANDIS_(R0, R4, 0x00f7); // LEN, STRIDE, RMode
@@ -3280,6 +3465,23 @@ void Jit::Flush() {
 
 const Jit::Slot* Jit::Compile(Slot& slot) {
 #if defined(__WIIU__)
+    if (g_vfp_relaxed) {
+        // vfprelaxed: the host FPU flushes denormals (FPSCR[NI]) when the guest's FPSCR.FZ is set
+        // (RunFast), as ARM's flush-to-zero; checked on every compile (this thread runs the code)
+        const u32 fpscr = cpu.VFP[VFP_FPSCR];
+        static u32 logged = ~0u;
+        if (fpscr != logged && logged == ~0u) {
+            logged = fpscr;
+            LOG_INFO(Core_ARM11, "vfprelaxed: guest FPSCR {:08x} (FZ {} DN {}), host NI {}", fpscr,
+                     (fpscr >> 24) & 1, (fpscr >> 25) & 1, g_vfp_relaxed_ni ? "follows FZ" : "off");
+        }
+        if (g_vfp_relaxed_ni) {
+            if (fpscr & (1u << 24))
+                asm volatile("mtfsb1 29");
+            else
+                asm volatile("mtfsb0 29");
+        }
+    }
 #endif
     if (!code_start || cpu.TFlag || cpu.InBigEndianMode()) {
         slot.state = 2;
@@ -3480,6 +3682,7 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
         count_region.n = static_cast<u16>(n);
         count_region.end_kind = end_kind;
         FlagAnalysis(cpu.memory, slot.pc, n, count_region);
+        VfpAnalysis(cpu.memory, slot.pc, n, count_region);
         count_region.body = counted_from;
         count_region.end = tail;
         std::vector<std::pair<const u32*, const u32*>> ranges;

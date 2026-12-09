@@ -32,6 +32,16 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_sched_lookup = k.On("jitsched", true); // memory checks around the table load
     g_superblock = k.On("jitsb", false);     // C7d step 2: regions past conditional branches
     g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
+    // G3: VFP arithmetic straight on the FPU: no operand/result class checks, no inexact flag
+    // (normal results identical; sticky flags, flush-to-zero and NaN details may differ)
+    // vfprelaxed=1: as above; =2: also the host FPSCR[NI] (flush denormals) follows the guest FZ
+    {
+        // p117: =3 default (exact: video and audio hashes = before), NSMB2 +4.5%, MK7 +2.8% (steady +4.7%)
+        const int relaxed = std::atoi(k.Get("vfprelaxed", "3").c_str());
+        g_vfp_relaxed = relaxed >= 1;
+        g_vfp_relaxed_ni = relaxed == 2;
+        g_vfp_relaxed_mla = relaxed == 1 || relaxed == 2; // =3: VMLA family stays exact
+    }
     g_count = k.On("jitcount", false);       // I1/I2: executed PPC per ARM, loops (Cemu)
     // c5=<hex mask>: guest registers/flags kept in fixed host registers across regions (C5)
     {

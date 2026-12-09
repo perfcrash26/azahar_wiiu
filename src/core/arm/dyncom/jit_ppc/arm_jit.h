@@ -281,6 +281,9 @@ extern bool g_superblock;
 /// (product rounded, then the sum, as a real 3DS) instead of dyncom's JitVmlaNormal steps (which
 /// keep extra product precision); changes results by 1 ulp in ~15-27% of VMLAs (new baselines)
 extern bool g_vmla_hw;
+extern bool g_vfp_relaxed;
+extern bool g_vfp_relaxed_ni;
+extern bool g_vfp_relaxed_mla;
 /// battery key jitcount=1 (I1/I2, Cemu measurement): every region counts its runs; at a flush and
 /// at exit, JITCOUNT lines give executed PPC instructions per executed ARM instruction (by class,
 /// by kind of PPC instruction, by opcode), the top regions, and self/2-region loops
