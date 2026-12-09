@@ -14,13 +14,6 @@ An experimental native Wii U port of Azahar, the Nintendo 3DS emulator (based on
 
 You need your own 3DS games, dumped from cartridges you own; none are included.
 
-## Where the Wii U code is
-
-- `src/citra_wiiu/`: the Wii U frontend (app, game picker, input, GX2 output, audio sink, test batteries).
-- `src/video_core/renderer_gx2/`: the GX2 graphics backend.
-- `src/core/arm/dyncom/jit_ppc/`: the ARM-to-PowerPC recompiler.
-- `src/core/wiiu_fastmem.*`: the guest memory window; `src/common/wiiu_*`: Wii U paths, profiling, the watchdog.
-- `wiiu/`: the Wii U documentation (above).
 
 ## Disclaimer
 
