@@ -16,6 +16,9 @@ By build, the latest first. See [README-WiiU.md](README-WiiU.md) for installing 
   hardware is not understood yet.
 - **Shader compiles:** the first time a game shows a new effect, its shader is compiled on the console, which pauses
   the game briefly. Compiled shaders are kept in `shadercache.bin`.
+- **Exit (HOME -> Close):** after Mario Kart 7, the switch back to the Wii U Menu hung once on the transition screen
+  (hold POWER); the app itself had exited normally. After normal closes a single black line can be left on the
+  screen (seen since Exp2; not seen in the hanging case). Both are being looked at together.
 - **Speed below full in 3D games;** audio plays slower (stretched) when the game runs slow.
 - **No networking, no camera or microphone.**
 
