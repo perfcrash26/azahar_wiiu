@@ -79,6 +79,7 @@ public:
         g_cache_gen++;
         invalid_regions.erase(interval);
         modification_tick++;
+        valid_gen++; // texskip: any way the texture got new contents
     }
 
     void MarkInvalid(SurfaceInterval interval) {
@@ -103,6 +104,12 @@ public:
     u32 fill_size = 0;
     std::array<u8, 4> fill_data{};
     u64 modification_tick = 1;
+    /// texskip (G1): bumped by every MarkValid (upload, copy, reinterpretation, render-target write). An
+    /// upload records the guest bytes' hash with the value MarkValid will leave; a later re-upload of the
+    /// same range with the same hash and no MarkValid since leaves the texture as it is
+    u64 valid_gen = 0;
+    PAddr skip_addr = 0, skip_end = 0;
+    u64 skip_hash = 0, skip_gen = ~0ull;
 };
 
 } // namespace VideoCore

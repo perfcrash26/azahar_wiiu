@@ -309,6 +309,10 @@ inline void Frame() {
 // source bytes, decode vs GX2 upload time, pixel format, and whether the source bytes equal the
 // last upload of the same address/size/format (a skippable re-upload); logged every 5 s
 inline bool g_upmeas = false;
+/// texskip=1 (G1): re-uploads whose guest bytes hash the same as the surface's last upload, with no other
+/// write to the surface since, are skipped; g_texskipped counts them (logged in the UPMEAS line)
+inline bool g_texskip = false;
+inline u64 g_texskipped = 0, g_texskip_bytes = 0;
 struct UploadStats {
     u64 n = 0, bytes = 0, same = 0, same_bytes = 0, decode_ns = 0, upload_ns = 0;
     std::array<u64, 18> fmt_n{}, fmt_bytes{}, fmt_ns{};
@@ -350,9 +354,10 @@ inline void Upload(u32 addr, u32 size, u32 format, const u8* data, u64 decode_ns
                                 u.fmt_bytes[f] / 1024.0 / s, u.fmt_ns[f] / 1e6 / s);
     LOG_INFO(HW_GPU,
              "UPMEAS per s: uploads={:.1f} KB={:.0f} same-content={:.1f} ({:.0f} KB) decode={:.2f} ms "
-             "gx2-upload={:.2f} ms",
+             "gx2-upload={:.2f} ms; texskip skipped={:.1f} ({:.0f} KB)",
              u.n / s, u.bytes / 1024.0 / s, u.same / s, u.same_bytes / 1024.0 / s,
-             u.decode_ns / 1e6 / s, u.upload_ns / 1e6 / s);
+             u.decode_ns / 1e6 / s, u.upload_ns / 1e6 / s, g_texskipped / s, g_texskip_bytes / 1024.0 / s);
+    g_texskipped = g_texskip_bytes = 0;
     LOG_INFO(HW_GPU, "UPMEAS by format (per s: uploads/KB/ms):{}", fmts);
     u = UploadStats{};
     u.window_ns = now_ns;

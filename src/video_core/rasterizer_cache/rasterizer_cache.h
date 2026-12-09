@@ -1094,6 +1094,22 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         if (VideoCore::GpuThread::PatchFromSnapshots(load_info.addr, upload_data, patched))
             upload_data = patched;
     }
+    if (WiiUMeas::g_texskip && False(surface.flags & SurfaceFlagBits::Custom)) {
+        // texskip (G1, Pokemon: 85-98% of re-uploads carry the same bytes): the texture still holds them
+        // when nothing wrote the surface since the last upload of this range (valid_gen unchanged)
+        const u64 h = Common::ComputeHash64<Common::HashAlgo64::CityHash>(upload_data.data(), upload_data.size());
+        const bool same = surface.skip_gen == surface.valid_gen && surface.skip_addr == load_info.addr &&
+                          surface.skip_end == load_info.end && surface.skip_hash == h;
+        surface.skip_addr = load_info.addr;
+        surface.skip_end = load_info.end;
+        surface.skip_hash = h;
+        surface.skip_gen = surface.valid_gen + 1; // what the caller's MarkValid leaves
+        if (same) {
+            WiiUMeas::g_texskipped++;
+            WiiUMeas::g_texskip_bytes += upload_data.size();
+            return;
+        }
+    }
     if constexpr (requires { runtime.DecodeEtcOnGpu(surface, Common::Rectangle<u32>{}, 0u, 0u,
                                                       false, std::span<const u8>{}); }) {
         // etcgpu: compressed level-0 tiles go to the GPU as they are (no CPU decode or copy)
