@@ -44,6 +44,10 @@
 #include <thread>
 #ifdef __WIIU__
 #include <coreinit/thread.h>
+#include <coreinit/time.h>
+namespace WiiUPerf {
+extern volatile std::uint32_t g_pred_stage, g_pred_seq, g_pred_since_ms; // watchdog (wiiu_perf.cpp)
+}
 #endif
 
 namespace VideoCore {
@@ -105,7 +109,15 @@ void PredWorkerLoop() {
         pw.jobs.pop_front();
         lock.unlock();
         const auto t0 = std::chrono::steady_clock::now();
+#ifdef __WIIU__
+        WiiUPerf::g_pred_seq = static_cast<u32>(job.slot->seq);
+        WiiUPerf::g_pred_since_ms = static_cast<u32>(OSTicksToMilliseconds(OSGetSystemTime()));
+        WiiUPerf::g_pred_stage = 1;
+#endif
         pw.run(job);
+#ifdef __WIIU__
+        WiiUPerf::g_pred_stage = 0;
+#endif
         if (GpuThread::g_pred_stall_us) { // predstall (test): a forced long job, no yield
             const auto until = std::chrono::steady_clock::now() +
                                std::chrono::microseconds(GpuThread::g_pred_stall_us);

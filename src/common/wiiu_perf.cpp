@@ -34,6 +34,9 @@ namespace WiiUPerf {
 
 volatile bool g_wd_on = false;
 volatile std::uint32_t g_wd_vals[8];
+// Core-0 worker stages for the watchdog (pa35 freeze), written by the DSP and predict workers
+// (declared extern in audio_core/hle/hle.cpp and video_core/gpu.cpp)
+volatile std::uint32_t g_dsp_stage = 0, g_pred_stage = 0, g_pred_seq = 0, g_pred_since_ms = 0;
 volatile std::uint32_t g_wd_vals2[8];
 
 
@@ -630,6 +633,22 @@ volatile bool watchdog_run = true;
 const char* volatile phase = "run";
 OSThread watchdog_thread;
 alignas(16) std::uint8_t watchdog_stack[16 * 1024];
+// Core-0 heartbeats (2026-12-08 freezes: the whole app stalled until HOME, the core-0 watchdog too): two
+// threads on core 0 count every 100 ms, one at the highest app priority (0), one at the lowest (31). The watchdog
+// (now on core 2) reports their counts: hi stops = core 0 held above all app threads (OS); lo stops only = core 0
+// saturated by our or system threads; watchdog silent too = the whole process stalled.
+extern "C" std::uint32_t wiiu_atomic64_owner();
+volatile std::uint32_t hb_count[2] = {0, 0};
+OSThread hb_thread[2];
+alignas(16) std::uint8_t hb_stack[2][4 * 1024];
+int HeartbeatMain(int i, const char**) {
+    while (watchdog_run) {
+        OSSleepTicks(OSMillisecondsToTicks(100));
+        hb_count[i] = hb_count[i] + 1;
+    }
+    return 0;
+}
+int g_wd_core = 2; // the watchdog's core (core 0 until 2026-12-08: it stalled with core 0)
 
 int WatchdogMain(int, const char**) {
     static const char* names[NumSubs + 1] = {"cpu",      "svc",     "service", "gpu",
@@ -640,6 +659,7 @@ int WatchdogMain(int, const char**) {
                                              "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "none"};
     std::uint32_t last_frames = frames_done;
     int stuck_s = 0;
+    std::uint32_t last_hb[2] = {hb_count[0], hb_count[1]};
     char line[200];
     while (watchdog_run) {
         OSSleepTicks(OSMillisecondsToTicks(2000));
@@ -657,6 +677,42 @@ int WatchdogMain(int, const char**) {
                                     stuck_s >= 6 ? " (stuck)" : "");
         if (n > 0)
             udplog_raw(line, n);
+        if (stuck_s >= 4) {
+            // pa35 freeze: where the two core-0 workers are (DSP 0 idle / 1 frame / 2 output;
+            // predict 0 idle / 1 job: item, ms since the job started)
+            const std::uint32_t now_ms = static_cast<std::uint32_t>(OSTicksToMilliseconds(OSGetSystemTime()));
+            const int k = std::snprintf(line, sizeof(line), "[citra wd] core0 dsp stage %u; predict stage %u item %u for %u ms",
+                                        unsigned(g_dsp_stage), unsigned(g_pred_stage), unsigned(g_pred_seq),
+                                        g_pred_stage ? unsigned(now_ms - g_pred_since_ms) : 0u);
+            if (k > 0)
+                udplog_raw(line, k);
+        }
+        {
+            // core-0 heartbeats since the last line (20 = core 0 ran both on time)
+            const std::uint32_t h0 = hb_count[0], h1 = hb_count[1];
+            if (stuck_s >= 4 || h0 - last_hb[0] < 15 || h1 - last_hb[1] < 15) {
+                const int k = std::snprintf(line, sizeof(line), "[citra wd] core0 heartbeat hi=%u lo=%u (of 20)",
+                                            unsigned(h0 - last_hb[0]), unsigned(h1 - last_hb[1]));
+                if (k > 0)
+                    udplog_raw(line, k);
+            }
+            if (stuck_s >= 4 || h0 == last_hb[0]) {
+                // hi heartbeat thread: still WAITING (asleep past its 100 ms) = no timer interrupts on core 0
+                // (interrupts off there); READY = core 0 runs something above priority 0 (system); and who
+                // holds the 64-bit atomic spin lock (interrupts off while held)
+                const OSThread& t = hb_thread[0];
+                const int k = std::snprintf(line, sizeof(line),
+                                            "[citra wd] core0 hb thread state=%u srr0=%08X lr=%08X; atomic64 lock=%08X (emu %08X gpu %08X)",
+                                            unsigned(t.state), unsigned(t.context.srr0), unsigned(t.context.lr),
+                                            unsigned(wiiu_atomic64_owner()),
+                                            unsigned(reinterpret_cast<std::uintptr_t>(emu_thread)),
+                                            unsigned(reinterpret_cast<std::uintptr_t>(gpu_thread)));
+                if (k > 0)
+                    udplog_raw(line, k);
+            }
+            last_hb[0] = h0;
+            last_hb[1] = h1;
+        }
         if (g_wd_on) {
             const int k = std::snprintf(line, sizeof(line),
                                         "[citra wd] fm %08X %08X %08X %08X %08X %08X %08X %08X",
@@ -708,9 +764,20 @@ int WatchdogMain(int, const char**) {
 }
 
 void StartWatchdog() {
+    for (int i = 0; i < 2; i++) {
+        if (OSCreateThread(&hb_thread[i], HeartbeatMain, i, nullptr, hb_stack[i] + sizeof(hb_stack[i]),
+                           sizeof(hb_stack[i]), i == 0 ? 0 : 31,
+                           OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED)) {
+            OSSetThreadName(&hb_thread[i], i == 0 ? "wd heartbeat hi" : "wd heartbeat lo");
+            OSResumeThread(&hb_thread[i]);
+        }
+    }
+    const OSThreadAttributes wd_aff = g_wd_core == 1   ? OS_THREAD_ATTRIB_AFFINITY_CPU1
+                                      : g_wd_core == 0 ? OS_THREAD_ATTRIB_AFFINITY_CPU0
+                                                       : OS_THREAD_ATTRIB_AFFINITY_CPU2;
     if (OSCreateThread(&watchdog_thread, WatchdogMain, 0, nullptr,
                        watchdog_stack + sizeof(watchdog_stack), sizeof(watchdog_stack), 10,
-                       OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED)) {
+                       static_cast<OSThreadAttributes>(wd_aff | OS_THREAD_ATTRIB_DETACHED))) {
         OSSetThreadName(&watchdog_thread, "perf watchdog");
         OSResumeThread(&watchdog_thread);
     }

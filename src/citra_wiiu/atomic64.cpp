@@ -125,4 +125,9 @@ FETCH_OP(and, &)
 FETCH_OP(or, |)
 FETCH_OP(xor, ^)
 
+// Watchdog (core-0 stall diagnosis): the lock word (owner thread, 0 = free) and recursion
+std::uint32_t wiiu_atomic64_owner() {
+    return *reinterpret_cast<volatile std::uint32_t*>(&lock);
+}
+
 } // extern "C"

@@ -13,6 +13,9 @@
 #include <thread>
 #ifdef __WIIU__
 #include <coreinit/thread.h>
+namespace WiiUPerf {
+extern volatile std::uint32_t g_dsp_stage; // watchdog (wiiu_perf.cpp)
+}
 #endif
 
 #include <boost/serialization/array.hpp>
@@ -302,8 +305,17 @@ void DspHle::Impl::WorkerLoop() {
                                           .count());
         pickups++;
         lock.unlock();
+#ifdef __WIIU__
+        WiiUPerf::g_dsp_stage = 1;
+#endif
         StereoFrame16 frame = RunPostedFrame();
+#ifdef __WIIU__
+        WiiUPerf::g_dsp_stage = 2;
+#endif
         FinishFrame(std::move(frame));
+#ifdef __WIIU__
+        WiiUPerf::g_dsp_stage = 0;
+#endif
         lock.lock();
         job_done = true;
         job_done_flag.store(true, std::memory_order_release);
