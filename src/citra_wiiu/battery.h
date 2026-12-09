@@ -10,7 +10,7 @@
 
 // Battery: one app runs a list of test runs unattended, one run per launch (fresh process each
 // time), and relaunches itself until the list is done. battery.cfg (bundled in the WUHB, or in
-// the app's SD folder, sd:/wiiu/azahar/ or the older sd:/wiiu/citra/) holds "key=value" lines for every run plus one "run=" line per run:
+// the app's SD folder, sd:/wiiu/azahar/) holds "key=value" lines for every run plus one "run=" line per run:
 //
 //   battery=p1                                   battery id: names the state files
 //   deterministic=1                              fixed clock, ticks and entropy (default 1)

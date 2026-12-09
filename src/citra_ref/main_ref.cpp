@@ -10,7 +10,7 @@
 //   citra_ref <content-dir/> <sd-root/> <out-dir/> <run-name> [stop-frame]
 //
 // content-dir holds battery.cfg, .3dsx files and input scripts (the WUHB content); sd-root is
-// where game= paths start (wiiu/azahar/games/... or wiiu/citra/games/...); out-dir gets battery/<id>/<run>/ (user data).
+// where game= paths start (wiiu/azahar/games/...); out-dir gets battery/<id>/<run>/ (user data).
 // Without stop-frame it stops at the run's last hash frame (or frames=); seconds= is ignored.
 
 #include <algorithm>

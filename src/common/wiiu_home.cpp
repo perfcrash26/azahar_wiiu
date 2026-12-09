@@ -7,8 +7,7 @@
 
 namespace {
 constexpr const char* SdRoot = "fs:/vol/external01/";
-constexpr const char* NewHome = "fs:/vol/external01/wiiu/azahar/";
-constexpr const char* OldHome = "fs:/vol/external01/wiiu/citra/";
+constexpr const char* Home = "fs:/vol/external01/wiiu/azahar/";
 
 bool IsDir(std::string path) {
     path.pop_back(); // no trailing slash for stat
@@ -20,13 +19,11 @@ bool IsDir(std::string path) {
 extern "C" const char* WiiUHomeDir(void) {
 #if defined(__WIIU__)
     static const char* const home = [] {
-        if (IsDir(NewHome))
-            return NewHome;
-        if (IsDir(OldHome))
-            return OldHome;
-        mkdir("fs:/vol/external01/wiiu", 0777);
-        mkdir("fs:/vol/external01/wiiu/azahar", 0777);
-        return NewHome;
+        if (!IsDir(Home)) {
+            mkdir("fs:/vol/external01/wiiu", 0777);
+            mkdir("fs:/vol/external01/wiiu/azahar", 0777);
+        }
+        return Home;
     }();
     return home;
 #else
@@ -39,11 +36,9 @@ namespace Common {
 std::string WiiUSdPath(const std::string& path) {
     if (path.empty() || path.rfind("fs:/", 0) == 0)
         return path;
-    for (const char* prefix : {"wiiu/azahar/", "wiiu/citra/"}) {
-        const std::string p = prefix;
-        if (path.rfind(p, 0) == 0)
-            return WiiUHome() + path.substr(p.size());
-    }
+    const std::string p = "wiiu/azahar/";
+    if (path.rfind(p, 0) == 0)
+        return WiiUHome() + path.substr(p.size());
     return SdRoot + path;
 }
 

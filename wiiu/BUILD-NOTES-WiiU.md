@@ -19,6 +19,9 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
   requires.
 - Save-state hotkey: hold the left stick click for about 1 s.
 - The title menu shows the version, build number and commit.
+- SD card folders: the app and its data now live only in `sd:/wiiu/apps/azahar/` and `sd:/wiiu/azahar/`; the old
+  `sd:/wiiu/citra/` folders are no longer read. When updating, rename `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and
+  `sd:/wiiu/apps/citra/` to `sd:/wiiu/apps/azahar/`.
 - Fixed: a console freeze a few seconds after loading in some games (core 0 held by the system; the
   texture re-upload check that triggered it, which hashed texture data on the GPU thread, is now off).
 

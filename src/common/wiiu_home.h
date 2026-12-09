@@ -8,9 +8,8 @@
 extern "C" {
 #endif
 
-/// The app's SD folder, with a trailing slash: "fs:/vol/external01/wiiu/azahar/", or the older
-/// "fs:/vol/external01/wiiu/citra/" when only that one exists (cards set up before the rename).
-/// Decided on the first call; the new folder is created when neither exists. Elsewhere: "./".
+/// The app's SD folder, with a trailing slash: "fs:/vol/external01/wiiu/azahar/" (created when missing;
+/// the old sd:/wiiu/citra/ folder is no longer read since Exp3). Elsewhere: "./".
 const char* WiiUHomeDir(void);
 
 #ifdef __cplusplus
@@ -25,8 +24,8 @@ inline std::string WiiUHome(const char* sub = "") {
     return std::string(WiiUHomeDir()) + sub;
 }
 
-/// A path from a setting file: absolute ("fs:/...") as is, else relative to the SD root. Paths into
-/// either app folder ("wiiu/azahar/..." or the old "wiiu/citra/...") go to the folder in use.
+/// A path from a setting file: absolute ("fs:/...") as is, else relative to the SD root ("wiiu/azahar/..." goes to
+/// the app folder).
 std::string WiiUSdPath(const std::string& path);
 
 } // namespace Common

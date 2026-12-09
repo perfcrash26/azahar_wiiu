@@ -8,7 +8,7 @@ NOTICE: this is an experimental build. Lighter 3DS games run close to full speed
 work across a suite of Wii U emulators.
 
 This project only exists because of the work of the Azahar and Citra developers and everyone before them, the wut
-toolchain and much more.
+toolchain, Homebrew community and much more.
 
 **Version Exp3** (experimental build; based on Azahar 2126.2). The title menu shows the exact build: "Azahar Exp3
 (build <number>, <commit>)".
@@ -49,14 +49,14 @@ See also:
 
 Requires a Wii U running the Aroma homebrew environment.
 
-1. Copy `azahar-exp3.wuhb` to `sd:/wiiu/apps/citra/`.
+1. Copy `azahar-exp3.wuhb` to `sd:/wiiu/apps/azahar/`.
 2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/azahar/games/`.
 3. Launch **Azahar Exp3** from the Wii U Menu and pick a game.
 
 The first time a game shows a new effect, its shader is compiled on the console, which pauses the game briefly;
 compiled shaders are kept on the SD card.
 
-Files under `sd:/wiiu/azahar/` (an existing `sd:/wiiu/citra/` is used when `sd:/wiiu/azahar/` doesn't exist):
+Files under `sd:/wiiu/azahar/`:
 
 | Path | Contents |
 |---|---|

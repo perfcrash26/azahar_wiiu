@@ -81,8 +81,7 @@ extern bool g_fetch_memo; // gx2_rasterizer.h (fetchmemo)
 #include "video_core/renderer_gx2/gx2_keys.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 
-// User data (sysdata, saves, config, log) lives in sd:/wiiu/azahar/ (or the older sd:/wiiu/citra/,
-// see common/wiiu_home.h)
+// User data (sysdata, saves, config, log) lives in sd:/wiiu/azahar/ (see common/wiiu_home.h)
 #define WIIU_HOME Common::WiiUHome
 #define WIIU_CONTENT "fs:/vol/content/"
 
@@ -841,10 +840,10 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     std::string file = save_file;
                     const bool hotkey = window.hotkey_save;
                     if (hotkey) {
-                        // Save-state hotkey: sd:/wiiu/citra/states/<game>-<frame>.state
+                        // Save-state hotkey: sd:/wiiu/azahar/states/<game>-<frame>.state
                         std::string stem = path.substr(path.find_last_of('/') + 1);
                         stem = stem.substr(0, stem.find_last_of('.'));
-                        const std::string dir = Common::WiiUSdPath("wiiu/citra/states");
+                        const std::string dir = Common::WiiUSdPath("wiiu/azahar/states");
                         ::mkdir(dir.c_str(), 0777);
                         file = dir + "/" + stem + "-" + std::to_string(window.EmulatedFrames()) + ".state";
                         window.hotkey_save = false;
