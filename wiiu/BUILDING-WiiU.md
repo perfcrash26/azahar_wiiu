@@ -33,7 +33,7 @@ docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake -
 
 The result is `build-wiiu/azahar_wiiu.wuhb`. Install it as described in [Installing](README-WiiU.md#installing); a
 published build ships it with `license.txt`, `wiiu/THIRD-PARTY-NOTICES-WiiU.md` and `wiiu/RELEASE-README-WiiU.txt` (as
-`README.txt`).
+`README.txt`); the earlier builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
 
 - **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
   with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
