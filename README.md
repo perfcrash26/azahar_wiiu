@@ -1,5 +1,7 @@
 # Azahar Wii U, a Nintendo 3DS emulator
 
+![Azahar Wii U](wiiu/azahar-icon-128.png)
+
 An experimental native Wii U build of Azahar (based on Citra), targeting gameplay at 100% speed.
 
 - **[README-WiiU.md](wiiu/README-WiiU.md)**: the Wii U build: installing, controls, features
