@@ -50,14 +50,12 @@ exported source tree). Install the `.wuhb` as described in [Installing](README-W
 
 ### Release and diag builds
 
-`wiiu/build-wiiu.sh` builds a **release** by default (`-DCITRA_WIIU_RELEASE=ON`): the final "Exp#" build has no
-logging and no profiling - no UDP log broadcast, no `log.txt` on the SD, no PC sampler, idle spinners, watchdog
-or periodic performance lines. `RELEASE=OFF` builds the **diag** build of the same code ("Exp# diag" in the tile
-and the title menu), with all of it on; every build before the final one (release candidates, speed batteries,
-test kits) is a diag build. Battery runs keep their logging in both.
-
-For diagnosing a release build, settings keys turn parts back on: `udplog=1` (UDP log), `watchdog=1`,
-`sampler=1`, `spinners=1`, and a `log_filter.txt` with e.g. `*:Info` (log level).
+`wiiu/build-wiiu.sh` builds a **release** by default (`-DCITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build
+has instrumentation and logging off - every log call compiles to nothing, there is no UDP log broadcast and no
+`log.txt` on the SD, and no PC sampler, idle spinners or watchdog threads; no setting turns them back on.
+`RELEASE=OFF` builds the **diag** build of the same code ("Exp# diag" in the tile and the title menu), with
+logging and instrumentation on; every build before the final one (release candidates, speed batteries, test
+kits) is a diag build, and diagnosing is done with it.
 
 The configure options `wiiu/build-wiiu.sh` uses:
 
