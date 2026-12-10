@@ -56,7 +56,7 @@ fi
 echo ">> dist: wiiu/dist/ (tile \"$APP_NAME\")"
 rm -rf wiiu/dist && mkdir -p wiiu/dist
 wuhbtool "$BUILD_DIR/src/citra_wiiu/citra_wiiu.rpx" wiiu/dist/azahar_wiiu.wuhb \
-    --name="$APP_NAME" --short-name="$APP_NAME" --author="Azahar Emulator Project"
+    --name="$APP_NAME" --short-name="$APP_NAME" --author="Azahar Emulator Project" --icon=wiiu/azahar-icon-128.png
 cp license.txt wiiu/THIRD-PARTY-NOTICES-WiiU.md wiiu/dist/
 ( cd wiiu/dist && sha256sum azahar_wiiu.wuhb license.txt THIRD-PARTY-NOTICES-WiiU.md > SHA256SUMS )
 ls -l wiiu/dist

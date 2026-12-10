@@ -40,7 +40,7 @@ GCC 16.2, wut 1.9.1, `wuhbtool` and the wiiu-sdl2 portlib), plus cmake and ninja
    `externals/wiiu/` are applied by CMake);
 3. configures Azahar with the Wii U toolchain (`powerpc-eabi-cmake`, the options below) and builds
    `build-wiiu/src/citra_wiiu/citra_wiiu.rpx`;
-4. collects the files to publish in `wiiu/dist/`: `azahar_wiiu.wuhb` (tile "Azahar", or "Azahar Exp3" when the
+4. collects the files to publish in `wiiu/dist/`: `azahar_wiiu.wuhb` (icon `wiiu/azahar-icon-128.png`; tile "Azahar", or "Azahar Exp3" when the
    checkout is the tag `citra-exp3`), `license.txt`, `THIRD-PARTY-NOTICES-WiiU.md` and `SHA256SUMS`.
 
 Step 1 is skipped when CafeGLSL is already in `wiiu/build/`. `BUILD_DIR` sets the build folder, `JOBS` the number
