@@ -39,6 +39,12 @@ endif()
 
 option(ENABLE_LIBRETRO "Build as a LibRetro core" OFF)
 option(ENABLE_WIIU "Build the Wii U frontend" OFF)
+# Release builds (Exp levels; wiiu/build-wiiu.sh): no network logging, no profiling threads, warnings-only log by
+# default - each can be turned back on with a settings key (see wiiu/BUILDING-WiiU.md)
+option(CITRA_WIIU_RELEASE "Wii U release build: profiling and UDP logging off by default" OFF)
+if (CITRA_WIIU_RELEASE)
+    add_compile_definitions(CITRA_WIIU_RELEASE=1)
+endif()
 
 # Some submodules like to pick their own default build type if not specified.
 # Make sure we default to Release build type always, unless the generator has custom types.

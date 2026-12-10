@@ -6,7 +6,8 @@
 # Output: build-wiiu/src/citra_wiiu/citra_wiiu.rpx, plus wiiu/dist/ = the files to publish
 # (azahar_wiiu.wuhb + license.txt + THIRD-PARTY-NOTICES-WiiU.md + SHA256SUMS).
 # Environment: BUILD_DIR (default build-wiiu), JOBS (default: all cores; lower it if the compiler runs out of
-# memory), APP_NAME (the Wii U Menu tile, default "Azahar" plus the release tag when HEAD is tagged).
+# memory), APP_NAME (the Wii U Menu tile, default "Azahar" plus the release tag when HEAD is tagged), RELEASE
+# (default ON: profiling and UDP logging off by default, see wiiu/BUILDING-WiiU.md; RELEASE=OFF for a dev build).
 set -e
 cd "$(dirname "$0")/.."
 BUILD_DIR=${BUILD_DIR:-build-wiiu}
@@ -40,7 +41,7 @@ powerpc-eabi-cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DEN
     -DENABLE_SCRIPTING=OFF -DENABLE_GDBSTUB=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF \
     -DENABLE_LIBUSB=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DUSE_SYSTEM_SDL2=ON \
     -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF \
-    -DCAFEGLSL_ROOT="$(pwd)/$DEPS/cafeglsl"
+    -DCAFEGLSL_ROOT="$(pwd)/$DEPS/cafeglsl" -DCITRA_WIIU_RELEASE=${RELEASE:-ON}
 
 echo ">> build (-j$JOBS)"
 ninja -C "$BUILD_DIR" -j"$JOBS" citra_wiiu
@@ -49,6 +50,8 @@ TAG=$(git describe --tags --exact-match 2>/dev/null || true)
 if [ -z "$APP_NAME" ]; then
     APP_NAME="Azahar"
     case "$TAG" in citra-exp*) APP_NAME="Azahar Exp${TAG#citra-exp}" ;; esac
+    # builds before the final release (RELEASE=OFF) are "Exp# diag": logging and profiling on
+    [ "${RELEASE:-ON}" = "ON" ] || [ "$APP_NAME" = "Azahar" ] || APP_NAME="$APP_NAME diag"
 fi
 echo ">> dist: wiiu/dist/ (tile \"$APP_NAME\")"
 rm -rf wiiu/dist && mkdir -p wiiu/dist

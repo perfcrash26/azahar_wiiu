@@ -18,6 +18,7 @@
 #include "common/common_types.h"
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
+#include "common/wiiu_perf.h"
 
 namespace Picker {
 namespace {
@@ -168,6 +169,8 @@ std::string VersionTitle() {
         version = version.substr(6);
     if (version.rfind("exp", 0) == 0)
         version[0] = 'E';
+    if (version != "dev" && !WiiUPerf::kRelease)
+        version += " diag"; // builds before the final Exp release keep logging and profiling on
     std::string commit = Common::g_scm_rev; // full hash (GIT-COMMIT or git), or UNKNOWN
     if (commit.size() > 9)
         commit = commit.substr(0, 9);

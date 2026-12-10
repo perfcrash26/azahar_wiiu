@@ -53,6 +53,9 @@ static uint8_t sWriterStack[32 * 1024] __attribute__((aligned(16)));
 static void
 ring_put(const char *buf, uint32_t n)
 {
+   if (!sWriterRun) {
+      return; // no SD writer (release builds, or after the writer stopped)
+   }
    OSUninterruptibleSpinLock_Acquire(&sRingLock);
    if (sHead - sTail + n > RING_SIZE) {
       sDropped++;
@@ -136,6 +139,9 @@ writer_start(void)
 static void
 writer_stop(void)
 {
+   if (!sWriterRun) {
+      return; // never started (release builds)
+   }
    sWriterRun = 0;
    for (int i = 0; i < 100 && !sWriterDone; i++) {
       OSSleepTicks(OSMillisecondsToTicks(10));
@@ -177,7 +183,22 @@ udplog_init(void)
    if (sSocket >= 0) {
       return;
    }
+   sEpoch = OSGetSystemTime();
+   atexit(udplog_shutdown);
+#ifndef CITRA_WIIU_RELEASE
+   // release builds (Exp#): no logging - no SD log.txt, no UDP socket
    writer_start();
+   udplog_open_socket();
+#endif
+}
+
+// The UDP broadcast socket (dev builds only: from udplog_init)
+void
+udplog_open_socket(void)
+{
+   if (sSocket >= 0) {
+      return;
+   }
    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
    if (s < 0) {
       return;
@@ -187,9 +208,7 @@ udplog_init(void)
    sAddr.sin_family = AF_INET;
    sAddr.sin_port = htons(UDPLOG_PORT);
    sAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-   sEpoch = OSGetSystemTime();
    sSocket = s;
-   atexit(udplog_shutdown);
 }
 
 // One line straight to the socket and the SD ring, without OSReport or the log backend (the

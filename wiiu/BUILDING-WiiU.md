@@ -48,12 +48,23 @@ of compile jobs (lower it if the compiler runs out of memory), `APP_NAME` the ti
 version, build number and commit, taken from git (or from `GIT-COMMIT`, `GIT-TAG` and `GIT-BUILD` files in an
 exported source tree). Install the `.wuhb` as described in [Installing](README-WiiU.md#installing).
 
+### Release and diag builds
+
+`wiiu/build-wiiu.sh` builds a **release** by default (`-DCITRA_WIIU_RELEASE=ON`): the final "Exp#" build has no
+logging and no profiling - no UDP log broadcast, no `log.txt` on the SD, no PC sampler, idle spinners, watchdog
+or periodic performance lines. `RELEASE=OFF` builds the **diag** build of the same code ("Exp# diag" in the tile
+and the title menu), with all of it on; every build before the final one (release candidates, speed batteries,
+test kits) is a diag build. Battery runs keep their logging in both.
+
+For diagnosing a release build, settings keys turn parts back on: `udplog=1` (UDP log), `watchdog=1`,
+`sampler=1`, `spinners=1`, and a `log_filter.txt` with e.g. `*:Info` (log level).
+
 The configure options `wiiu/build-wiiu.sh` uses:
 
     -DCMAKE_BUILD_TYPE=Release -DENABLE_WIIU=ON -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_ROOM=OFF
     -DENABLE_WEB_SERVICE=OFF -DENABLE_SCRIPTING=OFF -DENABLE_GDBSTUB=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF
     -DENABLE_LIBUSB=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DUSE_SYSTEM_SDL2=ON
-    -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF
+    -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF -DCITRA_WIIU_RELEASE=ON
     -DCAFEGLSL_ROOT=<CafeGLSL's Wii U release>
 
 For test builds, package the `.rpx` with `wuhbtool`; any files in its `--content` folder (battery.cfg, input

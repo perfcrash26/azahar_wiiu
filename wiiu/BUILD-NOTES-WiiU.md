@@ -19,6 +19,8 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
   requires.
 - Save-state hotkey: hold the left stick click for about 1 s.
 - The title menu shows the version, build number and commit.
+- The release build has no logging and no profiling (no UDP or SD log, no sampler, spinners or watchdog); the
+  "Exp3 diag" build of the same code keeps them for diagnosis.
 - SD card folders: the app and its data now live only in `sd:/wiiu/apps/azahar/` and `sd:/wiiu/azahar/`; the old
   `sd:/wiiu/citra/` folders are no longer read. When updating, rename `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and
   `sd:/wiiu/apps/citra/` to `sd:/wiiu/apps/azahar/`.

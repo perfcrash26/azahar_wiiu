@@ -564,6 +564,7 @@ std::uint64_t Now() {
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
 bool g_scopes = true; // battery key scopes=0: bucket timing off (its cost, A/B)
+bool g_watchdog = !kRelease;
 bool g_core0_off = false;
 std::uint32_t g_spin_c1_us = 0, g_spin_c2_us = 0;
 void Spin(std::uint32_t us) {
@@ -871,7 +872,8 @@ void Init() {
     emu_thread = OSGetCurrentThread();
     window_start = last_frame = Now();
     NoteThread("emu");
-    StartWatchdog();
+    if (g_watchdog)
+        StartWatchdog();
     LOG_INFO(Frontend, "perf: instrumentation on (main on core {}; spinners/sampler from frame {})",
              OSGetCoreId(), opt_start_frame);
     if (opt_start_frame == 0)

@@ -103,6 +103,13 @@ void SetGuestFuncOf(GuestFuncFn fn);
 
 std::uint64_t Now();
 extern bool g_scopes; // battery key scopes (default on): bucket timing
+// Release builds (CITRA_WIIU_RELEASE): instrumentation off by default (keys turn it back on)
+#ifdef CITRA_WIIU_RELEASE
+constexpr bool kRelease = true;
+#else
+constexpr bool kRelease = false;
+#endif
+extern bool g_watchdog; // key watchdog: the watchdog thread and the core-0 heartbeats (default: !kRelease)
 // core0off (2026-12-08 core-0 stalls): our worker threads (DSP, predict, vertex helper, decode, async compile, AX)
 // go to core 2 instead of core 0. Affinity bits: CPU0 1, CPU1 2, CPU2 4.
 extern bool g_core0_off;

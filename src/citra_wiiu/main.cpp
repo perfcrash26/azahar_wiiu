@@ -443,6 +443,10 @@ int main(int argc, char** argv) {
     // Battery (battery.cfg): this launch runs one entry of the list, in its own user directory
     const bool battery = Battery::Select(WIIU_HOME(), WIIU_CONTENT);
     FileUtil::SetUserPath(battery ? Battery::RunDir() : WIIU_HOME());
+    // Release builds log to the SD only in normal play (batteries keep UDP: their results go there);
+    // udplog=1 turns the UDP broadcast back on
+    if (WiiUPerf::kRelease && KeyOn("udplog", battery))
+        udplog_open_socket();
     Common::Log::Initialize();
     Common::Log::SetColorConsoleBackendEnabled(true); // the only console backend
     Common::Log::Start();
@@ -451,7 +455,7 @@ int main(int argc, char** argv) {
     std::string filter;
     if (SettingFile("log_filter.txt").empty() ||
         FileUtil::ReadFileToString(true, SettingFile("log_filter.txt"), filter) == 0)
-        filter = "*:Info";
+        filter = WiiUPerf::kRelease && !battery ? "*:Critical" : "*:Info"; // release play: no logging
     log_filter.ParseFilterString(filter);
     Common::Log::SetGlobalFilter(log_filter);
     LOG_INFO(Frontend, "Log filter: {}", filter);
@@ -772,9 +776,11 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                 WiiUPerf::g_spin_c1_us = static_cast<std::uint32_t>(std::atoi(Key("c1spin", "0").c_str()));
                 WiiUPerf::g_spin_c2_us = static_cast<std::uint32_t>(std::atoi(Key("c2spin", "0").c_str()));
                 WiiUPerf::g_spin_mask = static_cast<std::uint32_t>(std::strtoul(Battery::Get("spinmask", "7").c_str(), nullptr, 10)); // pa32 bet X
+                // release builds: no idle spinners, no sampler, no watchdog unless asked for
+                WiiUPerf::g_watchdog = KeyOn("watchdog", !WiiUPerf::kRelease);
                 WiiUPerf::SetOptions(
-                    KeyOn("spinners", true),
-                    KeyOn("sampler", true),
+                    KeyOn("spinners", !WiiUPerf::kRelease),
+                    KeyOn("sampler", !WiiUPerf::kRelease),
                     std::atoi(Battery::Get("instr_from", "600").c_str()));
                 WiiUPerf::SetSlowFrameMs(std::atoi(Battery::Get("slowms", "0").c_str()));
                 WiiUPerf::Init();

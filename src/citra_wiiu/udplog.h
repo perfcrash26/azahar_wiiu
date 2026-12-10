@@ -5,6 +5,8 @@
 extern "C" {
 #endif
 void udplog_init(void);
+// Opens the UDP broadcast socket (dev builds: done by udplog_init; release builds: only on request)
+void udplog_open_socket(void);
 void udplog_raw(const char *line, int len);
 /// Last SD lines out and the socket closed (what the atexit handler does), for a quick _Exit
 void udplog_stop(void);
