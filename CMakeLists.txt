@@ -39,9 +39,9 @@ endif()
 
 option(ENABLE_LIBRETRO "Build as a LibRetro core" OFF)
 option(ENABLE_WIIU "Build the Wii U frontend" OFF)
-# Release builds (Exp levels; wiiu/build-wiiu.sh): no network logging, no profiling threads, warnings-only log by
-# default - each can be turned back on with a settings key (see wiiu/BUILDING-WiiU.md)
-option(CITRA_WIIU_RELEASE "Wii U release build: profiling and UDP logging off by default" OFF)
+# Release builds (Exp levels; CMake preset "wiiu"): logging and instrumentation compiled out, no setting turns them
+# back on; the "wiiu-diag" preset keeps them (see wiiu/BUILDING-WiiU.md)
+option(CITRA_WIIU_RELEASE "Wii U release build: logging and instrumentation compiled out" OFF)
 if (CITRA_WIIU_RELEASE)
     add_compile_definitions(CITRA_WIIU_RELEASE=1)
 endif()

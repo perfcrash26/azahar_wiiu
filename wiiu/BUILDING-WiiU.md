@@ -28,59 +28,37 @@ You need Docker. From the repo root:
 ```
 git submodule update --init --recursive
 docker build -t azahar-wiiu wiiu
-docker run --rm -v "$PWD":/src azahar-wiiu wiiu/build-wiiu.sh
+docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake --build --preset wiiu"
 ```
 
-`wiiu/Dockerfile` is devkitPro's devkitPPC image, pinned to the version this build was made with (devkitPPC with
-GCC 16.2, wut 1.9.1, `wuhbtool` and the wiiu-sdl2 portlib), plus cmake and ninja. `wiiu/build-wiiu.sh`:
+The result is `build-wiiu/azahar_wiiu.wuhb`. Install it as described in [Installing](README-WiiU.md#installing); a
+published build ships it with `license.txt` and `wiiu/THIRD-PARTY-NOTICES-WiiU.md`.
 
-1. downloads **CafeGLSL**'s Wii U release (Exzap/CafeGLSL v1.0.0-rc1) into `wiiu/build/` and checks its SHA-256;
-   the app uses it to compile the emulator's GLSL shaders to GX2 on the console;
-2. applies `externals/dynarmic-wiiu-32bit.patch` to the dynarmic submodule, once (the cryptopp and enet fixes in
-   `externals/wiiu/` are applied by CMake);
-3. configures Azahar with the Wii U toolchain (`powerpc-eabi-cmake`, the options below) and builds
-   `build-wiiu/src/citra_wiiu/citra_wiiu.rpx`;
-4. collects the files to publish in `wiiu/dist/`: `azahar_wiiu.wuhb` (icon `wiiu/azahar-icon-128.png`; tile "Azahar", or "Azahar Exp3" when the
-   checkout is the tag `citra-exp3`), `license.txt`, `THIRD-PARTY-NOTICES-WiiU.md` and `SHA256SUMS`.
-
-Step 1 is skipped when CafeGLSL is already in `wiiu/build/`. `BUILD_DIR` sets the build folder, `JOBS` the number
-of compile jobs (lower it if the compiler runs out of memory), `APP_NAME` the tile name. The title menu shows the
-version, build number and commit, taken from git (or from `GIT-COMMIT`, `GIT-TAG` and `GIT-BUILD` files in an
-exported source tree). Install the `.wuhb` as described in [Installing](README-WiiU.md#installing).
+- **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
+  with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
+  (Exzap/CafeGLSL v1.0.0-rc1, SHA-256 checked), which compiles the emulator's GLSL shaders to GX2 on the console.
+- **The presets** (`CMakePresets.json`): `wiiu` is the release build, `wiiu-diag` the diag build (below; output in
+  `build-wiiu-diag/`). They hold every configure option; the `externals/wiiu/*.patch` fixes for the dynarmic,
+  cryptopp and enet submodules are applied when configuring.
+- **The tile** is "Azahar", or "Azahar Exp3" when the checkout is the tag `citra-exp3`; `-DCITRA_WIIU_APP_NAME=...`
+  sets another. The title menu shows the version, build number and commit, taken from git (or from `GIT-COMMIT`,
+  `GIT-TAG` and `GIT-BUILD` files in an exported source tree).
+- **Memory:** the compiler can run out of memory with many jobs; add `-e CMAKE_BUILD_PARALLEL_LEVEL=2` to
+  `docker run` to use fewer.
 
 ### Release and diag builds
 
-`wiiu/build-wiiu.sh` builds a **release** by default (`-DCITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build
-has instrumentation and logging off - every log call compiles to nothing, there is no UDP log broadcast and no
+The `wiiu` preset builds a **release** (`CITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build has
+instrumentation and logging off - every log call compiles to nothing, there is no UDP log broadcast and no
 `log.txt` on the SD, and no PC sampler, idle spinners or watchdog threads; no setting turns them back on.
-`RELEASE=OFF` builds the **diag** build of the same code ("Exp# diag" in the tile and the title menu), with
-logging and instrumentation on; every build before the final one (release candidates, speed batteries, test
-kits) is a diag build, and diagnosing is done with it.
+The `wiiu-diag` preset builds the **diag** build of the same code ("Exp# diag" in the tile and the title menu), with
+logging and instrumentation on; every build before the final one (release candidates, speed batteries, test kits)
+is a diag build, and diagnosing is done with it:
 
-The configure options `wiiu/build-wiiu.sh` uses:
+    docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu-diag && cmake --build --preset wiiu-diag"
 
-    -DCMAKE_BUILD_TYPE=Release -DENABLE_WIIU=ON -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_ROOM=OFF
-    -DENABLE_WEB_SERVICE=OFF -DENABLE_SCRIPTING=OFF -DENABLE_GDBSTUB=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF
-    -DENABLE_LIBUSB=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DUSE_SYSTEM_SDL2=ON
-    -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCITRA_WARNINGS_AS_ERRORS=OFF -DENABLE_LTO=OFF -DCITRA_WIIU_RELEASE=ON
-    -DCAFEGLSL_ROOT=<CafeGLSL's Wii U release>
-
-For test builds, package the `.rpx` with `wuhbtool`; any files in its `--content` folder (battery.cfg, input
-scripts, setting files) end up in `fs:/vol/content/` (see Battery runs below).
-
-Wii U-only CMake options:
-- `CITRA_WIIU_NOFMA`: `-ffp-contract=off` everywhere.
-- `CITRA_WIIU_OPHIST`: ARM instruction histogram.
-
-The two reference builds below are development tools; their Docker images are not part of this repository.
-
-**Linux reference** (`build-ref`, image `citra-ref`): the same flags plus `-DENABLE_WIIU=ON -DCITRA_WIIU_REF=ON -DENABLE_GENERIC=ON`, built with the host compiler.
-- It builds `citra_ref`, a headless runner for battery entries.
-- It uses the same settings, input scripts and hashes as the console, so the console and the PC can be compared frame for frame.
-
-**Big-endian PowerPC reference** (`build-ppcref`, image `citra-ppcref`):
-- It is the reference build cross-compiled with `-DCMAKE_TOOLCHAIN_FILE=docker/citra-ppcref/toolchain-ppc.cmake -DENABLE_SDL2=OFF` and run under `qemu-ppc`.
-- It tests big-endian behaviour without a console.
+For test builds, package `build-wiiu-diag/src/citra_wiiu/citra_wiiu.rpx` with `wuhbtool`; any files in its
+`--content` folder (battery.cfg, input scripts, setting files) end up in `fs:/vol/content/` (see Battery runs below).
 
 ## SD card layout
 

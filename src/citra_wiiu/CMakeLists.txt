@@ -41,4 +41,30 @@ target_link_options(citra_wiiu PRIVATE -Wl,--wrap=GX2Invalidate -Wl,--wrap=GX2Se
 
 wut_create_rpx(citra_wiiu)
 
-wut_create_wuhb(citra_wiiu NAME "Azahar" SHORTNAME "Azahar" AUTHOR "Azahar Emulator Project")
+# The Wii U Menu tile: "Azahar", "Azahar Exp3" when the checkout is the tag citra-exp3 (git, or GIT-TAG in an exported
+# tree), plus " diag" for a diag build (CITRA_WIIU_RELEASE=OFF) of a tagged level. CITRA_WIIU_APP_NAME overrides it.
+set(CITRA_WIIU_APP_NAME "" CACHE STRING "Wii U Menu tile name (empty: derived from the release tag)")
+set(app_name "${CITRA_WIIU_APP_NAME}")
+if (NOT app_name)
+    set(app_name "Azahar")
+    set(app_tag "")
+    if (EXISTS "${PROJECT_SOURCE_DIR}/GIT-TAG")
+        file(STRINGS "${PROJECT_SOURCE_DIR}/GIT-TAG" app_tag LIMIT_COUNT 1)
+    else()
+        find_package(Git QUIET)
+        if (GIT_FOUND)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --exact-match
+                            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE app_tag
+                            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        endif()
+    endif()
+    if (app_tag MATCHES "^citra-exp(.+)$")
+        set(app_name "Azahar Exp${CMAKE_MATCH_1}")
+        if (NOT CITRA_WIIU_RELEASE)
+            string(APPEND app_name " diag")
+        endif()
+    endif()
+endif()
+message(STATUS "Wii U tile: ${app_name}")
+wut_create_wuhb(citra_wiiu NAME "${app_name}" SHORTNAME "${app_name}" AUTHOR "Azahar Emulator Project"
+                ICON "${PROJECT_SOURCE_DIR}/wiiu/azahar-icon-128.png" OUTPUT "${CMAKE_BINARY_DIR}/azahar_wiiu.wuhb")

@@ -1,0 +1,44 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "wiiu",
+      "displayName": "Wii U release (Exp#): logging and instrumentation compiled out",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-wiiu",
+      "toolchainFile": "$env{DEVKITPRO}/cmake/WiiU.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ENABLE_WIIU": "ON",
+        "CITRA_WIIU_RELEASE": "ON",
+        "CAFEGLSL_ROOT": "$env{CAFEGLSL_ROOT}",
+        "USE_SYSTEM_SDL2": "ON",
+        "ENABLE_QT": "OFF",
+        "ENABLE_TESTS": "OFF",
+        "ENABLE_ROOM": "OFF",
+        "ENABLE_WEB_SERVICE": "OFF",
+        "ENABLE_SCRIPTING": "OFF",
+        "ENABLE_GDBSTUB": "OFF",
+        "ENABLE_CUBEB": "OFF",
+        "ENABLE_OPENAL": "OFF",
+        "ENABLE_LIBUSB": "OFF",
+        "ENABLE_OPENGL": "OFF",
+        "ENABLE_VULKAN": "OFF",
+        "ENABLE_LTO": "OFF",
+        "CITRA_USE_PRECOMPILED_HEADERS": "OFF",
+        "CITRA_WARNINGS_AS_ERRORS": "OFF"
+      }
+    },
+    {
+      "name": "wiiu-diag",
+      "inherits": "wiiu",
+      "displayName": "Wii U diag (\"Exp# diag\"): logging and instrumentation on",
+      "binaryDir": "${sourceDir}/build-wiiu-diag",
+      "cacheVariables": { "CITRA_WIIU_RELEASE": "OFF" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "wiiu", "configurePreset": "wiiu", "targets": [ "citra_wiiu_wuhb" ] },
+    { "name": "wiiu-diag", "configurePreset": "wiiu-diag", "targets": [ "citra_wiiu_wuhb" ] }
+  ]
+}

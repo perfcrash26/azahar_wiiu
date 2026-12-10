@@ -149,9 +149,9 @@ if (ENABLE_WIIU AND NOT CITRA_WIIU_REF)
         renderer_gx2/renderer_gx2.cpp
         renderer_gx2/renderer_gx2.h
     )
-    set(CAFEGLSL_ROOT "" CACHE PATH "CafeGLSL Wii U release")
+    set(CAFEGLSL_ROOT "$ENV{CAFEGLSL_ROOT}" CACHE PATH "CafeGLSL Wii U release (the wiiu/Dockerfile image has it)")
     if (NOT EXISTS "${CAFEGLSL_ROOT}/lib/libcafeglsl.a")
-        message(FATAL_ERROR "Set CAFEGLSL_ROOT to the CafeGLSL Wii U release")
+        message(FATAL_ERROR "Set CAFEGLSL_ROOT to the CafeGLSL Wii U release (see wiiu/BUILDING-WiiU.md)")
     endif()
     target_include_directories(video_core PRIVATE ${CAFEGLSL_ROOT}/include)
     target_link_libraries(video_core PRIVATE ${CAFEGLSL_ROOT}/lib/libcafeglsl.a)

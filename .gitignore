@@ -64,6 +64,3 @@ GIT-TAG
 
 # verify-release.sh downloads
 verify/
-# Wii U Docker build (wiiu/build-wiiu.sh): fetched dependencies and the files to publish
-wiiu/build/
-wiiu/dist/

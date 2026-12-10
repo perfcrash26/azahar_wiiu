@@ -26,6 +26,13 @@ macro(generate_build_info)
         git_branch_name(GIT_BRANCH)
         if (DEFINED ENV{CITRA_USE_TAG_AS_VERSION})
             git_describe(GIT_TAG --tags --dirty)
+        else()
+            # Wii U: a checkout of a release tag (citra-exp3) is that release (title menu "Azahar Exp3"); the
+            # submodule patches applied at configure time don't make it "-dirty"
+            git_get_exact_tag(GIT_EXACT_TAG --tags)
+            if (GIT_EXACT_TAG MATCHES "^citra-exp[0-9.]+$")
+                set(GIT_TAG "${GIT_EXACT_TAG}")
+            endif()
         endif()
     else()
         # self-packed archive?
