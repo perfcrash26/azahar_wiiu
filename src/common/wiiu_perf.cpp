@@ -563,7 +563,7 @@ std::uint64_t Now() {
     } while (hi != hi2);
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
-bool g_scopes = true; // battery key scopes=0: bucket timing off (its cost, A/B)
+bool g_scopes = !kRelease; // release builds: off. Battery key scopes=0: bucket timing off (its cost, A/B)
 bool g_watchdog = !kRelease;
 bool g_core0_off = false;
 std::uint32_t g_spin_c1_us = 0, g_spin_c2_us = 0;
@@ -889,6 +889,8 @@ void StopWatchdog() {
 }
 
 void SetPhase(const char* name) {
+    if constexpr (kRelease)
+        return; // release builds: no watchdog phase markers
     phase = name;
     char line[96];
     const int n = std::snprintf(line, sizeof(line), "[citra wd] phase %s", name);
@@ -1219,6 +1221,8 @@ void SlowFrame(std::uint64_t dt) {
 }
 
 void FrameEnd() {
+    if constexpr (kRelease)
+        return; // release builds: no instrumentation
     frames_done++;
     if (!background_started && frames_done >= opt_start_frame && opt_start_frame)
         StartBackground();
@@ -1252,6 +1256,8 @@ void LogChunks(const char* tag, const char* what, const std::string& items, cons
 }
 
 void Report(std::uint32_t frame, bool final) {
+    if constexpr (kRelease)
+        return; // release builds: no PERF reports
     const std::uint64_t now = Now();
     const std::uint64_t wall = std::max<std::uint64_t>(now - window_start, 1);
     const std::uint32_t frames = frame - window_frame;

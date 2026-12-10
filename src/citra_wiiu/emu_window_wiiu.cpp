@@ -490,7 +490,7 @@ void EmuWindow_WiiU::PollEvents() {
         WiiUPerf::Report(emulated_frames, false);
         perf_ticks = now;
     }
-    if (now - fps_ticks >= 5000) {
+    if (!WiiUPerf::kRelease && now - fps_ticks >= 5000) { // release builds: no fps/thread lines
         const auto& core = system.GetCore(0);
         LOG_INFO(Frontend, "frame {}: {} frames in {} ms ({:.2f} fps), core0 pc={:08X} lr={:08X}",
                  emulated_frames, frame_count, now - fps_ticks,

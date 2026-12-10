@@ -770,9 +770,11 @@ static int AppMain(int argc, char** argv, bool battery, bool split) {
                     (battery ? Battery::RunDir() : WIIU_HOME()) + "profile.txt";
                 WiiUPerf::SetProfilePath(profile_path.c_str());
                 // bucket timing: on in batteries (measurements), off for players (p60: MK7 +2.6%)
-                WiiUPerf::g_scopes = KeyOn("scopes", battery);
-                WiiUPerf::g_spin_c1_us = static_cast<std::uint32_t>(std::atoi(Key("c1spin", "0").c_str()));
-                WiiUPerf::g_spin_c2_us = static_cast<std::uint32_t>(std::atoi(Key("c2spin", "0").c_str()));
+                WiiUPerf::g_scopes = !WiiUPerf::kRelease && KeyOn("scopes", battery); // release: never
+                if (!WiiUPerf::kRelease) { // pa16 test keys: diag builds only
+                    WiiUPerf::g_spin_c1_us = static_cast<std::uint32_t>(std::atoi(Key("c1spin", "0").c_str()));
+                    WiiUPerf::g_spin_c2_us = static_cast<std::uint32_t>(std::atoi(Key("c2spin", "0").c_str()));
+                }
                 WiiUPerf::g_spin_mask = static_cast<std::uint32_t>(std::strtoul(Battery::Get("spinmask", "7").c_str(), nullptr, 10)); // pa32 bet X
                 // release builds: no idle spinners, no sampler, no watchdog (no key turns them on)
                 WiiUPerf::g_watchdog = !WiiUPerf::kRelease && KeyOn("watchdog", true);
