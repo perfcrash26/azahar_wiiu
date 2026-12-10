@@ -1,10 +1,10 @@
-# Azahar Wii U
+# Azahar Wii U, a Nintendo 3DS emulator
 
-An experimental native Wii U port of Azahar, the Nintendo 3DS emulator (based on Citra).
+An experimental native Wii U build of Azahar (based on Citra), targeting gameplay at 100% speed.
 
-- **[README-WiiU.md](wiiu/README-WiiU.md)**: the Wii U build: installing, controls, features, what comes next
-  - [BUILD-NOTES-WiiU.md](wiiu/BUILD-NOTES-WiiU.md): what's new in each build
+- **[README-WiiU.md](wiiu/README-WiiU.md)**: the Wii U build: installing, controls, features
   - [BENCHES-WiiU.md](wiiu/BENCHES-WiiU.md): speed per game, by build
+  - [BUILD-NOTES-WiiU.md](wiiu/BUILD-NOTES-WiiU.md): what's new in each build
   - [KNOWN-ISSUES-WiiU.md](wiiu/KNOWN-ISSUES-WiiU.md): known issues, by build
   - [DESIGN-WiiU.md](wiiu/DESIGN-WiiU.md): what makes the Wii U build fast, and what's next
   - [BUILDING-WiiU.md](wiiu/BUILDING-WiiU.md): building from source, SD card layout, test runs

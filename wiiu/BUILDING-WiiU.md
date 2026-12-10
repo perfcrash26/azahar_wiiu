@@ -38,7 +38,7 @@ published build ships it with `license.txt`, `wiiu/THIRD-PARTY-NOTICES-WiiU.md` 
 - **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
   with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
   (Exzap/CafeGLSL v1.0.0-rc1, SHA-256 checked), which compiles the emulator's GLSL shaders to GX2 on the console.
-- **The presets** (`CMakePresets.json`): `wiiu` is the release build, `wiiu-diag` the diag build (below; output in
+- **The presets** (`CMakePresets.json`): `wiiu` is the final build, `wiiu-diag` the diag build (below; output in
   `build-wiiu-diag/`). They hold every configure option; the `externals/wiiu/*.patch` fixes for the dynarmic,
   cryptopp and enet submodules are applied when configuring.
 - **The tile** is "Azahar", or "Azahar Exp3" when the checkout is the tag `citra-exp3`; `-DCITRA_WIIU_APP_NAME=...`
@@ -47,13 +47,13 @@ published build ships it with `license.txt`, `wiiu/THIRD-PARTY-NOTICES-WiiU.md` 
 - **Memory:** the compiler can run out of memory with many jobs; add `-e CMAKE_BUILD_PARALLEL_LEVEL=2` to
   `docker run` to use fewer.
 
-### Release and diag builds
+### Final and diag builds
 
-The `wiiu` preset builds a **release** (`CITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build has
+The `wiiu` preset builds the **final** build (`CITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build has
 instrumentation and logging off - every log call compiles to nothing, there is no UDP log broadcast and no
 `log.txt` on the SD, and no PC sampler, idle spinners or watchdog threads; no setting turns them back on.
 The `wiiu-diag` preset builds the **diag** build of the same code ("Exp# diag" in the tile and the title menu), with
-logging and instrumentation on; every build before the final one (release candidates, speed batteries, test kits)
+logging and instrumentation on; every build before the final one (candidate builds, speed batteries, test kits)
 is a diag build, and diagnosing is done with it:
 
     docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu-diag && cmake --build --preset wiiu-diag"
@@ -96,7 +96,7 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 
 **battery.cfg** (in the WUHB content, or in `sd:/wiiu/azahar/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
 
-    battery=p12
+    battery=mk7test
     deterministic=1
     run=mk7-vst;game=wiiu/azahar/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/azahar/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
 
@@ -132,7 +132,7 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 
 ## Log lines
 
-Everything logged goes to `sd:/wiiu/azahar/log.txt` and, as UDP broadcast on port 4405, to the workspace UDP log, with each line tagged `[citra]`. The lines worth reading:
+Everything logged goes to `sd:/wiiu/azahar/log.txt` and, as UDP broadcast on port 4405, to any UDP log listener on the network, with each line tagged `[citra]`. The lines worth reading:
 
 | line | meaning |
 |---|---|

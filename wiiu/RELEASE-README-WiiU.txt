@@ -1,6 +1,6 @@
 Azahar (Citra) for Wii U - Exp3 (2026-12)
 =========================================
-An experimental port of the Azahar 3DS emulator to the Wii U (Aroma). Not a finished release.
+An experimental Wii U (Aroma) build of the Azahar 3DS emulator. Not a finished build.
 The title menu shows the exact build: "Azahar Exp3 (build 11248, 8f244e32e)".
 
 INSTALL
@@ -32,7 +32,7 @@ WHAT'S NEW SINCE EXP2.1
   - Save-state hotkey (left stick click, held ~1 s).
   - Fixed: a console freeze a few seconds after loading in some games.
   - The title menu shows version, build number and commit.
-  - No logging or profiling in the release build (no log.txt on the SD, nothing on the network).
+  - No logging or profiling in this build (no log.txt on the SD, nothing on the network).
   Full notes: wiiu/BUILD-NOTES-WiiU.md (and wiiu/README-WiiU.md) in the source.
 
 SETTINGS.TXT EXAMPLES (all optional; defaults are the tested ones)

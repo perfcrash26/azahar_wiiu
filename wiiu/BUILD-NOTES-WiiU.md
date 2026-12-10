@@ -20,8 +20,8 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
 - Save-state hotkey: hold the left stick click for about 1 s.
 - The title menu shows the version, build number and commit.
 - Building: one Docker image (`wiiu/Dockerfile`, with CafeGLSL) and one command with the CMake presets in
-  `CMakePresets.json` (`wiiu` release, `wiiu-diag`); see [BUILDING-WiiU.md](BUILDING-WiiU.md).
-- The release build has no logging and no profiling (no UDP or SD log, no sampler, spinners or watchdog); the
+  `CMakePresets.json` (`wiiu` final build, `wiiu-diag`); see [BUILDING-WiiU.md](BUILDING-WiiU.md).
+- This build has no logging and no profiling (no UDP or SD log, no sampler, spinners or watchdog); the
   "Exp3 diag" build of the same code keeps them for diagnosis.
 - SD card folders: the app and its data now live only in `sd:/wiiu/apps/azahar/` and `sd:/wiiu/azahar/`; the old
   `sd:/wiiu/citra/` folders are no longer read. When updating, rename `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and
@@ -41,4 +41,4 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
   Fixed missing text glyphs and the NSMB2 wipe strip.
 
 ## Exp1
-- First release. Mario Kart 7 ~30.5 fps (51 %), New Super Mario Bros. 2 ~45 fps (75 %).
+- First build. Mario Kart 7 ~30.5 fps (51 %), New Super Mario Bros. 2 ~45 fps (75 %).
