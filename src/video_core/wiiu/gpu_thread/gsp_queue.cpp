@@ -117,7 +117,7 @@ void MarkGpuWrites(const Command& command) {
     const auto& pa = bound.to_physical;
     switch (command.id) {
     case CommandId::RequestDma:
-        GpuWriteMap::Mark(pa(command.dma_request.dest_address), command.dma_request.size);
+        GpuWriteMap::Mark(pa(command.dma_request.dest_address), command.dma_request.size, "dma");
         break;
     case CommandId::SubmitCmdList:
         GpuWriteMap::MarkTargets(); // vrammap: the list may draw to the targets without setting them
@@ -130,22 +130,22 @@ void MarkGpuWrites(const Command& command) {
     case CommandId::MemoryFill: {
         const auto& p = command.memory_fill;
         if (p.start1 && p.end1 > p.start1)
-            GpuWriteMap::Mark(pa(p.start1), p.end1 - p.start1);
+            GpuWriteMap::Mark(pa(p.start1), p.end1 - p.start1, "fill");
         if (p.start2 && p.end2 > p.start2)
-            GpuWriteMap::Mark(pa(p.start2), p.end2 - p.start2);
+            GpuWriteMap::Mark(pa(p.start2), p.end2 - p.start2, "fill");
         break;
     }
     case CommandId::DisplayTransfer: {
         const auto& p = command.display_transfer;
         const u32 width = static_cast<u32>(p.out_buffer_size) & 0xFFFF,
                   height = static_cast<u32>(p.out_buffer_size) >> 16; // u32_le: explicit (big-endian builds)
-        GpuWriteMap::Mark(pa(p.out_buffer_address), width * height * 4);
+        GpuWriteMap::Mark(pa(p.out_buffer_address), width * height * 4, "display transfer");
         break;
     }
     case CommandId::TextureCopy: {
         const auto& p = command.texture_copy;
         // the output may be strided: generous (gaps up to as much again, plus 1 MB)
-        GpuWriteMap::Mark(pa(p.out_buffer_address), p.size * 2 + (1u << 20));
+        GpuWriteMap::Mark(pa(p.out_buffer_address), p.size * 2 + (1u << 20), "texture copy");
         break;
     }
     default:

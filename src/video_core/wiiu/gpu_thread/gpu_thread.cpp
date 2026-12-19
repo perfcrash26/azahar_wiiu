@@ -209,6 +209,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     VideoCore::ListPool::g_on = k.On("predpool", true);
     VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
     VideoCore::GpuWriteMap::inv_log = k.On("invlog", false);
+    VideoCore::GpuWriteMap::mark_watch = static_cast<PAddr>(std::strtoul(k.Get("markwatch", "0").c_str(), nullptr, 16));
     // exp5: CPU reads of VRAM wait once per page, not once per read. Console A/B: ALBW 17.3/15.8 -> 32.2/32.4
     // fps, NSMB2 MK7 Pokemon SM3DL OoT3D +-1 %, all hashes equal; vrammap=0 turns it off
     if (k.On("vrammap", true))

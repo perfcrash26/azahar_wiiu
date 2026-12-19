@@ -58,10 +58,22 @@ inline bool ForPages(PAddr addr, u32 size, Fn&& fn) {
     return false;
 }
 
+/// markwatch=<hex paddr> (diagnostic): logs the marks that cover that address (first 40)
+inline PAddr mark_watch = 0;
+inline void WatchMark(PAddr addr, u32 size, const char* why) {
+    static int logged = 0;
+    if (mark_watch - addr < size && logged < 40) {
+        logged++;
+        LOG_INFO(HW_GPU, "MARKWATCH {:08x} covered by {} {:08x}+{:x}", mark_watch, why, addr, size);
+    }
+}
+
 /// Marks a physical range the GPU may write (other memory needs no mark)
-inline void Mark(PAddr addr, u32 size) {
+inline void Mark(PAddr addr, u32 size, const char* why = "?") {
     if (size == 0)
         return;
+    if (mark_watch) [[unlikely]]
+        WatchMark(addr, size, why);
     ForPages(addr, size, [](std::atomic<u32>* a, u32 first, u32 last) {
         for (u32 p = first; p <= last; p++)
             a[p / 32].fetch_or(1u << (p % 32), std::memory_order_relaxed);
@@ -82,14 +94,14 @@ inline std::atomic<PAddr> target[2];
 inline void MarkTarget(u32 id, PAddr addr) {
     constexpr u32 RenderTargetSpan = 4u << 20; // generous: 1024 x 1024 x 4 bytes
     target[id & 1].store(addr, std::memory_order_relaxed);
-    Mark(addr, RenderTargetSpan);
+    Mark(addr, RenderTargetSpan, id & 1 ? "colour target" : "depth target");
 }
 inline void MarkTargets() {
     if (!vram_map)
         return;
     for (u32 i = 0; i < 2; i++)
         if (const PAddr a = target[i].load(std::memory_order_relaxed))
-            Mark(a, 4u << 20);
+            Mark(a, 4u << 20, "current target");
 }
 
 /// Whether the GPU may have written (or be about to write) the physical range
