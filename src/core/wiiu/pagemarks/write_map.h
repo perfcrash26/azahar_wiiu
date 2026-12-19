@@ -26,6 +26,7 @@ constexpr PAddr FcramBase = 0x20000000;
 constexpr u32 FcramSize = 0x10000000; // New 3DS size: covers both
 constexpr u32 VramBase = 0x18000000, VramSize = 0x00600000;
 constexpr u32 PageBits = 12;
+constexpr u32 PageSize = 1u << PageBits;
 constexpr u32 Pages = FcramSize >> PageBits;
 constexpr u32 VramPages = VramSize >> PageBits;
 
@@ -33,22 +34,27 @@ inline std::atomic<u32> bits[Pages / 32];
 /// vrammap=1: VRAM pages too (otherwise VRAM always counts as written). They start marked: only a
 /// CPU read that waited for the GPU thread clears one (PageMarks::FlushClear)
 inline std::atomic<u32> vram_bits[VramPages / 32];
+/// markexact=1: per FCRAM page, the bytes marked [lo, hi) as lo | hi << 16 (0: none). A CPU access
+/// outside them doesn't count as written (SM3DL: game data on the page where a screen buffer ends)
+inline std::atomic<u32> spans[Pages];
+constexpr u32 FullSpan = PageSize << 16;
 inline std::atomic<bool> disabled{false};
 inline bool enabled = true; // battery key flushskip=0 turns the shortcut off
 inline bool vram_map = false;
+inline bool exact = false;
 
 inline void Disable(const char* why) {
     if (!disabled.exchange(true))
         LOG_WARNING(HW_GPU, "GPU write map off ({}): CPU reads wait for the GPU thread again", why);
 }
 
-/// The bit array and first page of [addr, addr + size) clipped to FCRAM or (vrammap) VRAM:
-/// fn(array, first page, last page inclusive); false outside both
+/// [addr, addr + size) clipped to FCRAM or (vrammap) VRAM: fn(bit array, region base, first page,
+/// last page inclusive, end clipped); false outside both
 template <typename Fn>
 inline bool ForPages(PAddr addr, u32 size, Fn&& fn) {
     const auto range = [&](std::atomic<u32>* a, PAddr base, u32 span) {
         const u64 end = std::min<u64>(u64{addr} + (size ? size : 1), u64{base} + span);
-        fn(a, (addr - base) >> PageBits, static_cast<u32>(((end - 1) - base) >> PageBits));
+        fn(a, base, (addr - base) >> PageBits, static_cast<u32>(((end - 1) - base) >> PageBits), end);
         return true;
     };
     if (addr >= FcramBase && addr - FcramBase < FcramSize)
@@ -56,6 +62,27 @@ inline bool ForPages(PAddr addr, u32 size, Fn&& fn) {
     if (vram_map && addr >= VramBase && addr - VramBase < VramSize)
         return range(vram_bits, VramBase, VramSize);
     return false;
+}
+
+/// The bytes of page p (from base) that [addr, end) covers, as a span
+inline u32 PageSpan(PAddr addr, u64 end, PAddr base, u32 p) {
+    const u64 ps = u64{base} + (u64{p} << PageBits);
+    const u32 lo = addr > ps ? static_cast<u32>(addr - ps) : 0;
+    const u32 hi = end < ps + PageSize ? static_cast<u32>(end - ps) : PageSize;
+    return lo | (hi << 16);
+}
+
+inline bool SpansOverlap(u32 a, u32 b) {
+    return (a & 0xFFFF) < (b >> 16) && (b & 0xFFFF) < (a >> 16);
+}
+
+/// A display transfer's output bytes per pixel: 4 unless markexact (then the output format, flags bits
+/// 12-14: RGBA8 4, RGB8 3, RGB565 / RGB5A1 / RGBA4 2; a texture-copy-mode transfer stays 4)
+inline u32 TransferBytesPerPixel(u32 flags) {
+    if (!exact || (flags & 8))
+        return 4;
+    const u32 format = (flags >> 12) & 7;
+    return format == 0 ? 4 : format == 1 ? 3 : format <= 4 ? 2 : 4;
 }
 
 /// markwatch=<hex paddr> (diagnostic): logs the marks that cover that address (first 40)
@@ -68,18 +95,33 @@ inline void WatchMark(PAddr addr, u32 size, const char* why) {
     }
 }
 
-/// Marks a physical range the GPU may write (other memory needs no mark)
+/// Marks a physical range the GPU may write (other memory needs no mark). markexact: the FCRAM
+/// span first, then the bit (release), so a reader that sees the bit sees the span
 inline void Mark(PAddr addr, u32 size, const char* why = "?") {
     if (size == 0)
         return;
     if (mark_watch) [[unlikely]]
         WatchMark(addr, size, why);
-    ForPages(addr, size, [](std::atomic<u32>* a, u32 first, u32 last) {
-        for (u32 p = first; p <= last; p++)
-            a[p / 32].fetch_or(1u << (p % 32), std::memory_order_relaxed);
+    ForPages(addr, size, [&](std::atomic<u32>* a, PAddr base, u32 first, u32 last, u64 end) {
+        const bool spanned = exact && a == bits;
+        for (u32 p = first; p <= last; p++) {
+            if (spanned) {
+                const u32 s = PageSpan(addr, end, base, p);
+                if (s == FullSpan) {
+                    spans[p].store(FullSpan, std::memory_order_relaxed);
+                } else {
+                    u32 old = spans[p].load(std::memory_order_relaxed), merged;
+                    do
+                        merged = old == 0 ? s
+                                          : (std::min(old & 0xFFFF, s & 0xFFFF) |
+                                             (std::max(old >> 16, s >> 16) << 16));
+                    while (!spans[p].compare_exchange_weak(old, merged, std::memory_order_relaxed));
+                }
+            }
+            a[p / 32].fetch_or(1u << (p % 32), std::memory_order_release);
+        }
     });
 }
-
 /// vrammap: turns the VRAM map on with every page marked (whatever the GPU wrote before is unknown)
 inline void EnableVramMap() {
     for (auto& w : vram_bits)
@@ -119,14 +161,17 @@ inline bool async_inv = false;
 inline void Clear(PAddr addr, u32 size) {
     if (size == 0)
         return;
-    const PAddr up = (addr + (1u << PageBits) - 1) & ~((1u << PageBits) - 1);
+    const PAddr up = (addr + PageSize - 1) & ~(PageSize - 1);
     const u64 end = u64{addr} + size;
-    if (end < u64{up} + (1u << PageBits))
+    if (end < u64{up} + PageSize)
         return; // no whole page
     const u32 whole = static_cast<u32>(((end - up) >> PageBits) << PageBits);
-    ForPages(up, whole, [](std::atomic<u32>* a, u32 first, u32 last) {
-        for (u32 p = first; p <= last; p++)
+    ForPages(up, whole, [](std::atomic<u32>* a, PAddr, u32 first, u32 last, u64) {
+        for (u32 p = first; p <= last; p++) {
             a[p / 32].fetch_and(~(1u << (p % 32)), std::memory_order_relaxed);
+            if (a == bits)
+                spans[p].store(0, std::memory_order_relaxed);
+        }
     });
 }
 
@@ -134,14 +179,18 @@ inline bool MayBeWritten(PAddr addr, u32 size) {
     if (!enabled || disabled.load(std::memory_order_relaxed))
         return true;
     bool marked = false;
-    if (!ForPages(addr, size, [&](std::atomic<u32>* a, u32 first, u32 last) {
-            for (u32 p = first; p <= last && !marked; p++)
-                marked = (a[p / 32].load(std::memory_order_relaxed) & (1u << (p % 32))) != 0;
+    if (!ForPages(addr, size, [&](std::atomic<u32>* a, PAddr base, u32 first, u32 last, u64 end) {
+            for (u32 p = first; p <= last && !marked; p++) {
+                if (!(a[p / 32].load(std::memory_order_acquire) & (1u << (p % 32))))
+                    continue;
+                // markexact: a page marked before the key's spans existed has span 0: written
+                const u32 s = exact && a == bits ? spans[p].load(std::memory_order_relaxed) : 0;
+                marked = s == 0 || SpansOverlap(s, PageSpan(addr, end, base, p));
+            }
         }))
         return true; // VRAM without vrammap, or not expected here: be safe
     return marked;
 }
-
 /// GPU thread backstop: a surface became dirty on an FCRAM (vrammap: or VRAM) page nobody marked
 inline void CheckDirty(PAddr addr, u32 size) {
     const bool mapped = (addr >= FcramBase && addr - FcramBase < FcramSize) ||

@@ -22,7 +22,10 @@ void Reset() {
         w.store(0);
     for (auto& t : target)
         t.store(0);
+    for (auto& s : spans)
+        s.store(0);
     vram_map = false;
+    exact = false;
     enabled = true;
     disabled.store(false);
 }
@@ -118,5 +121,57 @@ TEST_CASE("write map: vrammap backstop turns the map off for an unmarked dirty V
     CheckDirty(kVram + 0x4000, 4);
     CHECK(disabled.load());
     CHECK(MayBeWritten(kVram + 0x4000, 4)); // off: everything counts as written
+    Reset();
+}
+
+TEST_CASE("write map: markexact keeps the marked bytes of a page", "[gpu][writemap][markexact]") {
+    Reset();
+    exact = true;
+    // a 400x240 RGB565 screen buffer ending 0x460 bytes into a page (SM3DL)
+    const PAddr buf = kFcram + 0x95e660, end = buf + 400 * 240 * 2;
+    REQUIRE((end & (kPage - 1)) == 0x460);
+    Mark(buf, 400 * 240 * 2);
+    const PAddr page = end & ~(kPage - 1);
+    CHECK(MayBeWritten(page, 4));
+    CHECK(MayBeWritten(page + 0x45c, 4));
+    CHECK(MayBeWritten(page + 0x45e, 4)); // straddles the end
+    CHECK_FALSE(MayBeWritten(page + 0x460, 4));
+    CHECK_FALSE(MayBeWritten(page + 0x800, 0x100));
+    CHECK(MayBeWritten(buf, 4));
+    CHECK(MayBeWritten(buf + 0x10000, 4)); // a middle page: whole
+    // the first page: from 0x660 on
+    const PAddr first = buf & ~(kPage - 1);
+    CHECK_FALSE(MayBeWritten(first + 0x100, 4));
+    CHECK(MayBeWritten(first + 0x660, 4));
+    // a second mark on the same page widens the span (hull)
+    Mark(page + 0xa00, 0x10);
+    CHECK(MayBeWritten(page + 0x800, 4));
+    CHECK_FALSE(MayBeWritten(page + 0xa10, 4));
+    // clear resets the span; a new mark starts fresh
+    Clear(page, kPage);
+    CHECK_FALSE(MayBeWritten(page, 4));
+    Mark(page + 0xf00, 0x100);
+    CHECK_FALSE(MayBeWritten(page, 4));
+    CHECK(MayBeWritten(page + 0xf00, 4));
+    Reset();
+}
+
+TEST_CASE("write map: without markexact a marked page is written throughout", "[gpu][writemap][markexact]") {
+    Reset();
+    Mark(kFcram + 0x95e660, 400 * 240 * 2);
+    CHECK(MayBeWritten(kFcram + 0x98d800, 4));
+    CHECK(TransferBytesPerPixel(2u << 12) == 4);
+}
+
+TEST_CASE("write map: markexact display transfer bytes per pixel", "[gpu][writemap][markexact]") {
+    Reset();
+    exact = true;
+    CHECK(TransferBytesPerPixel(0u << 12) == 4);
+    CHECK(TransferBytesPerPixel(1u << 12) == 3);
+    CHECK(TransferBytesPerPixel(2u << 12) == 2);
+    CHECK(TransferBytesPerPixel(3u << 12) == 2);
+    CHECK(TransferBytesPerPixel(4u << 12) == 2);
+    CHECK(TransferBytesPerPixel(7u << 12) == 4);
+    CHECK(TransferBytesPerPixel((2u << 12) | 8) == 4); // texture-copy mode: generous
     Reset();
 }

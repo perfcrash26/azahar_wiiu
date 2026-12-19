@@ -139,7 +139,9 @@ void MarkGpuWrites(const Command& command) {
         const auto& p = command.display_transfer;
         const u32 width = static_cast<u32>(p.out_buffer_size) & 0xFFFF,
                   height = static_cast<u32>(p.out_buffer_size) >> 16; // u32_le: explicit (big-endian builds)
-        GpuWriteMap::Mark(pa(p.out_buffer_address), width * height * 4, "display transfer");
+        GpuWriteMap::Mark(pa(p.out_buffer_address),
+                          width * height * GpuWriteMap::TransferBytesPerPixel(static_cast<u32>(p.flags)),
+                          "display transfer");
         break;
     }
     case CommandId::TextureCopy: {
