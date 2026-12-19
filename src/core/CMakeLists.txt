@@ -28,6 +28,19 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/fastmem/window.h
     arm/dyncom/jit_ppc/options.cpp
     arm/dyncom/jit_ppc/options.h
+    arm/dyncom/jit_ppc/translate/abi.h
+    arm/dyncom/jit_ppc/translate/alu.cpp
+    arm/dyncom/jit_ppc/translate/branch.cpp
+    arm/dyncom/jit_ppc/translate/compiler.cpp
+    arm/dyncom/jit_ppc/translate/compiler.h
+    arm/dyncom/jit_ppc/translate/guest_cache.cpp
+    arm/dyncom/jit_ppc/translate/handback.cpp
+    arm/dyncom/jit_ppc/translate/load_store.cpp
+    arm/dyncom/jit_ppc/translate/memory_access.cpp
+    arm/dyncom/jit_ppc/translate/slow_paths.cpp
+    arm/dyncom/jit_ppc/translate/slow_paths.h
+    arm/dyncom/jit_ppc/translate/vfp_data.cpp
+    arm/dyncom/jit_ppc/translate/vfp_load_store.cpp
     arm/dyncom/arm_dyncom_trans.h
     arm/exclusive_monitor.cpp
     arm/exclusive_monitor.h
@@ -519,6 +532,25 @@ if (ENABLE_BUILTIN_KEYBLOB)
 endif()
 
 create_target_directory_groups(citra_core)
+
+# The ARM JIT translator (jit_ppc/translate) and regions/compile.cpp build as one translation unit:
+# the Compiler class has internal linkage there, so GCC inlines the per-family helpers into the
+# instruction entry as the former single arm_jit.cpp did (as separate units the per-region compile
+# cost rose enough to make Cemu runs 5-9 % slower). translate/compiler.h requires this grouping.
+set(AZAHAR_JIT_TRANSLATOR_SOURCES
+    arm/dyncom/jit_ppc/translate/compiler.cpp
+    arm/dyncom/jit_ppc/translate/guest_cache.cpp
+    arm/dyncom/jit_ppc/translate/alu.cpp
+    arm/dyncom/jit_ppc/translate/branch.cpp
+    arm/dyncom/jit_ppc/translate/load_store.cpp
+    arm/dyncom/jit_ppc/translate/memory_access.cpp
+    arm/dyncom/jit_ppc/translate/vfp_data.cpp
+    arm/dyncom/jit_ppc/translate/vfp_load_store.cpp
+    arm/dyncom/jit_ppc/translate/handback.cpp
+    arm/dyncom/jit_ppc/regions/compile.cpp
+)
+set_source_files_properties(${AZAHAR_JIT_TRANSLATOR_SOURCES} PROPERTIES UNITY_GROUP azahar_jit_translator)
+set_target_properties(citra_core PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
 
 target_link_libraries(citra_core PUBLIC citra_common PRIVATE audio_core network video_core)
 target_link_libraries(citra_core PRIVATE Boost::boost Boost::serialization Boost::iostreams httplib)
