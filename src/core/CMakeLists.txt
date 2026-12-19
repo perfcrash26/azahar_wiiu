@@ -26,8 +26,13 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/fastmem/sites.h
     arm/dyncom/jit_ppc/fastmem/window.cpp
     arm/dyncom/jit_ppc/fastmem/window.h
+    arm/dyncom/jit_ppc/jit_keys.cpp
     arm/dyncom/jit_ppc/options.cpp
     arm/dyncom/jit_ppc/options.h
+    arm/dyncom/jit_ppc/regions/compile.cpp
+    arm/dyncom/jit_ppc/regions/jit.cpp
+    arm/dyncom/jit_ppc/regions/linking.cpp
+    arm/dyncom/jit_ppc/regions/region_code.h
     arm/dyncom/jit_ppc/translate/abi.h
     arm/dyncom/jit_ppc/translate/alu.cpp
     arm/dyncom/jit_ppc/translate/branch.cpp
