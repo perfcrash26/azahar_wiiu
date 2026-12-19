@@ -13,6 +13,7 @@
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/vertex_loader.h"
+#include "video_core/pica/wiiu_shader_dump.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 #include "video_core/wiiu/diag/pica_diag.h"
@@ -1129,6 +1130,7 @@ void PicaCore::DrawImmediate() {
     geometry_pipeline.SubmitVertex(output);
 
     // Flush the immediate triangle.
+    WiiUShaderDump::OnDraw(regs.internal);
     rasterizer->DrawTriangles();
     immediate.current_attribute = 0;
 
@@ -1172,15 +1174,24 @@ void PicaCore::DrawArrays(bool is_indexed) {
     delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
                                 regs.internal.pipeline.triangle_topology);
 
-    // Attempt to use hardware vertex shaders if possible.
-    if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {
+    // Wii U frameskip: nothing of this frame is shown (geometry shader draws keep their state)
+    const bool skip = (skip_draws || ffwd) && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No;
+    WiiUMeas::Draw(skip);
+    if (skip)
         return;
+    PicaDiag::DrawPath(regs.internal, accelerate_draw); // Wii U diag: HWVS line
+
+    // Attempt to use hardware vertex shaders if possible.
+    if (accelerate_draw) {
+        if (rasterizer->AccelerateDrawBatch(is_indexed))
+            return;
     }
 
     // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
     LoadVertices(is_indexed);
 
     // Draw emitted triangles.
+    WiiUShaderDump::OnDraw(regs.internal);
     rasterizer->DrawTriangles();
 
     if (debug_context) {

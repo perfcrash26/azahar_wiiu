@@ -46,7 +46,10 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     pica/packed_attribute.h
     pica/vertex_loader.cpp
     pica/vertex_loader.h
+    pica/wiiu_shader_dump.cpp
+    pica/wiiu_shader_dump.h
     rasterizer_cache/framebuffer_base.h
+    rasterizer_cache/memo.h
     rasterizer_cache/pixel_format.cpp
     rasterizer_cache/pixel_format.h
     rasterizer_cache/rasterizer_cache.cpp
@@ -119,6 +122,87 @@ if (ENABLE_SOFTWARE_RENDERER)
         renderer_software/sw_texturing.h
     )
 endif()
+if (ENABLE_WIIU AND NOT CITRA_WIIU_REF)
+    target_sources(video_core PRIVATE
+        renderer_gx2/core/pipeline.cpp
+        renderer_gx2/core/rasterizer.cpp
+        renderer_gx2/core/rasterizer.h
+        renderer_gx2/core/rasterizer_unit.cpp
+        renderer_gx2/core/renderer_gx2.cpp
+        renderer_gx2/core/renderer_gx2.h
+        renderer_gx2/core/util.cpp
+        renderer_gx2/core/util.h
+        renderer_gx2/diag/displaylist.cpp
+        renderer_gx2/diag/displaylist.h
+        renderer_gx2/diag/displaylist_api.h
+        renderer_gx2/diag/draw_counters.cpp
+        renderer_gx2/diag/draw_counters.h
+        renderer_gx2/diag/draw_log.cpp
+        renderer_gx2/diag/shader_probe.cpp
+        renderer_gx2/diag/shader_probe.h
+        renderer_gx2/diag/vertex_debug.cpp
+        renderer_gx2/diag/vertex_debug.h
+        renderer_gx2/keys.cpp
+        renderer_gx2/keys.h
+        renderer_gx2/pixel/async_compile.cpp
+        renderer_gx2/pixel/async_compile.h
+        renderer_gx2/pixel/pixel_shaders.cpp
+        renderer_gx2/pixel/pixel_shaders.h
+        renderer_gx2/pixel/shader_cache.cpp
+        renderer_gx2/pixel/shader_cache.h
+        renderer_gx2/pixel/shared_shaders.cpp
+        renderer_gx2/pixel/shared_shaders.h
+        renderer_gx2/pixel/standin.cpp
+        renderer_gx2/pixel/standin.h
+        renderer_gx2/pixel/standin_ps.cpp
+        renderer_gx2/pixel/standin_ps.h
+        renderer_gx2/pixel/standin_ps.inc
+        renderer_gx2/present/display.cpp
+        renderer_gx2/present/transfer.cpp
+        renderer_gx2/texture/lut.cpp
+        renderer_gx2/texture/lut.h
+        renderer_gx2/texture/texdec.h
+        renderer_gx2/texture/texture_runtime.cpp
+        renderer_gx2/texture/texture_runtime.h
+        renderer_gx2/texture/texture_units.h
+        renderer_gx2/vertex/arrays.cpp
+        renderer_gx2/vertex/attrib_format.h
+        renderer_gx2/vertex/cpu/draw.cpp
+        renderer_gx2/vertex/cpu/path.cpp
+        renderer_gx2/vertex/draw.cpp
+        renderer_gx2/vertex/glsl/cafe_forms.cpp
+        renderer_gx2/vertex/glsl/cafe_forms.h
+        renderer_gx2/vertex/glsl/cf_split.h
+        renderer_gx2/vertex/glsl/path.cpp
+        renderer_gx2/vertex/glsl/pred_scan.h
+        renderer_gx2/vertex/gx2_direct/path.cpp
+        renderer_gx2/vertex/gx2_direct/r700/backend.cpp
+        renderer_gx2/vertex/gx2_direct/r700/backend.h
+        renderer_gx2/vertex/gx2_direct/r700/isa.h
+        renderer_gx2/vertex/gx2_direct/r700/picavs.cpp
+        renderer_gx2/vertex/gx2_direct/r700/picavs.h
+        renderer_gx2/vertex/gx2_direct/vs_direct.cpp
+        renderer_gx2/vertex/gx2_direct/vs_direct.h
+        renderer_gx2/vertex/hw_draw.h
+        renderer_gx2/vertex/hw_options.cpp
+        renderer_gx2/vertex/hw_options.h
+        renderer_gx2/vertex/hw_vertex_unit.cpp
+        renderer_gx2/vertex/inplace.h
+        renderer_gx2/vertex/path_keys.h
+        renderer_gx2/vertex/program_scan.cpp
+        renderer_gx2/vertex/program_scan.h
+        renderer_gx2/vertex/route.cpp
+        renderer_gx2/vertex/vertex_path.cpp
+        renderer_gx2/vertex/vertex_path.h
+    )
+    set(CAFEGLSL_ROOT "$ENV{CAFEGLSL_ROOT}" CACHE PATH "CafeGLSL Wii U release (the wiiu/Dockerfile image has it)")
+    if (NOT EXISTS "${CAFEGLSL_ROOT}/lib/libcafeglsl.a")
+        message(FATAL_ERROR "Set CAFEGLSL_ROOT to the CafeGLSL Wii U release (see wiiu/BUILDING-WiiU.md)")
+    endif()
+    target_include_directories(video_core PRIVATE ${CAFEGLSL_ROOT}/include)
+    target_link_libraries(video_core PRIVATE ${CAFEGLSL_ROOT}/lib/libcafeglsl.a)
+endif()
+
 if (ENABLE_OPENGL)
     target_sources(video_core PRIVATE
         renderer_opengl/frame_dumper_opengl.cpp
@@ -229,3 +313,20 @@ endif()
 if (CITRA_USE_PRECOMPILED_HEADERS)
     target_precompile_headers(video_core PRIVATE precompiled_headers.h)
 endif()
+
+# One translation unit each for the hot draw code (no LTO): vertex/hw_vertex_unit.cpp and
+# core/rasterizer_unit.cpp include these parts
+set_source_files_properties(
+    renderer_gx2/vertex/draw.cpp
+    renderer_gx2/vertex/arrays.cpp
+    renderer_gx2/vertex/route.cpp
+    renderer_gx2/vertex/program_scan.cpp
+    renderer_gx2/vertex/hw_options.cpp
+    renderer_gx2/diag/vertex_debug.cpp
+    renderer_gx2/diag/draw_counters.cpp
+    renderer_gx2/core/rasterizer.cpp
+    renderer_gx2/vertex/cpu/draw.cpp
+    renderer_gx2/present/display.cpp
+    renderer_gx2/present/transfer.cpp
+    renderer_gx2/diag/draw_log.cpp
+    PROPERTIES HEADER_FILE_ONLY ON)
