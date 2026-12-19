@@ -250,8 +250,8 @@ inline void EncodeRGB5A1(const Common::Vec4<u8>& color, u8* bytes) {
  * @param bytes Destination pointer to store encoded color
  */
 inline void EncodeRGBA4(const Common::Vec4<u8>& color, u8* bytes) {
-    const u16 data = (Convert8To4(color.r()) << 12) | (Convert8To4(color.g()) << 8) |
-                     (Convert8To4(color.b()) << 4) | Convert8To4(color.a());
+    const u16_le data = (Convert8To4(color.r()) << 12) | (Convert8To4(color.g()) << 8) |
+                        (Convert8To4(color.b()) << 4) | Convert8To4(color.a());
 
     std::memcpy(bytes, &data, sizeof(data));
 }

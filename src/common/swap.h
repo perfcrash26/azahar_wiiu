@@ -23,6 +23,7 @@
 #include <bit>
 #include <cstring>
 #include <type_traits>
+#include <fmt/format.h>
 #include "common/common_types.h"
 
 namespace Common {
@@ -44,13 +45,13 @@ namespace Common {
 #undef swap32
 #undef swap64
 #endif
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
+[[nodiscard]] constexpr u16 swap16(u16 data) noexcept {
     return __builtin_bswap16(data);
 }
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
+[[nodiscard]] constexpr u32 swap32(u32 data) noexcept {
     return __builtin_bswap32(data);
 }
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
+[[nodiscard]] constexpr u64 swap64(u64 data) noexcept {
     return __builtin_bswap64(data);
 }
 #else
@@ -103,23 +104,36 @@ struct swap_struct_t {
 protected:
     T value;
 
-    static T swap(T v) {
+    static constexpr T swap(T v) {
         return F::swap(v);
     }
 
 public:
-    T swap() const {
+    constexpr T swap() const {
         return swap(value);
     }
     swap_struct_t() = default;
-    swap_struct_t(const T& v) : value(swap(v)) {}
+    constexpr swap_struct_t(const T& v) : value(swap(v)) {}
+
+    template <class Archive>
+    void serialize(Archive& ar, const unsigned int) {
+        ar & value;
+    }
 
     template <typename S>
-    swapped_t& operator=(const S& source) {
+    constexpr swapped_t& operator=(const S& source) {
         value = swap(static_cast<T>(source));
         return *this;
     }
 
+    explicit operator bool() const {
+        return swap() != T{};
+    }
+    template <typename E>
+        requires std::is_enum_v<E>
+    explicit operator E() const {
+        return static_cast<E>(swap());
+    }
     operator s8() const {
         return static_cast<s8>(swap());
     }
@@ -167,6 +181,20 @@ public:
     template <typename S>
     swapped_t operator/(const S& i) const {
         return swap() / i;
+    }
+
+    // v % 5
+    swapped_t operator%(const swapped_t& i) const {
+        return swap() % i.swap();
+    }
+    template <typename S>
+    swapped_t operator%(const S& i) const {
+        return swap() % i;
+    }
+    template <typename S>
+    swapped_t& operator%=(const S& i) {
+        value = swap(swap() % i);
+        return *this;
     }
 
     // v * 5
@@ -360,7 +388,7 @@ public:
         return swap() << b;
     }
     template <typename S>
-    swapped_t& operator<<=(const S& b) const {
+    swapped_t& operator<<=(const S& b) {
         value = swap(swap() << b);
         return *this;
     }
@@ -370,7 +398,7 @@ public:
         return swap() >> b;
     }
     template <typename S>
-    swapped_t& operator>>=(const S& b) const {
+    swapped_t& operator>>=(const S& b) {
         value = swap(swap() >> b);
         return *this;
     }
@@ -427,38 +455,45 @@ public:
 
 // Arithmetics
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator+(const S& i, const swap_struct_t<T, F> v) {
     return i + v.swap();
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator-(const S& i, const swap_struct_t<T, F> v) {
     return i - v.swap();
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator/(const S& i, const swap_struct_t<T, F> v) {
     return i / v.swap();
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator*(const S& i, const swap_struct_t<T, F> v) {
     return i * v.swap();
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator%(const S& i, const swap_struct_t<T, F> v) {
     return i % v.swap();
 }
 
 // Arithmetics + assignments
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S& operator+=(S& i, const swap_struct_t<T, F> v) {
     i += v.swap();
     return i;
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S& operator-=(S& i, const swap_struct_t<T, F> v) {
     i -= v.swap();
     return i;
@@ -466,58 +501,66 @@ S& operator-=(S& i, const swap_struct_t<T, F> v) {
 
 // Logical
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator&(const S& i, const swap_struct_t<T, F> v) {
     return i & v.swap();
 }
 
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 S operator&(const swap_struct_t<T, F> v, const S& i) {
     return static_cast<S>(v.swap() & i);
 }
 
 // Comparaison
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator<(const S& p, const swap_struct_t<T, F> v) {
     return p < v.swap();
 }
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator>(const S& p, const swap_struct_t<T, F> v) {
     return p > v.swap();
 }
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator<=(const S& p, const swap_struct_t<T, F> v) {
     return p <= v.swap();
 }
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator>=(const S& p, const swap_struct_t<T, F> v) {
     return p >= v.swap();
 }
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator!=(const S& p, const swap_struct_t<T, F> v) {
     return p != v.swap();
 }
 template <typename S, typename T, typename F>
+    requires std::is_arithmetic_v<S>
 bool operator==(const S& p, const swap_struct_t<T, F> v) {
     return p == v.swap();
 }
 
 template <typename T>
 struct swap_64_t {
-    static T swap(T x) {
+    static constexpr T swap(T x) {
         return static_cast<T>(Common::swap64(x));
     }
 };
 
 template <typename T>
 struct swap_32_t {
-    static T swap(T x) {
+    static constexpr T swap(T x) {
         return static_cast<T>(Common::swap32(x));
     }
 };
 
 template <typename T>
 struct swap_16_t {
-    static T swap(T x) {
+    static constexpr T swap(T x) {
         return static_cast<T>(Common::swap16(x));
     }
 };
@@ -543,33 +586,46 @@ struct swap_enum_t {
 
 public:
     swap_enum_t() = default;
-    swap_enum_t(const T& v) : value(swap(v)) {}
+    constexpr swap_enum_t(const T& v) : value(swap(v)) {}
 
-    swap_enum_t& operator=(const T& v) {
+    template <class Archive>
+    void serialize(Archive& ar, const unsigned int) {
+        ar & value;
+    }
+
+    constexpr swap_enum_t& operator=(const T& v) {
         value = swap(v);
         return *this;
     }
 
-    operator T() const {
+    constexpr operator T() const {
         return swap(value);
     }
 
-    explicit operator base() const {
-        return static_cast<base>(swap(value));
+    template <typename I>
+        requires std::is_integral_v<I>
+    explicit operator I() const {
+        return static_cast<I>(swap(value));
     }
 
 protected:
-    T value{};
+    T value;
     // clang-format off
+    struct swap_8_t {
+        static constexpr base swap(base x) {
+            return x;
+        }
+    };
     using swap_t = std::conditional_t<
+        sizeof(base) == 1, swap_8_t, std::conditional_t<
         std::is_same_v<base, u16>, swap_16_t<u16>, std::conditional_t<
         std::is_same_v<base, s16>, swap_16_t<s16>, std::conditional_t<
         std::is_same_v<base, u32>, swap_32_t<u32>, std::conditional_t<
         std::is_same_v<base, s32>, swap_32_t<s32>, std::conditional_t<
         std::is_same_v<base, u64>, swap_64_t<u64>, std::conditional_t<
-        std::is_same_v<base, s64>, swap_64_t<s64>, void>>>>>>;
+        std::is_same_v<base, s64>, swap_64_t<s64>, void>>>>>>>;
     // clang-format on
-    static T swap(T x) {
+    static constexpr T swap(T x) {
         return static_cast<T>(swap_t::swap(static_cast<base>(x)));
     }
 };
@@ -678,3 +734,21 @@ using enum_be = std::enable_if_t<std::is_enum_v<T>, typename AddEndian<T, BETag>
 
 using float_be = AddEndian<float, BETag>::type;
 using double_be = AddEndian<double, BETag>::type;
+
+// Swapped types only exist on hosts of the other endianness, so format them as their native value
+template <typename T, typename F>
+struct fmt::formatter<swap_struct_t<T, F>> : fmt::formatter<T> {
+    template <typename FormatContext>
+    auto format(const swap_struct_t<T, F>& value, FormatContext& ctx) const {
+        return fmt::formatter<T>::format(static_cast<T>(value), ctx);
+    }
+};
+
+template <typename T>
+struct fmt::formatter<swap_enum_t<T>> : fmt::formatter<std::underlying_type_t<T>> {
+    template <typename FormatContext>
+    auto format(const swap_enum_t<T>& value, FormatContext& ctx) const {
+        return fmt::formatter<std::underlying_type_t<T>>::format(
+            static_cast<std::underlying_type_t<T>>(static_cast<T>(value)), ctx);
+    }
+};
