@@ -3,6 +3,7 @@
 // Refer to the license.txt file included.
 
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
+#include "video_core/shader/generator/glsl_shadow_lookup.h"
 
 namespace Pica::Shader::Generator::GLSL {
 
@@ -13,6 +14,8 @@ using ProcTexFilter = TexturingRegs::ProcTexFilter;
 using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
 
 constexpr static std::size_t RESERVE_SIZE = 8 * 1024 * 1024;
+
+bool g_shadow_lit = false;
 
 enum class Semantic : u32 {
     Position,
@@ -823,7 +826,7 @@ void FragmentModule::WriteFog() {
     // Generate clamped fog factor from LUT for given fog index
     out += "float fog_i = clamp(floor(fog_index), 0.0, 127.0);\n"
            "float fog_f = fog_index - fog_i;\n"
-           "vec2 fog_lut_entry = texelFetch(texture_buffer_lut_lf, int(fog_i) + "
+           "vec2 fog_lut_entry = lut_fetch(texture_buffer_lut_lf, int(fog_i) + "
            "fog_lut_offset).rg;\n"
            "float fog_factor = fog_lut_entry.r + fog_lut_entry.g * fog_f;\n"
            "fog_factor = clamp(fog_factor, 0.0, 1.0);\n";
@@ -1053,7 +1056,7 @@ float ProcTexLookupLUT(int offset, float coord) {
     float index_i = clamp(floor(coord), 0.0, 127.0);
     float index_f = coord - index_i; // fract() cannot be used here because 128.0 needs to be
                                      // extracted as index_i = 127.0 and index_f = 1.0
-    vec2 entry = texelFetch(texture_buffer_lut_rg, int(index_i) + offset).rg;
+    vec2 entry = lut_fetch(texture_buffer_lut_rg, int(index_i) + offset).rg;
     return clamp(entry.r + entry.g * index_f, 0.0, 1.0);
 }
     )";
@@ -1114,16 +1117,16 @@ float ProcTexNoiseCoef(vec2 x) {
     case ProcTexFilter::LinearMipmapNearest:
         out += "int lut_index_i = int(lut_coord) + lut_offset;\n";
         out += "float lut_index_f = fract(lut_coord);\n";
-        out += "return texelFetch(texture_buffer_lut_rgba, lut_index_i + "
+        out += "return lut_fetch(texture_buffer_lut_rgba, lut_index_i + "
                "proctex_lut_offset) + "
                "lut_index_f * "
-               "texelFetch(texture_buffer_lut_rgba, lut_index_i + proctex_diff_lut_offset);\n";
+               "lut_fetch(texture_buffer_lut_rgba, lut_index_i + proctex_diff_lut_offset);\n";
         break;
     case ProcTexFilter::Nearest:
     case ProcTexFilter::NearestMipmapLinear:
     case ProcTexFilter::NearestMipmapNearest:
         out += "lut_coord += float(lut_offset);\n";
-        out += "return texelFetch(texture_buffer_lut_rgba, int(round(lut_coord)) + "
+        out += "return lut_fetch(texture_buffer_lut_rgba, int(round(lut_coord)) + "
                "proctex_lut_offset);\n";
         break;
     }
@@ -1294,7 +1297,8 @@ void FragmentModule::DefineBindingsVK() {
     out += FSUniformBlockDef;
     out += "layout(set = 0, binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
     out += "layout(set = 0, binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
-    out += "layout(set = 0, binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n\n";
+    out += "layout(set = 0, binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n";
+    out += "#define lut_fetch(lut, i) texelFetch(lut, i)\n\n";
 
     // Texture samplers
     const auto texture_type = config.texture.texture0_type.Value();
@@ -1325,12 +1329,31 @@ void FragmentModule::DefineBindingsVK() {
     }
 }
 
+std::string FragmentModule::SampleTexture2D(u32 unit, std::string_view coord) const {
+    if (profile.use_hardware_texture_lod) {
+        // Let the GPU pick the level; the derivative-based getLod misbehaves under CafeGLSL
+        return fmt::format("return texture(tex{0}, {1}, tex_lod_bias[{0}]);", unit, coord);
+    }
+    return fmt::format("return textureLod(tex{0}, {1}, getLod({1} * vec2(textureSize(tex{0}, 0))) "
+                       "+ tex_lod_bias[{0}]);",
+                       unit, coord);
+}
+
 void FragmentModule::DefineBindingsGL() {
     // Uniform and texture buffers
     out += FSUniformBlockDef;
-    out += "layout(binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
-    out += "layout(binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
-    out += "layout(binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n\n";
+    if (profile.has_lut_textures_2d) {
+        // LUTs live in 1024-wide 2D textures for GPUs without texture buffers (Wii U GX2)
+        out += "layout(binding = 3) uniform sampler2D texture_buffer_lut_lf;\n";
+        out += "layout(binding = 4) uniform sampler2D texture_buffer_lut_rg;\n";
+        out += "layout(binding = 5) uniform sampler2D texture_buffer_lut_rgba;\n";
+        out += "#define lut_fetch(lut, i) texelFetch(lut, ivec2((i) & 1023, (i) >> 10), 0)\n\n";
+    } else {
+        out += "layout(binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
+        out += "layout(binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
+        out += "layout(binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n";
+        out += "#define lut_fetch(lut, i) texelFetch(lut, i)\n\n";
+    }
 
     // Texture samplers
     const auto texture_type = config.texture.texture0_type.Value();
@@ -1349,7 +1372,7 @@ void FragmentModule::DefineBindingsGL() {
     }
 
     // Shadow textures
-    if (texture_type == TextureType::Shadow2D || texture_type == TextureType::ShadowCube) {
+    if (ShadowLookupFor(texture_type, g_shadow_lit) == ShadowLookup::ImageUnits) {
         static constexpr std::array postfixes = {"px", "nx", "py", "ny", "pz", "nz"};
         for (u32 i = 0; i < postfixes.size(); i++) {
             out += fmt::format(
@@ -1402,7 +1425,7 @@ void FragmentModule::DefineLightingHelpers() {
 
     out += R"(
 float LookupLightingLUT(int lut_index, int index, float delta) {
-    vec2 entry = texelFetch(texture_buffer_lut_lf, lighting_lut_offset[lut_index >> 2][lut_index & 3] + index).rg;
+    vec2 entry = lut_fetch(texture_buffer_lut_lf, lighting_lut_offset[lut_index >> 2][lut_index & 3] + index).rg;
     return entry.r + entry.g * delta;
 }
 
@@ -1451,8 +1474,12 @@ uint UpdateShadow(uint pixel, uint d, uint s) {
 )";
     }
 
-    if (config.texture.texture0_type == TexturingRegs::TextureConfig::Shadow2D ||
-        config.texture.texture0_type == TexturingRegs::TextureConfig::ShadowCube) {
+    const ShadowLookup shadow = ShadowLookupFor(config.texture.texture0_type.Value(), g_shadow_lit);
+    if (shadow == ShadowLookup::Lit) {
+        // No image units: every lookup is "not in shadow", as outside the shadow map
+        out += "\nvec4 shadowTexture(vec2 uv, float w) { return vec4(1.0); }\n"
+               "vec4 shadowTextureCube(vec2 uv, float w) { return vec4(1.0); }\n";
+    } else if (shadow == ShadowLookup::ImageUnits) {
         out += R"(
 float CompareShadow(uint pixel, uint z) {
     uvec2 p = DecodeShadow(pixel);
@@ -1709,8 +1736,7 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
     case 0:
         switch (config.texture.texture0_type) {
         case TexturingRegs::TextureConfig::Texture2D:
-            out += "return textureLod(tex0, texcoord0, getLod(texcoord0 * "
-                   "vec2(textureSize(tex0, 0))) + tex_lod_bias[0]);";
+            out += SampleTexture2D(0, "texcoord0");
             break;
         case TexturingRegs::TextureConfig::Projection2D:
             // TODO (wwylele): find the exact LOD formula for projection texture
@@ -1734,16 +1760,13 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
         }
         break;
     case 1:
-        out += "return textureLod(tex1, texcoord1, getLod(texcoord1 * vec2(textureSize(tex1, "
-               "0))) + tex_lod_bias[1]);";
+        out += SampleTexture2D(1, "texcoord1");
         break;
     case 2:
         if (config.texture.texture2_use_coord1) {
-            out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
-                   "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
+            out += SampleTexture2D(2, "texcoord1");
         } else {
-            out += "return textureLod(tex2, texcoord2, getLod(texcoord2 * "
-                   "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
+            out += SampleTexture2D(2, "texcoord2");
         }
         break;
     case 3:
