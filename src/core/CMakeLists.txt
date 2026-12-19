@@ -14,8 +14,18 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_thumb.h
     arm/dyncom/arm_dyncom_trans.cpp
     arm/dyncom/jit_ppc/arm_jit.h
+    arm/dyncom/jit_ppc/diag/dispstat.cpp
+    arm/dyncom/jit_ppc/diag/dup_report.cpp
+    arm/dyncom/jit_ppc/diag/fp_exact_test.cpp
+    arm/dyncom/jit_ppc/diag/guest_funcs.cpp
     arm/dyncom/jit_ppc/diag/hooks.h
     arm/dyncom/jit_ppc/diag/jit_diag.h
+    arm/dyncom/jit_ppc/diag/region_dump.cpp
+    arm/dyncom/jit_ppc/diag/stats_report.cpp
+    arm/dyncom/jit_ppc/diag/thread_time.cpp
+    arm/dyncom/jit_ppc/diag/thread_time.h
+    arm/dyncom/jit_ppc/diag/trace.cpp
+    arm/dyncom/jit_ppc/diag/window_report.cpp
     arm/dyncom/jit_ppc/dyncom_bridge.h
     arm/dyncom/jit_ppc/emitter/code_memory.cpp
     arm/dyncom/jit_ppc/emitter/code_memory.h
