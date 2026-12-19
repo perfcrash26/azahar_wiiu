@@ -1,0 +1,5 @@
+# Pokemon OR boot probe: A at 250 (English), 330, 410, 490 (confirm / SD dialogs)
+250 press A 4
+330 press A 4
+410 press A 4
+490 press A 4

@@ -1,0 +1,6 @@
+# OoT3D from state oot3d-13600 (Link's house, under control): Circle Pad walk to the right, left, up, down
+13660 stick 80 0 60
+13760 stick -80 0 90
+13880 stick 0 80 60
+13960 stick 0 -80 90
+14080 stick 60 60 60

@@ -1,0 +1,3 @@
+30 log hello from the script
+60 press A 5
+120 exit

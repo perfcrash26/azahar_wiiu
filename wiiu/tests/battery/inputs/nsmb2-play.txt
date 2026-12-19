@@ -1,0 +1,160 @@
+# NSMB2 gameplay (PC-verified from boot, fsdelay=0): first-run dialogs, Solo Play, file 1, A through the
+# intro, World 1 map, right onto 1-1 and in; run right jumping every 32 frames (dies at the first Goombas
+# around 4650 and 5650, re-enters from the map). Gameplay in 1-1 at about 4300-4650 and 5300-5650.
+# battery: frames=6100;seconds=1200;fsdelay=0;hash=600,1200,2400,3600,4300,4400,4500,4600,5400,5500,5600,6100
+60 touch 157 204 4
+100 touch 157 204 4
+140 touch 157 204 4
+180 touch 157 204 4
+220 touch 157 204 4
+260 touch 157 204 4
+300 touch 157 204 4
+340 touch 157 204 4
+380 touch 157 204 4
+420 touch 157 204 4
+460 touch 157 204 4
+500 touch 157 204 4
+540 touch 157 204 4
+580 touch 157 204 4
+620 touch 157 204 4
+660 touch 157 204 4
+700 touch 157 204 4
+740 touch 157 204 4
+790 touch 160 62 4
+900 press A 4
+940 press A 4
+980 press A 4
+1020 press A 4
+1060 press A 4
+1100 press A 4
+1140 press A 4
+1180 press A 4
+1220 press A 4
+1260 press A 4
+1300 press A 4
+1340 press A 4
+1380 press A 4
+1420 press A 4
+1460 press A 4
+1500 press A 4
+1540 press A 4
+1580 press A 4
+1620 press A 4
+1660 press A 4
+1700 press A 4
+1740 press A 4
+1780 press A 4
+1820 press A 4
+1860 press A 4
+1900 press A 4
+1940 press A 4
+1980 press A 4
+2020 press A 4
+2060 press A 4
+2100 press A 4
+2140 press A 4
+2180 press A 4
+2220 press A 4
+2260 press A 4
+2300 press A 4
+2340 press A 4
+2380 press A 4
+2420 press A 4
+2460 press A 4
+2500 press A 4
+2540 press A 4
+2580 press A 4
+2620 press A 4
+2660 press A 4
+2700 press A 4
+2740 press A 4
+2780 press A 4
+2820 press A 4
+2860 press A 4
+2900 press A 4
+2940 press A 4
+2980 press A 4
+3020 press A 4
+3060 press A 4
+3100 press A 4
+3140 press A 4
+3180 press A 4
+3220 press A 4
+3260 press A 4
+3300 press A 4
+3340 press A 4
+3380 press A 4
+3420 press A 4
+3460 press A 4
+3500 press A 4
+3540 press A 4
+3580 press A 4
+3880 press RIGHT 12
+3940 press A 4
+3990 press A 4
+4150 press RIGHT 2000
+4150 press Y 2000
+4200 press B 20
+4232 press B 20
+4264 press B 20
+4296 press B 20
+4328 press B 20
+4360 press B 20
+4392 press B 20
+4424 press B 20
+4456 press B 20
+4488 press B 20
+4520 press B 20
+4552 press B 20
+4584 press B 20
+4616 press B 20
+4648 press B 20
+4680 press B 20
+4712 press B 20
+4744 press B 20
+4776 press B 20
+4808 press B 20
+4840 press B 20
+4872 press B 20
+4904 press B 20
+4936 press B 20
+4968 press B 20
+5000 press B 20
+5032 press B 20
+5064 press B 20
+5096 press B 20
+5128 press B 20
+5160 press B 20
+5192 press B 20
+5224 press B 20
+5256 press B 20
+5288 press B 20
+5320 press B 20
+5352 press B 20
+5384 press B 20
+5416 press B 20
+5448 press B 20
+5480 press B 20
+5512 press B 20
+5544 press B 20
+5576 press B 20
+5608 press B 20
+5640 press B 20
+5672 press B 20
+5704 press B 20
+5736 press B 20
+5768 press B 20
+5800 press B 20
+5832 press B 20
+5864 press B 20
+5896 press B 20
+5928 press B 20
+5960 press B 20
+5992 press B 20
+6024 press B 20
+6056 press B 20
+6088 press B 20
+4900 press A 4
+5000 press A 4
+5600 press A 4
+5700 press A 4

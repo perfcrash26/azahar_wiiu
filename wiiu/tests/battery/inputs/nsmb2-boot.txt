@@ -1,0 +1,58 @@
+# NSMB2: tap Next on the first-run dialogs
+60 touch 157 204 4
+100 touch 157 204 4
+140 touch 157 204 4
+180 touch 157 204 4
+220 touch 157 204 4
+260 touch 157 204 4
+300 touch 157 204 4
+340 touch 157 204 4
+380 touch 157 204 4
+420 touch 157 204 4
+460 touch 157 204 4
+500 touch 157 204 4
+540 touch 157 204 4
+580 touch 157 204 4
+620 touch 157 204 4
+660 touch 157 204 4
+700 touch 157 204 4
+740 touch 157 204 4
+780 touch 157 204 4
+820 touch 157 204 4
+860 touch 157 204 4
+900 touch 157 204 4
+940 touch 157 204 4
+980 touch 157 204 4
+1020 touch 157 204 4
+1060 touch 157 204 4
+1100 touch 157 204 4
+1140 touch 157 204 4
+1180 touch 157 204 4
+1220 touch 157 204 4
+1260 touch 157 204 4
+1300 touch 157 204 4
+1340 touch 157 204 4
+1380 touch 157 204 4
+1420 touch 157 204 4
+1460 touch 157 204 4
+1500 touch 157 204 4
+300 log progress
+600 log progress
+900 log progress
+1200 log progress
+1500 log progress
+1800 log progress
+2100 log progress
+2400 log progress
+2700 log progress
+3000 log progress
+3300 log progress
+3600 log progress
+3900 log progress
+4200 log progress
+4500 log progress
+4800 log progress
+5100 log progress
+5400 log progress
+5700 log progress
+6000 log progress

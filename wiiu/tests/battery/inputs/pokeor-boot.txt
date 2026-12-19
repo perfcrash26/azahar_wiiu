@@ -1,0 +1,67 @@
+# Omega Ruby: press A (English, then on)
+300 press A 4
+360 press A 4
+420 press A 4
+480 press A 4
+540 press A 4
+600 press A 4
+660 press A 4
+720 press A 4
+780 press A 4
+840 press A 4
+900 press A 4
+960 press A 4
+1020 press A 4
+1080 press A 4
+1140 press A 4
+1200 press A 4
+1260 press A 4
+1320 press A 4
+1380 press A 4
+1440 press A 4
+1500 press A 4
+1560 press A 4
+1620 press A 4
+1680 press A 4
+1740 press A 4
+1800 press A 4
+1860 press A 4
+1920 press A 4
+1980 press A 4
+2040 press A 4
+2100 press A 4
+2160 press A 4
+2220 press A 4
+2280 press A 4
+2340 press A 4
+2400 press A 4
+2460 press A 4
+2520 press A 4
+2580 press A 4
+2640 press A 4
+2700 press A 4
+2760 press A 4
+2820 press A 4
+2880 press A 4
+2940 press A 4
+3000 press A 4
+300 log progress
+600 log progress
+900 log progress
+1200 log progress
+1500 log progress
+1800 log progress
+2100 log progress
+2400 log progress
+2700 log progress
+3000 log progress
+3300 log progress
+3600 log progress
+3900 log progress
+4200 log progress
+4500 log progress
+4800 log progress
+5100 log progress
+5400 log progress
+5700 log progress
+6000 log progress

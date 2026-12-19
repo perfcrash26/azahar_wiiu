@@ -1,0 +1,3 @@
+# Pokemon OR boot to the intro: A at 250 (English), 330 (Begin game); nothing after (an A skips the intro). Do not touch the pad during the run.
+250 press A 4
+330 press A 4

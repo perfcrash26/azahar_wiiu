@@ -1,0 +1,46 @@
+# MK7 gameplay: boot (no-Mii OK), Single Player > Grand Prix > 50cc > Mario > kart > Mushroom Cup,
+# race on Toad Circuit from about frame 1940 holding A (accelerate). PC-verified path.
+# battery: frames=2700;seconds=900;hash=440,600,1200,1800,1940,2100,2400,2700
+60 touch 158 202 4
+100 touch 158 202 4
+140 touch 158 202 4
+180 touch 158 202 4
+220 touch 158 202 4
+260 touch 158 202 4
+300 touch 158 202 4
+340 touch 158 202 4
+380 touch 158 202 4
+420 touch 158 202 4
+300 log progress
+470 press A 4
+520 press A 4
+570 press A 4
+620 press A 4
+670 press A 4
+720 press A 4
+770 press A 4
+820 press A 4
+870 press A 4
+920 press A 4
+970 press A 4
+1020 press A 4
+1070 press A 4
+1120 press A 4
+1170 press A 4
+1220 press A 4
+1270 press A 4
+1320 press A 4
+1370 press A 4
+1420 press A 4
+1470 press A 4
+1520 press A 4
+1570 press A 4
+1620 press A 4
+1670 press A 4
+1720 press A 4
+1770 press A 4
+1820 press A 4
+1870 press A 4
+1920 press A 4
+1970 press A 4
+1990 press A 1200

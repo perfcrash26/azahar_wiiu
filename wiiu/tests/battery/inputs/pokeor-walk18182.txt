@@ -1,0 +1,18 @@
+# Pokemon OR from the gameplay state poke_or-18182 (user's Exp3 hotkey save at the start of gameplay): walk with the d-pad
+# (left, up, right, down, 40 frames each) so the overworld scrolls; no A (no dialogs). cd1 runs to 18900.
+18220 press LEFT 40
+18270 press UP 40
+18320 press RIGHT 40
+18370 press DOWN 40
+18420 press LEFT 40
+18470 press UP 40
+18520 press RIGHT 40
+18570 press DOWN 40
+18620 press LEFT 40
+18670 press UP 40
+18720 press RIGHT 40
+18770 press DOWN 40
+18820 press LEFT 40
+18870 press UP 40
+18920 press RIGHT 40
+18970 press DOWN 40

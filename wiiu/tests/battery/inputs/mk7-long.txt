@@ -1,0 +1,206 @@
+# MK7 long play (gd5, 2026-12-13): mk7-play.txt to 1990 (Toad Circuit race start), then to 14000: accelerate (A 280 of
+# every 300 frames, gaps = A taps for menus after the race), steer LEFT / RIGHT 24 frames alternating every 150 frames,
+# item (L) every 420 frames. Census / shcfg run, not verified.
+60 touch 158 202 4
+100 touch 158 202 4
+140 touch 158 202 4
+180 touch 158 202 4
+220 touch 158 202 4
+260 touch 158 202 4
+300 touch 158 202 4
+300 log progress
+340 touch 158 202 4
+380 touch 158 202 4
+420 touch 158 202 4
+470 press A 4
+520 press A 4
+570 press A 4
+620 press A 4
+670 press A 4
+720 press A 4
+770 press A 4
+820 press A 4
+870 press A 4
+920 press A 4
+970 press A 4
+1020 press A 4
+1070 press A 4
+1120 press A 4
+1170 press A 4
+1220 press A 4
+1270 press A 4
+1320 press A 4
+1370 press A 4
+1420 press A 4
+1470 press A 4
+1520 press A 4
+1570 press A 4
+1620 press A 4
+1670 press A 4
+1720 press A 4
+1770 press A 4
+1820 press A 4
+1870 press A 4
+1920 press A 4
+1970 press A 4
+1990 press A 280
+2050 press LEFT 24
+2200 press RIGHT 24
+2290 press A 280
+2350 press LEFT 24
+2400 press L 6
+2500 press RIGHT 24
+2590 press A 280
+2650 press LEFT 24
+2800 press RIGHT 24
+2820 press L 6
+2890 press A 280
+2950 press LEFT 24
+3000 log progress
+3100 press RIGHT 24
+3190 press A 280
+3240 press L 6
+3250 press LEFT 24
+3400 press RIGHT 24
+3490 press A 280
+3550 press LEFT 24
+3660 press L 6
+3700 press RIGHT 24
+3790 press A 280
+3850 press LEFT 24
+4000 press RIGHT 24
+4000 log progress
+4080 press L 6
+4090 press A 280
+4150 press LEFT 24
+4300 press RIGHT 24
+4390 press A 280
+4450 press LEFT 24
+4500 press L 6
+4600 press RIGHT 24
+4690 press A 280
+4750 press LEFT 24
+4900 press RIGHT 24
+4920 press L 6
+4990 press A 280
+5000 log progress
+5050 press LEFT 24
+5200 press RIGHT 24
+5290 press A 280
+5340 press L 6
+5350 press LEFT 24
+5500 press RIGHT 24
+5590 press A 280
+5650 press LEFT 24
+5760 press L 6
+5800 press RIGHT 24
+5890 press A 280
+5950 press LEFT 24
+6000 log progress
+6100 press RIGHT 24
+6180 press L 6
+6190 press A 280
+6250 press LEFT 24
+6400 press RIGHT 24
+6490 press A 280
+6550 press LEFT 24
+6600 press L 6
+6700 press RIGHT 24
+6790 press A 280
+6850 press LEFT 24
+7000 press RIGHT 24
+7000 log progress
+7020 press L 6
+7090 press A 280
+7150 press LEFT 24
+7300 press RIGHT 24
+7390 press A 280
+7440 press L 6
+7450 press LEFT 24
+7600 press RIGHT 24
+7690 press A 280
+7750 press LEFT 24
+7860 press L 6
+7900 press RIGHT 24
+7990 press A 280
+8000 log progress
+8050 press LEFT 24
+8200 press RIGHT 24
+8280 press L 6
+8290 press A 280
+8350 press LEFT 24
+8500 press RIGHT 24
+8590 press A 280
+8650 press LEFT 24
+8700 press L 6
+8800 press RIGHT 24
+8890 press A 280
+8950 press LEFT 24
+9000 log progress
+9100 press RIGHT 24
+9120 press L 6
+9190 press A 280
+9250 press LEFT 24
+9400 press RIGHT 24
+9490 press A 280
+9540 press L 6
+9550 press LEFT 24
+9700 press RIGHT 24
+9790 press A 280
+9850 press LEFT 24
+9960 press L 6
+10000 press RIGHT 24
+10000 log progress
+10090 press A 280
+10150 press LEFT 24
+10300 press RIGHT 24
+10380 press L 6
+10390 press A 280
+10450 press LEFT 24
+10600 press RIGHT 24
+10690 press A 280
+10750 press LEFT 24
+10800 press L 6
+10900 press RIGHT 24
+10990 press A 280
+11000 log progress
+11050 press LEFT 24
+11200 press RIGHT 24
+11220 press L 6
+11290 press A 280
+11350 press LEFT 24
+11500 press RIGHT 24
+11590 press A 280
+11640 press L 6
+11650 press LEFT 24
+11800 press RIGHT 24
+11890 press A 280
+11950 press LEFT 24
+12000 log progress
+12060 press L 6
+12100 press RIGHT 24
+12190 press A 280
+12250 press LEFT 24
+12400 press RIGHT 24
+12480 press L 6
+12490 press A 280
+12550 press LEFT 24
+12700 press RIGHT 24
+12790 press A 280
+12850 press LEFT 24
+12900 press L 6
+13000 press RIGHT 24
+13000 log progress
+13090 press A 280
+13150 press LEFT 24
+13300 press RIGHT 24
+13320 press L 6
+13390 press A 280
+13450 press LEFT 24
+13600 press RIGHT 24
+13690 press A 280
+13740 press L 6
+13750 press LEFT 24
+13900 press RIGHT 24
+13990 press A 280
+14000 log progress

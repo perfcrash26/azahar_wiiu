@@ -1,0 +1,144 @@
+# Pokemon OR long play (gd5, 2026-12-13): pokeor-walk18182.txt to 18970, then to 30000 longer walks (LEFT 120, UP 160,
+# RIGHT 200, DOWN 160, then the mirror), every 1500 frames X (menu) and B B to close, every 2000 frames A (talk / read) and
+# B x4. Census / shcfg run, not verified.
+18220 press LEFT 40
+18270 press UP 40
+18320 press RIGHT 40
+18370 press DOWN 40
+18420 press LEFT 40
+18470 press UP 40
+18520 press RIGHT 40
+18570 press DOWN 40
+18620 press LEFT 40
+18670 press UP 40
+18720 press RIGHT 40
+18770 press DOWN 40
+18820 press LEFT 40
+18870 press UP 40
+18920 press RIGHT 40
+18970 press DOWN 40
+19020 press LEFT 120
+19150 press UP 160
+19320 press RIGHT 200
+19500 press X 6
+19530 press DOWN 160
+19590 press B 6
+19650 press B 6
+19700 press RIGHT 120
+19830 press DOWN 160
+20000 press LEFT 200
+20000 log progress
+20210 press UP 160
+20250 press A 6
+20310 press B 6
+20370 press B 6
+20380 press LEFT 120
+20430 press B 6
+20490 press B 6
+20510 press UP 160
+20680 press RIGHT 200
+20890 press DOWN 160
+21000 press X 6
+21000 log progress
+21060 press RIGHT 120
+21090 press B 6
+21150 press B 6
+21190 press DOWN 160
+21360 press LEFT 200
+21570 press UP 160
+21740 press LEFT 120
+21870 press UP 160
+22000 log progress
+22040 press RIGHT 200
+22250 press DOWN 160
+22250 press A 6
+22310 press B 6
+22370 press B 6
+22420 press RIGHT 120
+22430 press B 6
+22490 press B 6
+22500 press X 6
+22550 press DOWN 160
+22590 press B 6
+22650 press B 6
+22720 press LEFT 200
+22930 press UP 160
+23000 log progress
+23100 press LEFT 120
+23230 press UP 160
+23400 press RIGHT 200
+23610 press DOWN 160
+23780 press RIGHT 120
+23910 press DOWN 160
+24000 press X 6
+24000 log progress
+24080 press LEFT 200
+24090 press B 6
+24150 press B 6
+24250 press A 6
+24290 press UP 160
+24310 press B 6
+24370 press B 6
+24430 press B 6
+24460 press LEFT 120
+24490 press B 6
+24590 press UP 160
+24760 press RIGHT 200
+24970 press DOWN 160
+25000 log progress
+25140 press RIGHT 120
+25270 press DOWN 160
+25440 press LEFT 200
+25500 press X 6
+25590 press B 6
+25650 press UP 160
+25650 press B 6
+25820 press LEFT 120
+25950 press UP 160
+26000 log progress
+26120 press RIGHT 200
+26250 press A 6
+26310 press B 6
+26330 press DOWN 160
+26370 press B 6
+26430 press B 6
+26490 press B 6
+26500 press RIGHT 120
+26630 press DOWN 160
+26800 press LEFT 200
+27000 press X 6
+27000 log progress
+27010 press UP 160
+27090 press B 6
+27150 press B 6
+27180 press LEFT 120
+27310 press UP 160
+27480 press RIGHT 200
+27690 press DOWN 160
+27860 press RIGHT 120
+27990 press DOWN 160
+28000 log progress
+28160 press LEFT 200
+28250 press A 6
+28310 press B 6
+28370 press UP 160
+28370 press B 6
+28430 press B 6
+28490 press B 6
+28500 press X 6
+28540 press LEFT 120
+28590 press B 6
+28650 press B 6
+28670 press UP 160
+28840 press RIGHT 200
+29000 log progress
+29050 press DOWN 160
+29220 press RIGHT 120
+29350 press DOWN 160
+29520 press LEFT 200
+29730 press UP 160
+29900 press LEFT 120
+30000 log progress
+30030 press UP 160
+30200 press RIGHT 200
+30410 press DOWN 160
