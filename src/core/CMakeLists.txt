@@ -543,6 +543,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     tracer/recorder.cpp
     tracer/recorder.h
 )
+include(wiiu/sources.cmake)
 
 if (ENABLE_BUILTIN_KEYBLOB)
     target_sources(citra_core PRIVATE hw/default_keys.h)

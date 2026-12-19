@@ -99,6 +99,7 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     video_core.cpp
     video_core.h
 )
+include(wiiu/sources.cmake)
 
 if (ENABLE_SOFTWARE_RENDERER)
     target_sources(video_core PRIVATE

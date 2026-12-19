@@ -9,6 +9,8 @@
 #include <boost/serialization/access.hpp>
 
 #include "core/hle/service/gsp/gsp_interrupt.h"
+#include "video_core/wiiu/diag/gpu_diag.h"   // Wii U: P3CALLS, xferlog
+#include "video_core/wiiu/frame_hooks.h" // Wii U: present_ticks, SetVBlankHook, frameskip
 
 namespace Service::GSP {
 struct Command;
@@ -28,6 +30,10 @@ union ColorFill;
 
 namespace Frontend {
 class EmuWindow;
+}
+
+namespace Kernel {
+class Process;
 }
 
 namespace VideoCore {
@@ -84,6 +90,11 @@ public:
     /// Returns an immutable reference to the PICA GPU.
     [[nodiscard]] const Pica::PicaCore& PicaCore() const;
 
+    /// D6: the rasterizer's PicaCore (the draw thread's), and the one for the calling thread
+    /// (the decode instance on the decode thread, else the draw thread's)
+    Pica::PicaCore& DrawPica();
+    Pica::PicaCore& ExecPica();
+
     /// Returns a mutable reference to the GSP command debugger.
     [[nodiscard]] GraphicsDebugger& Debugger();
 
@@ -100,6 +111,8 @@ public:
     void ReleaseRenderer();
 
 private:
+    void ExecuteOn(const Service::GSP::Command& command, Kernel::Process& process);
+
     void SubmitCmdList(u32 index);
 
     // Interrupt index must be 0 or 1 to signal the relative PSC interrupt.
@@ -117,6 +130,7 @@ private:
 
 private:
     friend class RightEyeDisabler;
+    friend class IrqPredictor;
     struct Impl;
     std::unique_ptr<Impl> impl;
 

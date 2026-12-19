@@ -18,6 +18,9 @@
 #include "video_core/pica/regs_lcd.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/pica/shader_unit.h"
+#include "video_core/wiiu/diag/pica_diag.h"            // Wii U: listrep
+#include "video_core/wiiu/gpu_thread/fs_memo_rules.h"  // Wii U: pipedirty
+#include "video_core/wiiu/gpu_thread/preloaded_lists.h" // Wii U: predictirq
 
 namespace Memory {
 class MemorySystem;
@@ -28,9 +31,14 @@ class RasterizerInterface;
 }
 
 namespace Pica {
+/// Wii U GX2 display lists: called at the end of every processed PICA command list (GPU thread)
+extern void (*g_list_end_hook)();
 
 class DebugContext;
 class ShaderEngine;
+
+/// predictirq check: the GPU thread's PicaCore counts behind its last P3D (written there only)
+inline u64 g_last_irq_counts = 0;
 
 class DelayGenerator {
 private:
@@ -87,7 +95,11 @@ public:
         triangle_count += triangles;
     }
 
+    /// predictirq check: commands << 32 | triangles behind this generator's last delay
+    u64 last_counts = 0;
+
     u64 CalculateAndResetDelay() {
+        last_counts = (static_cast<u64>(command_count) << 32) | static_cast<u32>(triangle_count);
         float result = command_count * nanoseconds_per_command;
 
         result += (1.f - culled_triangle_threshold) * triangle_count * nanoseconds_per_triangle;
@@ -117,7 +129,32 @@ public:
     explicit PicaCore(Memory::MemorySystem& memory, std::shared_ptr<DebugContext> debug_context_);
     ~PicaCore();
 
+    // Wii U frameskip (wiiu/frame_hooks.cpp): skip_draws = this game frame is not shown (its
+    // draws count for GPU timing only); ffwd = battery fast-forward, no draws at all
+    bool skip_draws = false, shown_frame_skipped = false, ffwd = false;
+    u32 frameskip = 0, game_frames = 0;
+
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
+
+    /// Wii U D6 (d6=1, wiiu/gpu_thread/pica_d6.cpp): this instance only decodes command lists; draws
+    /// and special register writes go to the draw thread's instance as packets (GpuThread::D6*)
+    bool d6_decode = false;
+    std::array<u64, 2> d6_gs_mirror{}; ///< decode instance: GS uniforms copied from VS ones
+    void D6ApplyReg(u32 id, u32 value) {
+        const u32 old = regs.internal.reg_array[id];
+        regs.internal.reg_array[id] = value;
+        if (value != old && InFsMemo(id))
+            fs_memo_dirty = true;
+        dirty_regs.Set(id);
+    }
+    void D6RunSpecial(u32 id, u32 value);
+    void D6RunSpecialBatch(u32 id, const u32* values, u32 count);
+    void D6RunDraw(bool is_indexed);
+    bool D6ForwardBatch(u32 id, const u32* values, u32 count); ///< decode: true = not run here
+    void D6Forward(u32 id, u32 value);
+    void D6Draw(bool is_indexed);
+    void D6ApplyUniform(u32 which, u32 index, const void* value);
+    void D6ApplyLut(u32 table, const u32* words);
 
     void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
 
@@ -129,6 +166,13 @@ private:
     void HandleSpecialRegBatch(u32 id, const u32* values, u32 count);
 
     void HandleSpecialReg(u32 id, u32 value, bool& stop_requested);
+    // (split for length: the GS / VS units' registers and the LUT data ports)
+    void HandleGsReg(u32 id, u32 value);
+    void HandleVsReg(u32 id, u32 value);
+    void HandleLutReg(u32 id, u32 value);
+    void HandleGsRegBatch(u32 id, const u32* values, u32 count);
+    void HandleVsRegBatch(u32 id, const u32* values, u32 count);
+    void HandleLutRegBatch(u32 id, const u32* values, u32 count);
 
     void WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 mask,
                                bool& stop_requested);
@@ -370,6 +414,11 @@ public:
     RegsLcd regs_lcd{};
     Regs regs{};
     DirtyRegs dirty_regs{};
+    bool fs_memo_dirty = true; ///< Wii U pipedirty (wiiu/gpu_thread/fs_memo_rules.h)
+    static constexpr auto& FsMemoRanges = VideoCore::FsMemo::Ranges;
+    static constexpr bool InFsMemo(u32 r) {
+        return VideoCore::FsMemo::In(r);
+    }
     GeometryShaderUnit gs_unit;
     ShaderSetup vs_setup;
     ShaderSetup gs_setup;
@@ -380,6 +429,7 @@ public:
     ImmediateModeState immediate{};
 
     DelayGenerator delay_generator{};
+    VideoCore::PreloadedLists preloaded; ///< Wii U predictirq: the lists as queued
 
 private:
     friend class boost::serialization::access;
@@ -401,6 +451,7 @@ private:
         ar & cmd_list;
         if (Archive::is_loading::value) {
             dirty_regs.SetAllDirty();
+            fs_memo_dirty = true;
         }
     }
 

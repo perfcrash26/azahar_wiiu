@@ -160,6 +160,8 @@ public:
     u32 entry_point{};
     const void* cached_shader{};
     bool uniforms_dirty = true;
+    // Float uniforms changed since the GX2 backend last converted them (bit per register)
+    std::array<u64, 2> f_dirty{~u64{0}, ~u64{0}};
 
     // bool requires_fixup = false;
     // bool has_fixup = false;
@@ -197,6 +199,7 @@ private:
         // ar & has_fixup;
         if (Archive::is_loading::value) {
             uniforms_dirty = true;
+            f_dirty = {~u64{0}, ~u64{0}};
         }
     }
 };

@@ -4,6 +4,7 @@
 
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -12,6 +13,7 @@
 #include "common/common_types.h"
 #include "common/memory_ref.h"
 #include "common/swap.h"
+#include "core/wiiu/pagemarks/trap_log.h" // Wii U: dspjoinlog, page retries
 
 namespace Kernel {
 class Process;
@@ -92,6 +94,11 @@ struct PageTable {
 
         const MemoryRef& Ref(std::size_t idx) {
             return refs[idx];
+        }
+
+        /// dspasync trap: sets only the raw pointer (refs keeps the mapping); nullptr traps
+        void SetRaw(std::size_t idx, u8* value) {
+            raw[idx] = value;
         }
 
     private:
@@ -660,11 +667,25 @@ public:
      */
     void RasterizerMarkRegionCached(PAddr start, u32 size, bool cached);
 
+    // Wii U page marks (details: core/wiiu/pagemarks/page_marks.h)
+    /// vtxguard: queued item seq will read the range on the GPU thread; true = "hot" (copy it now)
+    bool GuardGpuRead(PAddr start, u32 size, u32 seq);
+    bool GuardWritten(PAddr start, u32 size);   ///< vtxguard: the CPU wrote a page while guarded
+    void GuardInPlace(PAddr start, u32 size);   ///< inplacewait: GX2 reads the range in place
+    u32 GuardGeneration(PAddr start, u32 size); ///< vtxguard: changes when a page may be written
+    u32 GuardEpoch() const;                     ///< vtxguard: changes on every unmark or remap
+    /// fcramwait: every page of this FCRAM range is cached by the rasterizer now
+    bool RasterizerCachesAll(PAddr start, u32 size) const;
+    void DspTrap(bool on); ///< dspasync: DSP shared memory takes the slow path, which joins
+    void SetDspJoin(void (*join)(void*), void* ctx);
+
     /// For a rasterizer-accessible PAddr, gets a list of all possible VAddr
     std::vector<VAddr> PhysicalToVirtualAddressForRasterizer(PAddr addr);
 
     /// Gets a pointer to the memory region beginning at the specified physical address.
     u8* GetPhysicalPointer(PAddr address);
+    /// As above for a range read through one pointer (vtxguard: a copy must hold all of it)
+    u8* GetPhysicalPointer(PAddr address, u32 size);
 
     /// Returns a reference to the memory region beginning at the specified physical address
     MemoryRef GetPhysicalRef(PAddr address);
@@ -753,7 +774,10 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl;
 
-    PhysMemRegionInfo phys_mem_region_info_cache{};
+    // Read from several threads at once (software rasterizer workers, the P3 GPU thread), so
+    // the per-region infos never change after construction and the cache is only a pointer
+    std::array<PhysMemRegionInfo, 4> phys_regions{};
+    std::atomic<const PhysMemRegionInfo*> phys_region_last{nullptr};
 
     friend class boost::serialization::access;
     template <class Archive>

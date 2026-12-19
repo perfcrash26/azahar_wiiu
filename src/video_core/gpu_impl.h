@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
+
 #include "common/archives.h"
 #include "common/microprofile.h"
 #include "core/core.h"
@@ -29,6 +31,7 @@ struct GPU::Impl {
     Memory::MemorySystem& memory;
     std::shared_ptr<Pica::DebugContext> debug_context;
     Pica::PicaCore pica;
+    Pica::PicaCore pica_draw; // D6: the draw thread's instance (the rasterizer's); else unused
     GraphicsDebugger gpu_debugger;
     std::unique_ptr<RendererBase> renderer;
     RasterizerInterface* rasterizer;
@@ -40,7 +43,9 @@ struct GPU::Impl {
                   Frontend::EmuWindow* secondary_window)
         : timing{system.CoreTiming()}, system{system}, memory{system.Memory()},
           debug_context{Pica::g_debug_context}, pica{memory, debug_context},
-          renderer{VideoCore::CreateRenderer(emu_window, secondary_window, pica, system)},
+          pica_draw{memory, debug_context},
+          renderer{VideoCore::CreateRenderer(emu_window, secondary_window,
+                                             GpuThread::g_d6 ? pica_draw : pica, system)},
           rasterizer{renderer->Rasterizer()},
           sw_blitter{std::make_unique<SwRenderer::SwBlitter>(memory, rasterizer)} {}
     ~Impl() = default;

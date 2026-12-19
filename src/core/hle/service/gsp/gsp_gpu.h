@@ -31,6 +31,11 @@ class SharedMemory;
 } // namespace Kernel
 
 namespace Service::GSP {
+/// irqdelay=N (pa32, bet G slack sweep): extra microseconds (as ns) before each P3D interrupt is delivered
+extern u64 g_irq_extra_ns;
+/// irqdelayi=N (cpudata E21): N guest instructions (ARM11 cycles) before each non-VBlank interrupt
+extern u64 g_irq_extra_cycles;
+
 
 struct FrameBufferInfo {
     static constexpr u32 PIXEL_FORMAT_MASK = 0x7;
