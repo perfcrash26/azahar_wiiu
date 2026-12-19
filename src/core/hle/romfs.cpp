@@ -48,9 +48,12 @@ struct FileMetadata {
 static_assert(sizeof(FileMetadata) == 0x20, "FileMetadata has incorrect size");
 
 static bool MatchName(const u8* buffer, u32 name_length, const std::u16string& name) {
-    std::vector<char16_t> name_buffer(name_length / sizeof(char16_t));
-    std::memcpy(name_buffer.data(), buffer, name_length);
-    return name == std::u16string(name_buffer.begin(), name_buffer.end());
+    // Names are stored as UTF-16LE
+    std::u16string stored(name_length / sizeof(char16_t), u'\0');
+    for (std::size_t i = 0; i < stored.size(); i++) {
+        stored[i] = static_cast<char16_t>(buffer[2 * i] | (buffer[2 * i + 1] << 8));
+    }
+    return name == stored;
 }
 
 RomFSFile::RomFSFile(const u8* data, u64 length) : data(data), length(length) {}

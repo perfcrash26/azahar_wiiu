@@ -6,14 +6,16 @@
 
 #include <array>
 #include <cstddef>
+#include <string>
 #include "common/common_types.h"
+#include "common/swap.h"
 
 namespace FileSys {
 
 // Structure of a directory entry, from http://3dbrew.org/wiki/FSDir:Read#Entry_format
 const std::size_t FILENAME_LENGTH = 0x20C / 2;
 struct Entry {
-    char16_t filename[FILENAME_LENGTH]; // Entry name (UTF-16, null-terminated)
+    u16_le filename[FILENAME_LENGTH]; // Entry name (UTF-16LE, null-terminated)
     std::array<char, 9> short_name; // 8.3 file name ('longfilename' -> 'LONGFI~1', null-terminated)
     char unknown1;                  // unknown (observed values: 0x0A, 0x70, 0xFD)
     std::array<char, 4>
@@ -24,7 +26,15 @@ struct Entry {
     char is_hidden;    // hidden flag
     char is_archive;   // archive flag
     char is_read_only; // read-only flag
-    u64 file_size;     // file size (for files only)
+    u64_le file_size;  // file size (for files only)
+
+    /// The name in host byte order
+    std::u16string Name() const {
+        std::u16string name;
+        for (std::size_t i = 0; i < FILENAME_LENGTH && filename[i] != 0; i++)
+            name.push_back(static_cast<char16_t>(static_cast<u16>(filename[i])));
+        return name;
+    }
 };
 static_assert(sizeof(Entry) == 0x228, "Directory Entry struct isn't exactly 0x228 bytes long!");
 static_assert(offsetof(Entry, short_name) == 0x20C, "Wrong offset for short_name in Entry.");

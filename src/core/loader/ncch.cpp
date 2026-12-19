@@ -38,11 +38,11 @@ static constexpr u64 UPDATE_TID_HIGH = 0x0004000e00000000;
 static constexpr u64 DLP_CHILD_TID_HIGH = 0x0004000100000000;
 
 FileType AppLoader_NCCH::IdentifyType(FileUtil::IOFileBase* in_file) {
-    u32 magic{};
+    u32_le magic{};
 
     auto file = FileSys::NCCHContainer::AutoOpenNCCHNCSD(in_file);
 
-    if (file->ReadAtArray<u32>(&magic, 1, 0x100)) {
+    if (file->ReadAtArray<u32_le>(&magic, 1, 0x100)) {
         if (FileUtil::MakeMagic('N', 'C', 'S', 'D') == magic)
             return FileType::CCI;
 
@@ -126,7 +126,7 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
         return ResultStatus::ErrorNotLoaded;
 
     std::vector<u8> code;
-    u64_le program_id;
+    u64 program_id;
     if (ResultStatus::Success == ReadCode(code) &&
         ResultStatus::Success == ReadProgramId(program_id)) {
         if (IsGbaVirtualConsole(code)) {
@@ -285,7 +285,7 @@ bool AppLoader_NCCH::IsGbaVirtualConsole(std::span<const u8> code) {
 }
 
 ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
-    u64_le ncch_program_id;
+    u64 ncch_program_id;
 
     if (is_loaded)
         return ResultStatus::ErrorAlreadyLoaded;

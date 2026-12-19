@@ -150,7 +150,7 @@ ResultStatus Apploader_Artic::LoadExec(std::shared_ptr<Kernel::Process>& process
         return ResultStatus::ErrorNotLoaded;
 
     std::vector<u8> code;
-    u64_le program_id;
+    u64 program_id;
     if (ResultStatus::Success == ReadCode(code) &&
         ResultStatus::Success == ReadProgramId(program_id)) {
         return LoadExecImpl(process, program_id, program_exheader, code);
@@ -387,7 +387,7 @@ void Apploader_Artic::EnsureClientConnected() {
 }
 
 ResultStatus Apploader_Artic::Load(std::shared_ptr<Kernel::Process>& process) {
-    u64_le ncch_program_id;
+    u64 ncch_program_id;
 
     if (is_loaded)
         return ResultStatus::ErrorAlreadyLoaded;

@@ -257,14 +257,14 @@ std::vector<NsDataEntry> OnlineService::GetNsDataEntries() {
         if (current_file.is_directory || current_file.file_size < boss_header_length) {
             LOG_WARNING(Service_BOSS,
                         "SpotPass extdata contains directory or file is too short: '{}'",
-                        Common::UTF16ToUTF8(current_file.filename));
+                        Common::UTF16ToUTF8(current_file.Name()));
             continue;
         }
 
         FileSys::Mode mode{};
         mode.read_flag.Assign(1);
 
-        NsDataEntry entry{.filename = Common::UTF16ToUTF8(current_file.filename)};
+        NsDataEntry entry{.filename = Common::UTF16ToUTF8(current_file.Name())};
         auto file_result = boss_archive->OpenFile("/" + entry.filename, mode);
         if (!file_result.Succeeded()) {
             LOG_WARNING(Service_BOSS, "Opening SpotPass file failed.");

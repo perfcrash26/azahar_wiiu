@@ -219,7 +219,7 @@ const TitleMetadata& CIAContainer::GetTitleMetadata() const {
     return cia_tmd;
 }
 
-std::array<u64, 0x30>& CIAContainer::GetDependencies() {
+std::array<u64_le, 0x30>& CIAContainer::GetDependencies() {
     return cia_metadata.dependencies;
 }
 

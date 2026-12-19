@@ -35,7 +35,7 @@ ResultVal<std::tuple<MediaType, u64>> ParsePath(const Path& path, T program_id_r
         return ResultInvalidPath;
     }
 
-    const u32* data = reinterpret_cast<const u32*>(vec_data.data());
+    const u32_le* data = reinterpret_cast<const u32_le*>(vec_data.data());
     auto media_type = static_cast<MediaType>(data[0]);
 
     if (media_type != MediaType::SDMC && media_type != MediaType::GameCard) {
@@ -50,12 +50,12 @@ ResultVal<std::tuple<MediaType, u64>> ParsePath(const Path& path, T program_id_r
 
 ResultVal<std::tuple<MediaType, u64>> ParsePathPermitted(const Path& path) {
     return ParsePath(path,
-                     [](const u32* data) -> u64 { return (data[1] << 8) | 0x0004000000000000ULL; });
+                     [](const u32_le* data) -> u64 { return (static_cast<u32>(data[1]) << 8) | 0x0004000000000000ULL; });
 }
 
 ResultVal<std::tuple<MediaType, u64>> ParsePathGeneral(const Path& path) {
     return ParsePath(
-        path, [](const u32* data) -> u64 { return data[1] | (static_cast<u64>(data[2]) << 32); });
+        path, [](const u32_le* data) -> u64 { return u64{data[1]} | (static_cast<u64>(data[2]) << 32); });
 }
 
 } // namespace

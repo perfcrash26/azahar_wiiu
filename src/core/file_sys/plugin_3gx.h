@@ -90,14 +90,14 @@ private:
         u32_le description_msg_offset;
         union {
             u32_le raw;
-            BitField<0, 1, u32_le> embedded_exe_func;
-            BitField<1, 1, u32_le> embedded_swap_func;
-            BitField<2, 2, u32_le> memory_region_size;
-            BitField<4, 2, u32_le> compatibility;
-            BitField<6, 1, u32_le> events_self_managed;
-            BitField<7, 1, u32_le> swap_not_needed;
-            BitField<8, 1, u32_le> use_private_memory;
-            BitField<9, 1, u32_le> allow_homebrew_load;
+            BitFieldLE<0, 1, u32> embedded_exe_func;
+            BitFieldLE<1, 1, u32> embedded_swap_func;
+            BitFieldLE<2, 2, u32> memory_region_size;
+            BitFieldLE<4, 2, u32> compatibility;
+            BitFieldLE<6, 1, u32> events_self_managed;
+            BitFieldLE<7, 1, u32> swap_not_needed;
+            BitFieldLE<8, 1, u32> use_private_memory;
+            BitFieldLE<9, 1, u32> allow_homebrew_load;
         } flags;
         u32_le exe_load_checksum;
         u32_le builtin_load_exe_args[4];

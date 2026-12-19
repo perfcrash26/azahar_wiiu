@@ -73,20 +73,20 @@ enum class SpecialContentType : u8 {
 typedef u64 ArchiveHandle;
 
 struct ArchiveResource {
-    u32 sector_size_in_bytes;
-    u32 cluster_size_in_bytes;
-    u32 partition_capacity_in_clusters;
-    u32 free_space_in_clusters;
+    u32_le sector_size_in_bytes;
+    u32_le cluster_size_in_bytes;
+    u32_le partition_capacity_in_clusters;
+    u32_le free_space_in_clusters;
 };
 static_assert(sizeof(ArchiveResource) == 0x10, "ArchiveResource has incorrect size");
 
 struct ExtSaveDataInfo {
     u8 media_type;
     u8 unknown;
-    u16 reserved1;
-    u32 save_id_low;
-    u32 save_id_high;
-    u32 reserved2;
+    u16_le reserved1;
+    u32_le save_id_low;
+    u32_le save_id_high;
+    u32_le reserved2;
 };
 static_assert(sizeof(ExtSaveDataInfo) == 0x10, "ExtSaveDataInfo struct has incorrect size");
 static_assert(std::is_trivial<ExtSaveDataInfo>(), "ExtSaveDataInfo should be trivial");

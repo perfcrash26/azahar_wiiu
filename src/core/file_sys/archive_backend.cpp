@@ -26,8 +26,10 @@ Path::Path(LowPathType type, std::vector<u8> data) : type(type) {
     }
 
     case LowPathType::Wchar: {
-        u16str.resize(data.size() / 2 - 1); // Data is always null-terminated.
-        std::memcpy(u16str.data(), data.data(), u16str.size() * sizeof(char16_t));
+        u16str.resize(data.size() / 2 - 1); // Data is always null-terminated, UTF-16LE.
+        for (std::size_t i = 0; i < u16str.size(); i++) {
+            u16str[i] = static_cast<char16_t>(data[2 * i] | (data[2 * i + 1] << 8));
+        }
         break;
     }
 
@@ -104,8 +106,9 @@ std::vector<u8> Path::AsBinary() const {
         // use two u8 for each character of u16str
         std::vector<u8> to_return(u16str.size() * 2);
         for (std::size_t i = 0; i < u16str.size(); ++i) {
-            u16 tmp_char = u16str.at(i);
-            *reinterpret_cast<u16*>(to_return.data() + i * 2) = tmp_char;
+            const u16 tmp_char = u16str.at(i);
+            to_return[i * 2] = static_cast<u8>(tmp_char);
+            to_return[i * 2 + 1] = static_cast<u8>(tmp_char >> 8);
         }
         return to_return;
     }

@@ -32,7 +32,14 @@ ResultVal<std::size_t> DiskFile::Write(const u64 offset, const std::size_t lengt
     if (!mode.write_flag)
         return ResultInvalidOpenFlags;
 
+#ifdef __WIIU__
+    // wut can't seek past the end of a file (FSASetPosFile fails) and the write would land at the
+    // old position: grow the file with zeros up to the offset first
+    if (!file->Seek(offset, SEEK_SET) && file->Resize(offset))
+        file->Seek(offset, SEEK_SET);
+#else
     file->Seek(offset, SEEK_SET);
+#endif
     std::size_t written = file->WriteBytes(buffer, length);
     if (flush)
         file->Flush();
@@ -76,11 +83,12 @@ u32 DiskDirectory::Read(const u32 count, Entry* entries) {
 
         LOG_TRACE(Service_FS, "File {}: size={} dir={}", filename, file.size, file.isDirectory);
 
-        std::fill(std::begin(entry.filename), std::end(entry.filename), u'\0');
+        std::fill(std::begin(entry.filename), std::end(entry.filename), u16_le{0});
 
         const std::size_t copy_length = std::min(filename_utf16.size(), FILENAME_LENGTH - 1);
         for (std::size_t j = 0; j < copy_length; ++j) {
-            entry.filename[j] = filename_utf16[j];
+            // Little-endian in the entry on every host (the guest reads it as is)
+            entry.filename[j] = static_cast<u16>(filename_utf16[j]);
         }
 
         FileUtil::SplitFilename83(filename, entry.short_name, entry.extension);

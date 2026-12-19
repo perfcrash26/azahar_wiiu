@@ -22,8 +22,8 @@ namespace FileSys {
 
 std::string GetSystemSaveDataPath(std::string_view mount_point, const Path& path) {
     const std::vector<u8> vec_data = path.AsBinary();
-    u32 save_low;
-    u32 save_high;
+    u32_le save_low;
+    u32_le save_high;
     std::memcpy(&save_low, &vec_data[4], sizeof(u32));
     std::memcpy(&save_high, &vec_data[0], sizeof(u32));
     return fmt::format("{}{:08X}/{:08X}/", mount_point, save_low, save_high);
@@ -85,8 +85,8 @@ Result ArchiveFactory_SystemSaveData::Format(const Path& path,
                                              u64 program_id, u32 directory_buckets,
                                              u32 file_buckets) {
     const std::vector<u8> vec_data = path.AsBinary();
-    u32 save_low;
-    u32 save_high;
+    u32_le save_low;
+    u32_le save_high;
     std::memcpy(&save_low, &vec_data[4], sizeof(u32));
     std::memcpy(&save_high, &vec_data[0], sizeof(u32));
     return FormatAsSysData(save_high, save_low, format_info.total_size, 0x1000,

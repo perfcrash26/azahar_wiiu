@@ -22,8 +22,8 @@ namespace Service::FS {
 class ArchiveManager;
 
 struct ProgramInfo {
-    u64 program_id;
-    MediaType media_type;
+    u64_le program_id;
+    enum_le<MediaType> media_type;
     INSERT_PADDING_BYTES(4);
 };
 static_assert(sizeof(ProgramInfo) == 0x10, "ProgramInfo struct has incorrect size");

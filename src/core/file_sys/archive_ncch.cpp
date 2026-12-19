@@ -51,7 +51,7 @@ static_assert(sizeof(NCCHFilePath) == 0x14, "NCCHFilePath has wrong size!");
 Path MakeNCCHArchivePath(u64 tid, Service::FS::MediaType media_type) {
     NCCHArchivePath path;
     path.tid = static_cast<u64_le>(tid);
-    path.media_type = static_cast<u32_le>(media_type);
+    path.media_type = static_cast<u32>(media_type);
     path.unknown = 0;
     std::vector<u8> archive(sizeof(path));
     std::memcpy(archive.data(), &path, sizeof(path));
@@ -332,7 +332,7 @@ ResultVal<std::unique_ptr<ArchiveBackend>> ArchiveFactory_NCCH::Open(const Path&
     std::memcpy(&open_path, binary.data(), sizeof(NCCHArchivePath));
 
     return std::make_unique<NCCHArchive>(
-        open_path.tid, static_cast<Service::FS::MediaType>(open_path.media_type & 0xFF));
+        open_path.tid, static_cast<Service::FS::MediaType>(static_cast<u32>(open_path.media_type) & 0xFF));
 }
 
 Result ArchiveFactory_NCCH::Format(const Path& path, const FileSys::ArchiveFormatInfo& format_info,
