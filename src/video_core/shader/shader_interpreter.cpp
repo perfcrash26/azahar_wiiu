@@ -12,6 +12,7 @@
 #include "common/common_types.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
+#include "common/wiiu_perf.h"
 #include "common/vector_math.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/pica/shader_unit.h"
@@ -741,18 +742,23 @@ void InterpreterEngine::SetupBatch(ShaderSetup& setup, unsigned int entry_point)
     ASSERT(entry_point < MAX_PROGRAM_CODE_LENGTH);
     setup.DoProgramCodeFixup();
     setup.entry_point = entry_point;
+    decoded.Setup(setup); // Wii U: the decoded program (wiiu/vsh/decoded_interpreter.h)
 }
 
 MICROPROFILE_DEFINE(GPU_Shader, "GPU", "Shader", MP_RGB(50, 50, 240));
 
 void InterpreterEngine::Run(const ShaderSetup& setup, ShaderUnit& state) const {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::VertexShader);
 
     MICROPROFILE_SCOPE(GPU_Shader);
 
+    if (setup.cached_shader) [[likely]] { // Wii U: decoded once per program
+        Decoded::Run(setup, state);
+        return;
+    }
     DebugData<false> dummy_debug_data;
     RunInterpreter(setup, state, dummy_debug_data, setup.entry_point);
 }
-
 DebugData<true> InterpreterEngine::ProduceDebugInfo(const ShaderSetup& setup,
                                                     const AttributeBuffer& input,
                                                     const ShaderRegs& config) const {

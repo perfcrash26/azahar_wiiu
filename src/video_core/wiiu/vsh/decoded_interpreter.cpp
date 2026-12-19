@@ -1,0 +1,619 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <vector>
+#include <nihstro/shader_bytecode.h>
+#include "common/assert.h"
+#include "common/hash.h"
+#include "common/logging/log.h"
+#include "common/vector_math.h"
+#include "video_core/pica/shader_setup.h"
+#include "video_core/pica/shader_unit.h"
+#include "video_core/pica_types.h"
+#include "video_core/wiiu/vsh/decoded_interpreter.h"
+
+using nihstro::Instruction;
+using nihstro::OpCode;
+using nihstro::RegisterType;
+using nihstro::SourceRegister;
+using nihstro::SwizzlePattern;
+
+namespace Pica::Shader {
+
+bool g_decoded_interpreter = true;
+
+namespace Decoded {
+namespace {
+
+enum : u8 { KindArith, KindMad, KindOther };
+enum : u8 { SrcInput, SrcTemp, SrcUniform };
+enum : u8 { DestOutput, DestTemp, DestDummy };
+
+struct DecodedSrc {
+    u8 kind, index, addr, neg;
+    u8 sel[4];
+};
+
+struct DecodedInstr {
+    Instruction instr;
+    u8 kind;
+    OpCode::Id op; // EffectiveOpCode for arithmetic / MAD
+    u8 dest_kind, dest_index;
+    u8 mask; // bit i: component i written
+    DecodedSrc src[3];
+};
+
+DecodedSrc DecodeSrc(const SourceRegister& reg, int addr, bool neg, const SwizzlePattern& sw, int which) {
+    DecodedSrc s{};
+    const RegisterType type = reg.GetRegisterType();
+    s.kind = type == RegisterType::Input ? SrcInput : type == RegisterType::Temporary ? SrcTemp : SrcUniform;
+    s.index = static_cast<u8>(reg.GetIndex());
+    s.addr = static_cast<u8>(addr);
+    s.neg = neg;
+    if (which == 0) {
+        s.sel[0] = (u8)sw.src1_selector_0.Value(); s.sel[1] = (u8)sw.src1_selector_1.Value();
+        s.sel[2] = (u8)sw.src1_selector_2.Value(); s.sel[3] = (u8)sw.src1_selector_3.Value();
+    } else if (which == 1) {
+        s.sel[0] = (u8)sw.src2_selector_0.Value(); s.sel[1] = (u8)sw.src2_selector_1.Value();
+        s.sel[2] = (u8)sw.src2_selector_2.Value(); s.sel[3] = (u8)sw.src2_selector_3.Value();
+    } else {
+        s.sel[0] = (u8)sw.src3_selector_0.Value(); s.sel[1] = (u8)sw.src3_selector_1.Value();
+        s.sel[2] = (u8)sw.src3_selector_2.Value(); s.sel[3] = (u8)sw.src3_selector_3.Value();
+    }
+    return s;
+}
+
+template <typename Dest>
+void DecodeDest(DecodedInstr& d, Dest dest, const SwizzlePattern& sw) {
+    d.dest_kind = dest.Value() < 0x10 ? DestOutput : dest.Value() < 0x20 ? DestTemp : DestDummy;
+    d.dest_index = d.dest_kind == DestDummy ? 0 : static_cast<u8>(dest.Value().GetIndex());
+    d.mask = 0;
+    for (int i = 0; i < 4; i++)
+        d.mask |= sw.DestComponentEnabled(i) ? (1u << i) : 0;
+}
+
+DecodedInstr Decode(u32 hex, const SwizzleData& swizzle_data) {
+    DecodedInstr d{};
+    d.instr.hex = hex;
+    const Instruction instr = d.instr;
+    switch (instr.opcode.Value().GetInfo().type) {
+    case OpCode::Type::Arithmetic: {
+        d.kind = KindArith;
+        d.op = instr.opcode.Value().EffectiveOpCode();
+        const SwizzlePattern sw = {swizzle_data[instr.common.operand_desc_id]};
+        const bool inv = 0 != (instr.opcode.Value().GetInfo().subtype & OpCode::Info::SrcInversed);
+        d.src[0] = DecodeSrc(instr.common.GetSrc1(inv), !inv * instr.common.address_register_index,
+                             sw.negate_src1.Value() != 0, sw, 0);
+        d.src[1] = DecodeSrc(instr.common.GetSrc2(inv), inv * instr.common.address_register_index,
+                             sw.negate_src2.Value() != 0, sw, 1);
+        DecodeDest(d, instr.common.dest, sw);
+        break;
+    }
+    case OpCode::Type::MultiplyAdd: {
+        d.op = instr.opcode.Value().EffectiveOpCode();
+        if (d.op != OpCode::Id::MAD && d.op != OpCode::Id::MADI) {
+            d.kind = KindOther;
+            break;
+        }
+        d.kind = KindMad;
+        const SwizzlePattern sw = {swizzle_data[instr.mad.operand_desc_id]};
+        const bool inv = d.op == OpCode::Id::MADI;
+        d.src[0] = DecodeSrc(instr.mad.GetSrc1(inv), 0, sw.negate_src1.Value() != 0, sw, 0);
+        d.src[1] = DecodeSrc(instr.mad.GetSrc2(inv), !inv * instr.mad.address_register_index,
+                             sw.negate_src2.Value() != 0, sw, 1);
+        d.src[2] = DecodeSrc(instr.mad.GetSrc3(inv), inv * instr.mad.address_register_index,
+                             sw.negate_src3.Value() != 0, sw, 2);
+        DecodeDest(d, instr.mad.dest, sw);
+        break;
+    }
+    default:
+        d.kind = KindOther;
+        break;
+    }
+    return d;
+}
+
+// boost::circular_buffer semantics (a push to a full buffer drops the oldest entry), no heap
+template <typename T, u32 N>
+struct Ring {
+    T buf[N];
+    u32 start = 0, count = 0;
+    bool empty() const {
+        return count == 0;
+    }
+    u32 size() const {
+        return count;
+    }
+    T& back() {
+        return buf[(start + count - 1) % N];
+    }
+    void push_back(const T& v) {
+        if (count == N) {
+            buf[start] = v;
+            start = (start + 1) % N;
+        } else {
+            buf[(start + count) % N] = v;
+            count++;
+        }
+    }
+    void pop_back() {
+        count--;
+    }
+};
+
+// As the upstream interpreter's stacks
+struct IfStackElement {
+    u32 else_address;
+    u32 end_address;
+};
+
+struct CallStackElement {
+    u32 end_address;
+    u32 return_address;
+};
+
+struct LoopStackElement {
+    u32 entry_address;
+    u32 end_address;
+    u8 loop_downcounter;
+    u8 address_increment;
+    u8 previous_aL;
+};
+
+f24 dummy_vec4_float24_zeros[4] = {f24::Zero(), f24::Zero(), f24::Zero(), f24::Zero()};
+f24 dummy_vec4_float24_ones[4] = {f24::One(), f24::One(), f24::One(), f24::One()};
+
+#define AZAHAR_HOT [[gnu::always_inline]] inline
+
+} // namespace
+
+struct Program {
+    std::vector<DecodedInstr> code; // program_code[0, biggest_program_size)
+    const SwizzleData* swizzle = nullptr;
+};
+
+namespace {
+
+/// One Run: the shader unit, the flow-control stacks and the program counter
+struct Machine {
+    const ShaderSetup& setup;
+    ShaderUnit& state;
+    const Program& program;
+    u32 program_counter;
+    Ring<IfStackElement, 8> if_stack;
+    Ring<CallStackElement, 4> call_stack;
+    Ring<LoopStackElement, 4> loop_stack;
+    bool should_stop = false;
+    bool is_break = false;
+
+    // ---- flow control ----
+
+    AZAHAR_HOT void DoIf(Instruction instr, bool condition) {
+        if (condition) {
+            if_stack.push_back({
+                .else_address = instr.flow_control.dest_offset,
+                .end_address = instr.flow_control.dest_offset + instr.flow_control.num_instructions,
+            });
+        } else {
+            program_counter = instr.flow_control.dest_offset - 1;
+        }
+    }
+    AZAHAR_HOT void DoCall(Instruction instr) {
+        call_stack.push_back({
+            .end_address = instr.flow_control.dest_offset + instr.flow_control.num_instructions,
+            .return_address = program_counter + 1,
+        });
+        program_counter = instr.flow_control.dest_offset - 1;
+    }
+    AZAHAR_HOT void DoLoop(Instruction instr, const Common::Vec4<u8>& loop_param) {
+        const u8 previous_aL = static_cast<u8>(state.address_registers[2]);
+        loop_stack.push_back({
+            .entry_address = program_counter + 1,
+            .end_address = instr.flow_control.dest_offset + 1,
+            .loop_downcounter = loop_param.x,
+            .address_increment = loop_param.z,
+            .previous_aL = previous_aL,
+        });
+        state.address_registers[2] = loop_param.y;
+    }
+    AZAHAR_HOT bool EvaluateCondition(Instruction::FlowControlType flow_control) const {
+        using Op = Instruction::FlowControlType::Op;
+        bool result_x = flow_control.refx.Value() == state.conditional_code[0];
+        bool result_y = flow_control.refy.Value() == state.conditional_code[1];
+        switch (flow_control.op) {
+        case Op::Or:
+            return result_x || result_y;
+        case Op::And:
+            return result_x && result_y;
+        case Op::JustX:
+            return result_x;
+        case Op::JustY:
+            return result_y;
+        default:
+            UNREACHABLE();
+            return false;
+        }
+    }
+
+    // ---- operands ----
+
+    AZAHAR_HOT const f24* Lookup(const DecodedSrc& s) const {
+        switch (s.kind) {
+        case SrcInput:
+            return &state.input[s.index].x;
+        case SrcTemp:
+            return &state.temporary[s.index].x;
+        default: {
+            int index = s.index;
+            if (s.addr != 0) {
+                int offset = state.address_registers[s.addr - 1];
+                if (offset < std::numeric_limits<s8>::min() ||
+                    offset > std::numeric_limits<s8>::max()) [[unlikely]] {
+                    offset = 0;
+                }
+                index = (index + offset) & 0x7F;
+                if (index >= 96) [[unlikely]] {
+                    return dummy_vec4_float24_ones;
+                }
+            }
+            return &setup.uniforms.f[index].x;
+        }
+        }
+    }
+    AZAHAR_HOT void Fetch(const DecodedSrc& s, f24* out) const {
+        const f24* r = Lookup(s);
+        out[0] = r[s.sel[0]];
+        out[1] = r[s.sel[1]];
+        out[2] = r[s.sel[2]];
+        out[3] = r[s.sel[3]];
+        if (s.neg) {
+            out[0] = -out[0];
+            out[1] = -out[1];
+            out[2] = -out[2];
+            out[3] = -out[3];
+        }
+    }
+    AZAHAR_HOT f24* DestOf(const DecodedInstr& d) const {
+        return d.dest_kind == DestOutput ? &state.output[state.output_bank][d.dest_index][0]
+               : d.dest_kind == DestTemp ? &state.temporary[d.dest_index][0]
+                                         : dummy_vec4_float24_zeros;
+    }
+
+    /// The instruction at program_counter (decoded now into scratch past the decoded range)
+    AZAHAR_HOT const DecodedInstr& Current(DecodedInstr& scratch) const {
+        if (program_counter < program.code.size()) [[likely]]
+            return program.code[program_counter];
+        const auto& program_code = setup.GetProgramCode();
+        scratch = program_counter < MAX_PROGRAM_CODE_LENGTH - 1
+                      ? Decode(program_code[program_counter], *program.swizzle)
+                      : Decode(0, *program.swizzle);
+        if (program_counter >= MAX_PROGRAM_CODE_LENGTH - 1) {
+            scratch.instr.hex = 0;
+            scratch.instr.opcode.Assign(OpCode::Id::END);
+            scratch.kind = KindOther;
+        }
+        return scratch;
+    }
+
+    void ExecArith(const DecodedInstr& d);
+    void ExecArithRest(const DecodedInstr& d, f24* src1, f24* src2, f24* dest);
+    void ExecMad(const DecodedInstr& d);
+    void ExecFlow(Instruction instr);
+    void Advance(u32 old_program_counter);
+};
+
+AZAHAR_HOT void Machine::ExecArith(const DecodedInstr& d) {
+    f24 src1[4], src2[4];
+    Fetch(d.src[0], src1);
+    Fetch(d.src[1], src2);
+    f24* dest = DestOf(d);
+    const u32 m = d.mask;
+    switch (d.op) {
+    case OpCode::Id::ADD:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = src1[i] + src2[i];
+        break;
+    case OpCode::Id::MUL:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = src1[i] * src2[i];
+        break;
+    case OpCode::Id::FLR:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = f24::FromFloat32(std::floor(src1[i].ToFloat32()));
+        break;
+    case OpCode::Id::MAX:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = (src1[i] > src2[i]) ? src1[i] : src2[i];
+        break;
+    case OpCode::Id::MIN:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = (src1[i] < src2[i]) ? src1[i] : src2[i];
+        break;
+    case OpCode::Id::DP3:
+    case OpCode::Id::DP4:
+    case OpCode::Id::DPH:
+    case OpCode::Id::DPHI: {
+        if (d.op == OpCode::Id::DPH || d.op == OpCode::Id::DPHI)
+            src1[3] = f24::One();
+        const int num_components = (d.op == OpCode::Id::DP3) ? 3 : 4;
+        const f24 dot = std::inner_product(src1, src1 + num_components, src2, f24::Zero());
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = dot;
+        break;
+    }
+    case OpCode::Id::RCP: {
+        const f24 rcp_res = f24::FromFloat32(1.0f / src1[0].ToFloat32());
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = rcp_res;
+        break;
+    }
+    case OpCode::Id::RSQ: {
+        const f24 rsq_res = f24::FromFloat32(1.0f / std::sqrt(src1[0].ToFloat32()));
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = rsq_res;
+        break;
+    }
+    case OpCode::Id::MOVA:
+        for (int i = 0; i < 2; ++i)
+            if (m & (1u << i))
+                state.address_registers[i] = static_cast<s32>(src1[i].ToFloat32());
+        break;
+    case OpCode::Id::MOV:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = src1[i];
+        break;
+    default:
+        ExecArithRest(d, src1, src2, dest);
+        break;
+    }
+}
+
+// (split for length: the comparisons, EX2 / LG2 and unknown arithmetic opcodes)
+AZAHAR_HOT void Machine::ExecArithRest(const DecodedInstr& d, f24* src1, f24* src2, f24* dest) {
+    const Instruction instr = d.instr;
+    const u32 m = d.mask;
+    switch (d.op) {
+    case OpCode::Id::SGE:
+    case OpCode::Id::SGEI:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = (src1[i] >= src2[i]) ? f24::One() : f24::Zero();
+        break;
+    case OpCode::Id::SLT:
+    case OpCode::Id::SLTI:
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = (src1[i] < src2[i]) ? f24::One() : f24::Zero();
+        break;
+    case OpCode::Id::CMP:
+        for (int i = 0; i < 2; ++i) {
+            auto compare_op = instr.common.compare_op;
+            auto op = (i == 0) ? compare_op.x.Value() : compare_op.y.Value();
+            switch (op) {
+            case Instruction::Common::CompareOpType::Equal:
+                state.conditional_code[i] = (src1[i] == src2[i]);
+                break;
+            case Instruction::Common::CompareOpType::NotEqual:
+                state.conditional_code[i] = (src1[i] != src2[i]);
+                break;
+            case Instruction::Common::CompareOpType::LessThan:
+                state.conditional_code[i] = (src1[i] < src2[i]);
+                break;
+            case Instruction::Common::CompareOpType::LessEqual:
+                state.conditional_code[i] = (src1[i] <= src2[i]);
+                break;
+            case Instruction::Common::CompareOpType::GreaterThan:
+                state.conditional_code[i] = (src1[i] > src2[i]);
+                break;
+            case Instruction::Common::CompareOpType::GreaterEqual:
+                state.conditional_code[i] = (src1[i] >= src2[i]);
+                break;
+            default:
+                LOG_ERROR(HW_GPU, "Unknown compare mode {:x}", static_cast<int>(op));
+                break;
+            }
+        }
+        break;
+    case OpCode::Id::EX2: {
+        const f24 ex2_res = f24::FromFloat32(std::exp2(src1[0].ToFloat32()));
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = ex2_res;
+        break;
+    }
+    case OpCode::Id::LG2: {
+        const f24 lg2_res = f24::FromFloat32(std::log2(src1[0].ToFloat32()));
+        for (int i = 0; i < 4; ++i)
+            if (m & (1u << i))
+                dest[i] = lg2_res;
+        break;
+    }
+    default:
+        LOG_ERROR(HW_GPU, "Unhandled arithmetic instruction: 0x{:02x} ({}): 0x{:08x}",
+                  (int)instr.opcode.Value().EffectiveOpCode(),
+                  instr.opcode.Value().GetInfo().name, instr.hex);
+        DEBUG_ASSERT(false);
+        break;
+    }
+}
+
+AZAHAR_HOT void Machine::ExecMad(const DecodedInstr& d) {
+    f24 src1[4], src2[4], src3[4];
+    Fetch(d.src[0], src1);
+    Fetch(d.src[1], src2);
+    Fetch(d.src[2], src3);
+    f24* dest = DestOf(d);
+    for (int i = 0; i < 4; ++i)
+        if (d.mask & (1u << i))
+            dest[i] = src1[i] * src2[i] + src3[i];
+}
+
+AZAHAR_HOT void Machine::ExecFlow(Instruction instr) {
+    const auto& uniforms = setup.uniforms;
+    switch (instr.opcode.Value()) {
+    case OpCode::Id::END:
+        should_stop = true;
+        break;
+    case OpCode::Id::JMPC:
+        if (EvaluateCondition(instr.flow_control))
+            program_counter = instr.flow_control.dest_offset - 1;
+        break;
+    case OpCode::Id::JMPU:
+        if (uniforms.b[instr.flow_control.bool_uniform_id] ==
+            !(instr.flow_control.num_instructions & 1)) {
+            program_counter = instr.flow_control.dest_offset - 1;
+        }
+        break;
+    case OpCode::Id::CALL:
+        DoCall(instr);
+        break;
+    case OpCode::Id::CALLU:
+        if (uniforms.b[instr.flow_control.bool_uniform_id])
+            DoCall(instr);
+        break;
+    case OpCode::Id::CALLC:
+        if (EvaluateCondition(instr.flow_control))
+            DoCall(instr);
+        break;
+    case OpCode::Id::NOP:
+        break;
+    case OpCode::Id::IFU:
+        DoIf(instr, uniforms.b[instr.flow_control.bool_uniform_id]);
+        break;
+    case OpCode::Id::IFC:
+        DoIf(instr, EvaluateCondition(instr.flow_control));
+        break;
+    case OpCode::Id::LOOP: {
+        const Common::Vec4<u8>& loop_param = uniforms.i[instr.flow_control.int_uniform_id];
+        state.address_registers[2] = loop_param.y;
+        DoLoop(instr, loop_param);
+        break;
+    }
+    case OpCode::Id::BREAK:
+        is_break = true;
+        break;
+    case OpCode::Id::BREAKC:
+        if (EvaluateCondition(instr.flow_control))
+            is_break = true;
+        break;
+    case OpCode::Id::EMIT: {
+        auto* emitter = state.emitter_ptr;
+        ASSERT_MSG(emitter, "execute EMIT on VS");
+        emitter->Emit(state.output[state.output_bank]);
+        state.output_bank = !state.output_bank;
+        break;
+    }
+    case OpCode::Id::SETEMIT: {
+        auto* emitter = state.emitter_ptr;
+        ASSERT_MSG(emitter, "execute SETEMIT on VS");
+        emitter->emit_state.vertex_id = instr.setemit.vertex_id;
+        emitter->emit_state.prim_emit = instr.setemit.prim_emit != 0;
+        emitter->emit_state.winding = instr.setemit.winding != 0;
+        break;
+    }
+    default:
+        LOG_ERROR(HW_GPU, "Unhandled instruction: 0x{:02x} ({}): 0x{:08x}",
+                  (int)instr.opcode.Value().EffectiveOpCode(),
+                  instr.opcode.Value().GetInfo().name, instr.hex);
+        break;
+    }
+}
+
+/// After an instruction: call returns, if / else ends and loop iterations
+AZAHAR_HOT void Machine::Advance(u32 old_program_counter) {
+    u32 next_program_counter = old_program_counter + 1;
+    for (u32 i = 0; i < 4; i++) {
+        if (call_stack.empty() || call_stack.back().end_address != next_program_counter)
+            break;
+        if (i < 3) {
+            program_counter = call_stack.back().return_address;
+            next_program_counter = program_counter;
+        }
+        call_stack.pop_back();
+    }
+    if (!if_stack.empty() && if_stack.back().else_address == old_program_counter + 1) {
+        program_counter = if_stack.back().end_address;
+        if_stack.pop_back();
+    }
+    if (!loop_stack.empty() &&
+        (loop_stack.back().end_address == old_program_counter + 1 || is_break)) {
+        auto& loop = loop_stack.back();
+        state.address_registers[2] += loop.address_increment;
+        if (!is_break && loop.loop_downcounter--) {
+            program_counter = loop.entry_address;
+        } else {
+            program_counter = loop.end_address;
+            if (loop_stack.size() > 1)
+                state.address_registers[2] = loop.previous_aL;
+            loop_stack.pop_back();
+        }
+    }
+}
+
+} // namespace
+
+void Run(const ShaderSetup& setup, ShaderUnit& state) {
+    const Program& program = *static_cast<const Program*>(setup.cached_shader);
+    Machine m{setup, state, program, setup.entry_point};
+    DecodedInstr scratch; // instructions past the decoded range
+    while (!m.should_stop) {
+        m.is_break = false;
+        const u32 old_program_counter = m.program_counter;
+        const DecodedInstr& d = m.Current(scratch);
+        const Instruction instr = d.instr;
+        if (d.kind == KindArith) {
+            m.ExecArith(d);
+        } else if (d.kind == KindMad) {
+            m.ExecMad(d);
+        } else if (instr.opcode.Value().GetInfo().type == OpCode::Type::MultiplyAdd) {
+            LOG_ERROR(HW_GPU, "Unhandled multiply-add instruction: 0x{:02x} ({}): 0x{:08x}",
+                      (int)instr.opcode.Value().EffectiveOpCode(),
+                      instr.opcode.Value().GetInfo().name, instr.hex);
+        } else {
+            m.ExecFlow(instr);
+        }
+        ++m.program_counter;
+        m.Advance(old_program_counter);
+    }
+}
+
+Cache::Cache() = default;
+Cache::~Cache() = default;
+
+void Cache::Setup(ShaderSetup& setup) {
+    if (!g_decoded_interpreter) {
+        setup.cached_shader = nullptr;
+        return;
+    }
+    const u64 key = Common::HashCombine(setup.GetProgramCodeHash(), setup.GetSwizzleDataHash());
+    auto it = programs.find(key);
+    if (it == programs.end()) {
+        if (programs.size() == 1024)
+            LOG_WARNING(HW_GPU, "Decoded shader cache: {} programs", programs.size());
+        auto program = std::make_unique<Program>();
+        const u32 size = std::min<u32>(setup.GetBiggestProgramSize(), MAX_PROGRAM_CODE_LENGTH - 1);
+        program->code.reserve(size);
+        for (u32 pc = 0; pc < size; pc++)
+            program->code.push_back(Decode(setup.GetProgramCode()[pc], setup.GetSwizzleData()));
+        it = programs.emplace(key, std::move(program)).first;
+    }
+    it->second->swizzle = &setup.GetSwizzleData();
+    setup.cached_shader = it->second.get();
+}
+
+} // namespace Decoded
+} // namespace Pica::Shader

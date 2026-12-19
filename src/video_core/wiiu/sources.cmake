@@ -22,4 +22,10 @@ target_sources(video_core PRIVATE
     wiiu/irq/irq_rules.h
     wiiu/frame_hooks.cpp
     wiiu/frame_hooks.h
+    wiiu/vsh/decoded_interpreter.cpp
+    wiiu/vsh/decoded_interpreter.h
+    wiiu/vsh/parallel_vs.cpp
+    wiiu/vsh/parallel_vs.h
+    wiiu/vsh/vertex_workers.cpp
+    wiiu/vsh/vertex_workers.h
 )

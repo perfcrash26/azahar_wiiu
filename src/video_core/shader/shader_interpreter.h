@@ -7,6 +7,7 @@
 #include "video_core/pica/output_vertex.h"
 #include "video_core/shader/debug_data.h"
 #include "video_core/shader/shader.h"
+#include "video_core/wiiu/vsh/decoded_interpreter.h" // Wii U
 
 namespace Pica {
 struct ShaderRegs;
@@ -28,6 +29,9 @@ public:
      */
     DebugData<true> ProduceDebugInfo(const ShaderSetup& setup, const AttributeBuffer& input,
                                      const ShaderRegs& config) const;
+
+private:
+    Decoded::Cache decoded; // Wii U: decoded programs
 };
 
 } // namespace Pica::Shader
