@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cerrno>
+#include <cstring>
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "core/file_sys/disk_archive.h"
@@ -77,7 +79,9 @@ ResultVal<std::unique_ptr<FileBackend>> SaveDataArchive::OpenFile(const Path& pa
             return ResultFileNotFound;
         } else {
             // Create the file
-            FileUtil::CreateEmptyFile(full_path);
+            if (!FileUtil::CreateEmptyFile(full_path))
+                LOG_ERROR(Service_FS, "create failed {}: errno {} ({})", full_path, errno,
+                          std::strerror(errno));
         }
         break;
     case PathParser::FileFound:
@@ -86,7 +90,8 @@ ResultVal<std::unique_ptr<FileBackend>> SaveDataArchive::OpenFile(const Path& pa
 
     FileUtil::IOFile file(full_path, mode.write_flag ? "r+b" : "rb");
     if (!file.IsOpen()) {
-        LOG_CRITICAL(Service_FS, "(unreachable) Unknown error opening {}", full_path);
+        LOG_CRITICAL(Service_FS, "(unreachable) Unknown error opening {}: errno {} ({})", full_path,
+                     errno, std::strerror(errno));
         return ResultFileNotFound;
     }
 
@@ -245,7 +250,7 @@ Result SaveDataArchive::CreateFile(const FileSys::Path& path, u64 size, u32 attr
     FileUtil::IOFile file(full_path, "wb");
     // Creates a sparse file (or a normal file on filesystems without the concept of sparse files)
     // We do this by seeking to the right size, then writing a single null byte.
-    if (file.Seek(size - 1, SEEK_SET) && file.WriteBytes("", 1) == 1) {
+    if (file.ExtendNewFile(size)) {
         return ResultSuccess;
     }
 

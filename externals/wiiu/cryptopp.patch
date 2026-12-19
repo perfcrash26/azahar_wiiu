@@ -1,0 +1,17 @@
+diff --git a/include/cryptopp/config_os.h b/include/cryptopp/config_os.h
+index a08864f..6af3dae 100644
+--- a/include/cryptopp/config_os.h
++++ b/include/cryptopp/config_os.h
+@@ -135,6 +135,12 @@
+ # endif
+ #endif
+ 
++#if defined(__WIIU__)
++#	define NONBLOCKING_RNG_AVAILABLE
++#	define OS_RNG_AVAILABLE
++#	define USE_FREEBSD_ARC4RANDOM
++#endif
++
+ #if defined(CRYPTOPP_UNIX_AVAILABLE) || defined(CRYPTOPP_DOXYGEN_PROCESSING)
+ #	define NONBLOCKING_RNG_AVAILABLE
+ #	define BLOCKING_RNG_AVAILABLE

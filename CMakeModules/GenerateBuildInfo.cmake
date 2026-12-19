@@ -26,6 +26,13 @@ macro(generate_build_info)
         git_branch_name(GIT_BRANCH)
         if (DEFINED ENV{CITRA_USE_TAG_AS_VERSION})
             git_describe(GIT_TAG --tags --dirty)
+        else()
+            # Wii U: a checkout of a release tag (citra-exp3) is that release (title menu "Azahar Exp3"); the
+            # submodule patches applied at configure time don't make it "-dirty"
+            git_get_exact_tag(GIT_EXACT_TAG --tags)
+            if (GIT_EXACT_TAG MATCHES "^citra-exp[0-9.]+$")
+                set(GIT_TAG "${GIT_EXACT_TAG}")
+            endif()
         endif()
     else()
         # self-packed archive?
@@ -34,6 +41,19 @@ macro(generate_build_info)
         set(GIT_BRANCH "UNKNOWN")
     endif()
     string(SUBSTRING "${GIT_REV}" 0 7 GIT_SHORT_REV)
+
+    # Build number (Wii U title menu): GIT-BUILD for release archives, else the commit count
+    set(BUILD_NUMBER "0")
+    if (EXISTS "${CMAKE_SOURCE_DIR}/GIT-BUILD")
+        file(READ "${CMAKE_SOURCE_DIR}/GIT-BUILD" BUILD_NUMBER)
+        string(STRIP "${BUILD_NUMBER}" BUILD_NUMBER)
+    elseif (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                        OUTPUT_VARIABLE BUILD_NUMBER OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if (NOT BUILD_NUMBER)
+            set(BUILD_NUMBER "0")
+        endif()
+    endif()
 
     # Set build version
     set(REPO_NAME "")

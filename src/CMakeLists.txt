@@ -187,6 +187,10 @@ if(ENABLE_BUILTIN_KEYBLOB)
     add_compile_definitions(ENABLE_BUILTIN_KEYBLOB)
 endif()
 
+if (ENABLE_WIIU)
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/azahar_wiiu/compat)
+endif()
+
 add_subdirectory(common)
 add_subdirectory(core)
 add_subdirectory(video_core)

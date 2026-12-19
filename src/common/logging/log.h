@@ -70,3 +70,22 @@ void FmtLogMessage(Class log_class, Level log_level, const char* filename, unsig
     Common::Log::FmtLogMessage(Common::Log::Class::log_class, Common::Log::Level::Critical,        \
                                Common::Log::TrimSourcePath(__FILE__), __LINE__, __func__,          \
                                __VA_ARGS__)
+
+// Wii U release builds (Exp#, CITRA_WIIU_RELEASE): no logging at all - every log call compiles to nothing, so its
+// arguments aren't evaluated either. The "Exp# diag" builds of the same code keep the definitions above.
+#ifdef CITRA_WIIU_RELEASE
+#undef LOG_GENERIC
+#undef LOG_TRACE
+#undef LOG_DEBUG
+#undef LOG_INFO
+#undef LOG_WARNING
+#undef LOG_ERROR
+#undef LOG_CRITICAL
+#define LOG_GENERIC(log_class, log_level, ...) (void(0))
+#define LOG_TRACE(log_class, ...) (void(0))
+#define LOG_DEBUG(log_class, ...) (void(0))
+#define LOG_INFO(log_class, ...) (void(0))
+#define LOG_WARNING(log_class, ...) (void(0))
+#define LOG_ERROR(log_class, ...) (void(0))
+#define LOG_CRITICAL(log_class, ...) (void(0))
+#endif

@@ -19,6 +19,17 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${PROJECT_SOURCE_DIR}/CMakeModules)
 include(DownloadExternals)
 include(ExternalProject)
 
+# Wii U: patch submodules for wut (applied once; -N skips patches already applied)
+if (ENABLE_WIIU)
+    file(GLOB WIIU_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/wiiu/*.patch")
+    foreach(patch_file ${WIIU_PATCHES})
+        get_filename_component(patch_name ${patch_file} NAME_WE)
+        execute_process(COMMAND patch -N -s -p1 -r - -i ${patch_file}
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${patch_name}
+                        OUTPUT_QUIET ERROR_QUIET)
+    endforeach()
+endif()
+
 # Boost
 if (USE_SYSTEM_BOOST)
     unset(BOOST_ROOT CACHE)
@@ -43,8 +54,10 @@ else()
         boost_iostreams
         STATIC
         ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/file_descriptor.cpp
-        ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/mapped_file.cpp
     )
+    if (NOT ENABLE_WIIU)
+        target_sources(boost_iostreams PRIVATE ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/mapped_file.cpp)
+    endif()
     target_link_libraries(boost_iostreams PUBLIC boost)
     # Add additional boost libs here; remember to ALIAS them in the root CMakeLists!
 endif()
@@ -64,6 +77,10 @@ if (ENABLE_TESTS)
 endif()
 
 # Crypto++
+if (ENABLE_WIIU)
+    # The PowerPC feature probes need signals and sysconf
+    set(CRYPTOPP_DISABLE_ASM ON CACHE BOOL "" FORCE)
+endif()
 if(USE_SYSTEM_CRYPTOPP)
     find_package(cryptopp REQUIRED)
     add_library(cryptopp INTERFACE)
@@ -72,6 +89,10 @@ else()
     set(CRYPTOPP_BUILD_TESTING OFF CACHE BOOL "")
     set(CRYPTOPP_INSTALL OFF CACHE BOOL "")
     add_subdirectory(cryptopp EXCLUDE_FROM_ALL)
+    if (ENABLE_WIIU)
+        # elf2rpl can't handle PIC relocations
+        set_target_properties(cryptopp PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+    endif()
 endif()
 
 # dds-ktx
@@ -227,7 +248,15 @@ else()
     set(ZSTD_LEGACY_SUPPORT OFF)
     set(ZSTD_BUILD_PROGRAMS OFF)
     set(ZSTD_BUILD_SHARED OFF)
+    if (ENABLE_WIIU)
+        # -Wa,--noexecstack emits a NOTE-type .note.GNU-stack that elf2rpl can't place
+        set(C_FLAG_WA_NOEXECSTACK OFF CACHE INTERNAL "")
+        set(CXX_FLAG_WA_NOEXECSTACK OFF CACHE INTERNAL "")
+    endif()
     add_subdirectory(zstd/build/cmake EXCLUDE_FROM_ALL)
+    if (ENABLE_WIIU)
+        set_target_properties(libzstd_static PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+    endif()
 
     target_include_directories(libzstd_static INTERFACE
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/externals/zstd/lib>
@@ -317,7 +346,10 @@ else()
 endif()
 
 # OpenSSL
-if (USE_SYSTEM_OPENSSL)
+if (ENABLE_WIIU)
+    # No OpenSSL on Wii U: HTTPS is disabled and RAND_bytes comes from citra_wiiu/compat
+    set(OPENSSL_LIBRARIES "")
+elseif (USE_SYSTEM_OPENSSL)
     find_package(OpenSSL 1.1)
     set(OPENSSL_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)
 else()
@@ -358,7 +390,9 @@ else()
     target_include_directories(httplib INTERFACE ./httplib)
     target_disable_warnings(httplib)
 endif()
-target_compile_options(httplib INTERFACE -DCPPHTTPLIB_OPENSSL_SUPPORT)
+if (NOT ENABLE_WIIU)
+    target_compile_options(httplib INTERFACE -DCPPHTTPLIB_OPENSSL_SUPPORT)
+endif()
 target_link_libraries(httplib INTERFACE ${OPENSSL_LIBRARIES})
 
 if (UNIX AND NOT APPLE)
@@ -524,4 +558,9 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|armv8")
 else()
     target_compile_definitions(xxhash PRIVATE XXH_VECTOR=XXH_SCALAR)
     message(STATUS "Disabling SIMD for xxHash")
+endif()
+
+# tsl::robin_map, normally bundled with dynarmic
+if (NOT TARGET tsl::robin_map)
+    add_subdirectory(robin-map EXCLUDE_FROM_ALL)
 endif()

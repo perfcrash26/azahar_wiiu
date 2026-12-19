@@ -39,6 +39,9 @@
 #if defined(ANDROID) && !defined(HAVE_LIBRETRO_VFS)
 #include "android_utils.h"
 #endif
+#ifdef __WIIU__
+#include <mutex>
+#endif
 
 #ifdef HAVE_LIBRETRO_VFS
 #define SKIP_STDIO_REDEFINES
@@ -295,6 +298,10 @@ enum class DirectorySeparator {
     std::string_view path,
     DirectorySeparator directory_separator = DirectorySeparator::ForwardSlash);
 
+#ifdef __WIIU__
+extern bool g_resize_by_writing; ///< battery key noresize (default 1, see IOFile::Resize)
+#endif
+
 class IOFileBase;
 
 class IOType {
@@ -397,6 +404,11 @@ public:
     virtual bool Resize(u64 size) {
         return Forward(&IOFileBase::Resize, size);
     }
+
+    // Grows a new, empty file to `size` bytes (the archives' CreateFile). Normally a seek past
+    // the end and one byte (sparse where supported); on Wii U, wut's FS device can't seek past
+    // the end of a file, so it writes zeros.
+    bool ExtendNewFile(u64 size);
 
     virtual bool Flush() {
         return Forward(&IOFileBase::Flush);
@@ -652,7 +664,7 @@ private:
     CORE_FILE* m_file = nullptr;
     int m_fd = -1;
     bool m_good = true;
-#ifdef HAVE_LIBRETRO_VFS
+#if defined(HAVE_LIBRETRO_VFS) || defined(__WIIU__)
     // pread() doesn't touch the file position, so it's safe alongside
     // concurrent fread/fwrite. Libretro VFS has no pread equivalent, so
     // ReadAtImpl emulates it with seek+read+seek, which would corrupt the

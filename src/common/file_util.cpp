@@ -353,6 +353,12 @@ bool CreateFullPath(const std::string& fullPath) {
     }
 
     std::size_t position = 0;
+#ifdef __WIIU__
+    // Start below the device root ("fs:/vol/external01/"), which can't be stat'ed or created
+    if (const auto device = fullPath.find(":/vol/"); device != std::string::npos) {
+        position = fullPath.find(DIR_SEP_CHR, fullPath.find(DIR_SEP_CHR, device + 6) + 1);
+    }
+#endif
     while (true) {
         std::size_t prev_pos = position;
         // Find next sub path
@@ -688,7 +694,11 @@ u64 ScanDirectoryTree(const std::string& directory, FSTEntry& parent_entry, unsi
 
         FSTEntry entry;
         entry.virtualName = virtual_name;
-        entry.physicalName = directory + DIR_SEP + virtual_name;
+        // No "//" when the directory ends in a separator (archive roots do): the Wii U file system
+        // does not accept it, so every entry looked like a file (Pokemon OR then re-created its
+        // extdata folders and failed with "SD card couldn't be recognized")
+        const bool sep = !directory.empty() && (directory.back() == '/' || directory.back() == DIR_SEP_CHR);
+        entry.physicalName = directory + (sep ? "" : DIR_SEP) + virtual_name;
 
         if (IsDirectory(entry.physicalName)) {
             entry.isDirectory = true;
@@ -725,7 +735,13 @@ void GetAllFilesFromNestedEntries(FSTEntry& directory, std::vector<FSTEntry>& ou
     }
 }
 
-bool DeleteDirRecursively(const std::string& directory, unsigned int recursion) {
+bool DeleteDirRecursively(const std::string& directory_in, unsigned int recursion) {
+    // Without a trailing separator: joined paths would contain "//" (extdata paths end in one),
+    // which the Wii U file system does not accept (the entries then look like files that cannot
+    // be deleted, and a game's "initialize the data" fails)
+    std::string directory = directory_in;
+    while (directory.size() > 1 && (directory.back() == '/' || directory.back() == DIR_SEP_CHR))
+        directory.pop_back();
     const auto callback = [recursion]([[maybe_unused]] u64* num_entries_out,
                                       const std::string& directory,
                                       const std::string& virtual_name) -> bool {
@@ -886,6 +902,10 @@ const std::string GetHomeDirectory() {
         if (envvar) {
             home_path = envvar;
         } else {
+#ifdef __WIIU__
+            home_path = "fs:/vol/external01";
+            return home_path;
+#endif
             auto pw = getpwuid(getuid());
             ASSERT_MSG(pw,
                        "$HOME isn’t defined, and the current user can’t be found in /etc/passwd.");
@@ -1626,7 +1646,50 @@ int IOFile::GetFd() const {
 #endif // HAVE_LIBRETRO_VFS
 }
 
+bool IOFileBase::ExtendNewFile(u64 size) {
+#ifdef __WIIU__
+    static const std::vector<u8> zeros(64 * 1024);
+    while (size > 0) {
+        const std::size_t n = static_cast<std::size_t>(std::min<u64>(size, zeros.size()));
+        if (WriteBytes(zeros.data(), n) != n)
+            return false;
+        size -= n;
+    }
+    return true;
+#else
+    return Seek(size - 1, SEEK_SET) && WriteBytes("", 1) == 1;
+#endif
+}
+
+#ifdef __WIIU__
+// Grow files by writing zeros (battery key noresize, default 1): wut's ftruncate seeks to the new
+// length first, which fails past the end of a file on the console, and Cemu's Linux host FS has no
+// SetEndOfFile (an assert: ftruncate killed Cemu when SM3DL made its first save)
+bool g_resize_by_writing = true;
+#endif
+
 bool IOFile::Resize(u64 size) {
+#ifdef __WIIU__
+    if (g_resize_by_writing && IsOpen()) {
+        const long pos = std::ftell(m_file);
+        std::fseek(m_file, 0, SEEK_END);
+        u64 at = static_cast<u64>(std::ftell(m_file));
+        if (size >= at) {
+            static const char zeros[4096] = {};
+            while (at < size) {
+                const std::size_t n = static_cast<std::size_t>(std::min<u64>(size - at, sizeof(zeros)));
+                if (std::fwrite(zeros, 1, n, m_file) != n) {
+                    m_good = false;
+                    break;
+                }
+                at += n;
+            }
+            std::fseek(m_file, pos, SEEK_SET);
+            return m_good;
+        }
+        std::fseek(m_file, pos, SEEK_SET); // shrinking: ftruncate as usual
+    }
+#endif
     if (!IsOpen() || 0 !=
 #if defined(HAVE_LIBRETRO_VFS)
                          filestream_truncate(m_file, size)

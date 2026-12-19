@@ -12,15 +12,23 @@ add_library(input_common STATIC EXCLUDE_FROM_ALL
     touch_from_button.h
     sdl/sdl.cpp
     sdl/sdl.h
-    udp/client.cpp
-    udp/client.h
-    udp/protocol.cpp
-    udp/protocol.h
-    udp/udp.cpp
-    udp/udp.h
 )
 
-if(ENABLE_SDL2)
+# The Wii U frontend reads controllers itself, and Boost.Asio (used by the UDP client) needs
+# socket APIs wut doesn't have
+if (NOT ENABLE_WIIU)
+    target_sources(input_common PRIVATE
+        udp/client.cpp
+        udp/client.h
+        udp/protocol.cpp
+        udp/protocol.h
+        udp/udp.cpp
+        udp/udp.h
+    )
+    target_compile_definitions(input_common PRIVATE HAVE_CEMUHOOK_UDP)
+endif()
+
+if(ENABLE_SDL2 AND NOT ENABLE_WIIU)
     target_sources(input_common PRIVATE
         sdl/sdl_impl.cpp
         sdl/sdl_joystick.cpp
