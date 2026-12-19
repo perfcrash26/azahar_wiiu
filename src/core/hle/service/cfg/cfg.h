@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/hle/service/service.h"
 #include "network/artic_base/artic_base_client.h"
 
@@ -130,9 +131,9 @@ static_assert(sizeof(EULAVersion) == 4, "EULAVersion must be exactly 0x4 bytes")
 
 struct UsernameBlock {
     /// Exactly 20 bytes long, padded with zeros at the end if necessary
-    std::array<char16_t, 10> username{};
-    u32 zero{};
-    u32 ng_word{};
+    std::array<u16_le, 10> username{}; // UTF-16LE: games read this block as is
+    u32_le zero{};
+    u32_le ng_word{};
 };
 static_assert(sizeof(UsernameBlock) == 0x1C, "UsernameBlock must be exactly 0x1C bytes");
 
@@ -488,6 +489,9 @@ private:
      * @returns Result indicating the result of the operation, 0 on success
      */
     Result LoadConfigNANDSaveFile();
+
+    /// Converts the blocks older big-endian (Wii U) builds saved in host byte order
+    void RepairBigEndianBlocks();
 
     /**
      * Loads MCU specific data

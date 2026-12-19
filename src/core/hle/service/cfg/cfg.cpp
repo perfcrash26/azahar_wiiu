@@ -25,6 +25,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/result.h"
 #include "core/hle/service/cfg/cfg.h"
+#include "core/hle/service/cfg/cfg_byte_order.h"
 #include "core/hle/service/cfg/cfg_defaults.h"
 #include "core/hle/service/cfg/cfg_i.h"
 #include "core/hle/service/cfg/cfg_nor.h"
@@ -964,6 +965,42 @@ Result Module::FormatConfig() {
     return ResultSuccess;
 }
 
+void Module::RepairBigEndianBlocks() {
+    if constexpr (std::endian::native != std::endian::big)
+        return;
+    // Older Wii U builds stored two blocks in host byte order: the user name and the stereo camera
+    // floats, which games read as they are
+    std::array<u32_le, 8> stereo{};
+    const auto stereo_block =
+        GetConfigBlockPointer(StereoCameraSettingsBlockID, sizeof(stereo), AccessFlag::Global);
+    bool changed = false;
+    if (stereo_block.Succeeded()) {
+        std::memcpy(stereo.data(), *stereo_block, sizeof(stereo));
+        if (ByteOrder::StereoBlockInHostOrder(stereo[0])) {
+            for (auto& v : stereo)
+                v = Common::swap32(v);
+            std::memcpy(*stereo_block, stereo.data(), sizeof(stereo));
+            changed = true;
+        }
+    }
+    UsernameBlock name{};
+    const auto name_block =
+        GetConfigBlockPointer(UsernameBlockID, sizeof(name), AccessFlag::Global);
+    if (name_block.Succeeded()) {
+        std::memcpy(&name, *name_block, sizeof(name));
+        if (ByteOrder::UsernameInHostOrder(name.username[0])) {
+            for (auto& c : name.username)
+                c = Common::swap16(c);
+            std::memcpy(*name_block, &name, sizeof(name));
+            changed = true;
+        }
+    }
+    if (changed) {
+        LOG_INFO(Service_CFG, "User name / stereo camera blocks converted to little-endian");
+        UpdateConfigNANDSavegame();
+    }
+}
+
 Result Module::LoadConfigNANDSaveFile() {
     LOG_DEBUG(Service_CFG, "Loading config file from NAND");
 
@@ -1016,6 +1053,9 @@ Result Module::LoadConfigNANDSaveFile() {
     if (config_result.Succeeded()) {
         auto config = std::move(config_result).Unwrap();
         config->Read(0, CONFIG_SAVEFILE_SIZE, cfg_config_file_buffer.data());
+        config->Close();
+        config.reset();
+        RepairBigEndianBlocks();
         return ResultSuccess;
     }
 
@@ -1171,7 +1211,7 @@ void Module::UpdatePreferredRegionCode() {
 void Module::SetUsername(const std::u16string& name) {
     ASSERT(name.size() <= 10);
     UsernameBlock block{};
-    name.copy(block.username.data(), name.size());
+    std::copy(name.begin(), name.end(), block.username.begin());
     SetConfigBlock(UsernameBlockID, sizeof(block), AccessFlag::SystemWrite, &block);
 }
 
@@ -1181,7 +1221,9 @@ std::u16string Module::GetUsername() {
 
     // the username string in the block isn't null-terminated,
     // so we need to find the end manually.
-    std::u16string username(block.username.data(), std::size(block.username));
+    std::u16string username(std::size(block.username), u'\0');
+    for (std::size_t i = 0; i < username.size(); i++)
+        username[i] = static_cast<u16>(block.username[i]);
     const std::size_t pos = username.find(u'\0');
     if (pos != std::u16string::npos)
         username.erase(pos);

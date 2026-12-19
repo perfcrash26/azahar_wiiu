@@ -2,7 +2,11 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <bit>
+#include <string_view>
 #include "common/string_util.h"
+#include "common/swap.h"
 #include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/cfg/cfg_defaults.h"
 
@@ -28,9 +32,12 @@ constexpr BacklightControls DEFAULT_BACKLIGHT_CONTROLS{0, 2};
  * for example Nintendo Zone
  * Thanks Normmatt for providing this information
  */
-constexpr std::array<float, 8> DEFAULT_STEREO_CAMERA_SETTINGS = {
-    62.0f, 289.0f, 76.80000305175781f, 46.08000183105469f,
-    10.0f, 5.0f,   55.58000183105469f, 21.56999969482422f,
+constexpr u32_le Float(float value) {
+    return std::bit_cast<u32>(value); // little-endian float: games read the block as is
+}
+constexpr std::array<u32_le, 8> DEFAULT_STEREO_CAMERA_SETTINGS = {
+    Float(62.0f), Float(289.0f), Float(76.80000305175781f), Float(46.08000183105469f),
+    Float(10.0f), Float(5.0f),   Float(55.58000183105469f), Float(21.56999969482422f),
 };
 constexpr New3dsBacklightControls DEFAULT_NEW_3DS_BACKLIGHT_CONTROLS{{0, 0, 0, 0}, 0, {0, 0, 0}};
 constexpr u8 DEFAULT_SOUND_OUTPUT_MODE = SOUND_STEREO;
@@ -38,7 +45,12 @@ constexpr u8 DEFAULT_SOUND_OUTPUT_MODE = SOUND_STEREO;
 // constants.
 constexpr u64_le DEFAULT_CONSOLE_ID = 0;
 constexpr u32_le DEFAULT_CONSOLE_RANDOM_NUMBER = 0;
-constexpr UsernameBlock DEFAULT_USERNAME{{u"AZAHAR"}, 0, 0};
+constexpr UsernameBlock MakeUsername(std::u16string_view name) {
+    UsernameBlock block{};
+    std::copy(name.cbegin(), name.cend(), block.username.begin());
+    return block;
+}
+constexpr UsernameBlock DEFAULT_USERNAME = MakeUsername(u"AZAHAR");
 constexpr BirthdayBlock DEFAULT_BIRTHDAY{11, 7}; // November 7th, 2024
 constexpr u8 DEFAULT_LANGUAGE = LANGUAGE_EN;
 constexpr ConsoleCountryInfo DEFAULT_COUNTRY_INFO{
