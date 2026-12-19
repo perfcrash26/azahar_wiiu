@@ -13,9 +13,15 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_thumb.cpp
     arm/dyncom/arm_dyncom_thumb.h
     arm/dyncom/arm_dyncom_trans.cpp
+    arm/dyncom/jit_ppc/arm_jit.h
+    arm/dyncom/jit_ppc/diag/hooks.h
+    arm/dyncom/jit_ppc/diag/jit_diag.h
+    arm/dyncom/jit_ppc/dyncom_bridge.h
     arm/dyncom/jit_ppc/emitter/code_memory.cpp
     arm/dyncom/jit_ppc/emitter/code_memory.h
     arm/dyncom/jit_ppc/emitter/ppc_emitter.h
+    arm/dyncom/jit_ppc/options.cpp
+    arm/dyncom/jit_ppc/options.h
     arm/dyncom/arm_dyncom_trans.h
     arm/exclusive_monitor.cpp
     arm/exclusive_monitor.h
