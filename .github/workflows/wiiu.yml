@@ -1,0 +1,127 @@
+# Azahar Wii U: host unit tests, the Wii U build, a per-commit build check and a Cemu smoke battery.
+# Separate from upstream's workflows. Nothing here needs a game except cemu-smoke, which runs only on a self-hosted
+# runner that has the games and save states (wiiu/tests/battery/local.env on that machine) and only when started by hand.
+name: wiiu
+
+on:
+  push:
+    branches: [ "wiiu*", "p[0-9]*" ]
+    paths: [ "src/**", "wiiu/**", "externals/**", "CMakeLists.txt", "CMakeModules/**", "CMakePresets.json", ".github/workflows/wiiu.yml" ]
+  pull_request:
+    paths: [ "src/**", "wiiu/**", "CMakeLists.txt", "CMakeModules/**", "CMakePresets.json", ".github/workflows/wiiu.yml" ]
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "What to run"
+        type: choice
+        options: [ default, per-commit, cemu-smoke ]
+        default: default
+      base:
+        description: "per-commit: build every commit after this one (sha or ref) up to the checked-out ref"
+        type: string
+        default: ""
+      preset:
+        description: "per-commit: CMake preset"
+        type: choice
+        options: [ wiiu-diag, wiiu ]
+        default: wiiu-diag
+
+permissions:
+  contents: read
+
+jobs:
+  # M1-M3: wiiu/tests/host under ctest, native and big-endian (32-bit PowerPC under qemu-user)
+  host-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'default'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submodules the host tests use
+        run: git submodule update --init --depth 1 externals/catch2 externals/fmt externals/boost externals/xxHash externals/nihstro
+      - name: Build and ctest (wiiu/tests/host/run-docker.sh)
+        run: JOBS="$(nproc)" wiiu/tests/host/run-docker.sh
+
+  # The app in the build image (wiiu/Dockerfile), release and diag presets; rpx and wuhb as artifacts
+  wiiu-build:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'default' || inputs.job == 'cemu-smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [ wiiu, wiiu-diag ]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0   # the version string comes from git describe
+      - name: Build image
+        run: docker build -t azahar-wiiu wiiu
+      - name: Build (${{ matrix.preset }})
+        run: |
+          docker run --rm -v "$PWD":/src -e CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" azahar-wiiu \
+            sh -c "cmake --preset ${{ matrix.preset }} && cmake --build --preset ${{ matrix.preset }}"
+          mkdir -p out
+          cp "$(find build-${{ matrix.preset }} -name azahar_wiiu.rpx | head -1)" out/
+          cp build-${{ matrix.preset }}/azahar_wiiu.wuhb out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: azahar-${{ matrix.preset }}
+          path: out/
+
+  # Every commit after `base` must build (restacked branches). Started by hand.
+  per-commit:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'per-commit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build image
+        run: docker build -t azahar-wiiu wiiu
+      - name: Build each commit
+        env:
+          BASE: ${{ inputs.base }}
+          PRESET: ${{ inputs.preset }}
+        run: |
+          test -n "$BASE" || { echo "per-commit needs the base input"; exit 1; }
+          git rev-list --reverse "$BASE..HEAD" > commits.txt
+          echo "$(wc -l < commits.txt) commits"
+          while read -r c; do
+            echo "::group::$(git log -1 --format='%h %s' "$c")"
+            git checkout -q -f "$c" && git submodule update -q --init --recursive
+            docker run --rm -v "$PWD":/src -e CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" azahar-wiiu \
+              sh -c "cmake --preset $PRESET > /tmp/cfg.log 2>&1 || { tail -30 /tmp/cfg.log; exit 1; }; cmake --build --preset $PRESET" \
+              || { echo "::error::$(git log -1 --format='%h %s' "$c") does not build"; exit 1; }
+            echo "::endgroup::"
+          done < commits.txt
+
+  # Short Cemu battery (NSMB2 / MK7 / Pokemon from save states) on the diag build; hashes against the reference.
+  # Self-hosted only (games and states stay on that machine; runner label azahar-cemu), started by hand. The runner's
+  # local.env lives outside the checkout (checkout cleans untracked files): $HOME/azahar-battery.env, or the
+  # repository variable AZ_BATTERY_ENV.
+  cemu-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'cemu-smoke'
+    needs: wiiu-build
+    runs-on: [ self-hosted, azahar-cemu ]
+    timeout-minutes: 90
+    env:
+      AZ_BATTERY_ENV: ${{ vars.AZ_BATTERY_ENV }}
+      TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: azahar-wiiu-diag
+          path: build-diag
+      - name: Smoke battery (wiiu/tests/battery/cemu.sh)
+        run: |
+          export AZ_BATTERY_ENV="${AZ_BATTERY_ENV:-$HOME/azahar-battery.env}"
+          wiiu/tests/battery/cemu.sh -t "$TAG" smoke build-diag
+      - name: Compare with the reference hashes
+        run: |
+          . "${AZ_BATTERY_ENV:-$HOME/azahar-battery.env}"
+          wiiu/tests/battery/compare.sh -c smoke wiiu/tests/battery/reference/ref-summary.txt "$RESULTS_DIR/$TAG"
