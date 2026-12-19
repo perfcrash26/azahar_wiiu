@@ -299,7 +299,7 @@ bool PageMarks::FlushClear(VAddr start, u32 size) {
     const VAddr ps = start & ~CITRA_PAGE_MASK;
     const VAddr pe = (start + size + CITRA_PAGE_MASK) & ~CITRA_PAGE_MASK;
     GpuThread::RunSync([&] { host.FlushVirtualRegion(ps, pe - ps, FlushMode::Flush); }, 4);
-    ForLinearRegions(ps, pe, false, [](VAddr s, VAddr e, PAddr paddr) {
+    ForLinearRegions(ps, pe, VideoCore::GpuWriteMap::vram_map, [](VAddr s, VAddr e, PAddr paddr) {
         VideoCore::GpuWriteMap::Clear(paddr, e - s);
     });
     return true;
@@ -357,7 +357,10 @@ void PageMarks::FlushOffGpuThreadSlow(VAddr start, u32 size, FlushMode mode) {
         WiiUMeas::SkippedSync();
         return;
     }
-    if (mode == FlushMode::Flush && VideoCore::GpuWriteMap::clear_after_sync) {
+    // vrammap: a read wholly in VRAM clears its pages too (ALBW read VRAM 4 bytes per wait)
+    const bool in_vram = start >= VRAM_VADDR && start + size <= VRAM_VADDR_END;
+    if (mode == FlushMode::Flush &&
+        (VideoCore::GpuWriteMap::clear_after_sync || (VideoCore::GpuWriteMap::vram_map && in_vram))) {
         FlushClear(start, size);
         return;
     }

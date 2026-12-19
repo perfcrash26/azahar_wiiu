@@ -120,6 +120,7 @@ void MarkGpuWrites(const Command& command) {
         GpuWriteMap::Mark(pa(command.dma_request.dest_address), command.dma_request.size);
         break;
     case CommandId::SubmitCmdList:
+        GpuWriteMap::MarkTargets(); // vrammap: the list may draw to the targets without setting them
         GpuWriteMap::ScanCommandList(
             pa(command.submit_gpu_cmdlist.address), command.submit_gpu_cmdlist.size,
             [](PAddr addr, u32) {
@@ -181,6 +182,8 @@ void RunPredJob(PredJob& job) {
     pr.hash_list = pr.hash_data = 0;
     const bool marks = !GpuThread::g_pred_emu_marks; // predmark=1: done at submit
     const bool fold = g_list_fold && is_submit;
+    if (fold && marks)
+        GpuWriteMap::MarkTargets(); // the walk marks only targets the list sets
     if (!fold && marks)
         MarkGpuWrites(job.command);
     const bool ok = Predict(pr, job.command);
@@ -384,6 +387,8 @@ void SubmitSync(const Command& command, GpuDiag::ExecMeas& meas) {
     const bool is_list = command.id == CommandId::SubmitCmdList;
     // listfold (N3): a predicted list gets its write-map marks during the predictor's walk
     const bool fold = g_list_fold && is_list && GpuThread::Predicting();
+    if (fold)
+        GpuWriteMap::MarkTargets(); // the walk marks only targets the list sets
     if (!fold)
         MarkGpuWrites(command);
     meas.Lap(0);
@@ -442,7 +447,7 @@ void DirectRegWrite(u32 offset, u32 data, bool lcd) {
         } else if (offset >= 0x1000) {
             const u32 id = (offset - 0x1000) / 4;
             if (id == 0x11C || id == 0x11D)
-                GpuWriteMap::Mark(data << 3, 4u << 20);
+                GpuWriteMap::MarkTarget(id, data << 3);
             starts = id == 0x22E || id == 0x22F || id == 0x23C || id == 0x23D;
         }
         static int logged = 0;

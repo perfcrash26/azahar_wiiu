@@ -209,6 +209,8 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     VideoCore::ListPool::g_on = k.On("predpool", true);
     VideoCore::GpuWriteMap::clear_after_sync = k.On("flushclear", false); // Pokemon A/B
     VideoCore::GpuWriteMap::inv_log = k.On("invlog", false);
+    if (k.On("vrammap", false)) // exp5: CPU reads of VRAM wait once per page, not once per read (ALBW)
+        VideoCore::GpuWriteMap::EnableVramMap();
     VideoCore::GpuWriteMap::async_inv = k.On("asyncinv", true); // pa24-26: Pokemon +25%, MK7/NSMB2 +-0.3%, exact; Cemu 12/12 race-free
 }
 

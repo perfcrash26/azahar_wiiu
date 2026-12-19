@@ -369,7 +369,7 @@ AZAHAR_HOT void IrqPredictor::ListWalker::Write1(u32 id, u32 value, u32 mask) {
     if (id >= NumRegs)
         return;
     if (g_list_fold && !p.dry && !p.lean && (id == 0x11C || id == 0x11D)) // the ScanCommandList marks, in the same walk
-        GpuWriteMap::Mark(value << 3, 4u << 20);
+        GpuWriteMap::MarkTarget(id, value << 3);
     p.delay.AddCommands(1);
     const u32 m = PredExpand[mask];
     R.reg_array[id] = (R.reg_array[id] & ~m) | (value & m);
@@ -416,7 +416,7 @@ AZAHAR_HOT bool IrqPredictor::ListWalker::Command() {
 AZAHAR_HOT void IrqPredictor::ListWalker::Batch(u32 id, u32 mask, const u32* extra, u32 count) {
     if (g_list_fold && !p.dry && !p.lean && (id == 0x11C || id == 0x11D))
         for (u32 i = 0; i < count; i++)
-            GpuWriteMap::Mark(Rd(extra[i]) << 3, 4u << 20);
+            GpuWriteMap::MarkTarget(id, Rd(extra[i]) << 3);
     if (id >= NumRegs)
         return;
     p.delay.AddCommands(count);
