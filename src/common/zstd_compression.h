@@ -9,6 +9,7 @@
 #pragma once
 
 #include <span>
+#include <streambuf>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +57,43 @@ namespace Common::Compression {
  * @return the decompressed data.
  */
 [[nodiscard]] std::vector<u8> DecompressDataZSTD(std::span<const u8> compressed);
+
+/// Streaming zstd for large serialized data (save states): bytes written to this streambuf are
+/// compressed into `out` as they arrive (one zstd frame, finished by Finish()), so the data is never
+/// held uncompressed in memory.
+class ZstdOutStreamBuf final : public std::streambuf {
+public:
+    explicit ZstdOutStreamBuf(std::vector<u8>& out);
+    ~ZstdOutStreamBuf() override;
+    bool Finish();
+
+protected:
+    int_type overflow(int_type ch) override;
+
+private:
+    bool Push(int mode);
+    std::vector<u8>& out;
+    void* ctx;
+    char buf[1 << 16];
+};
+
+/// Streaming zstd decompression of [data, data + size) (any zstd frames, with or without a
+/// content size)
+class ZstdInStreamBuf final : public std::streambuf {
+public:
+    ZstdInStreamBuf(const u8* data, std::size_t size);
+    ~ZstdInStreamBuf() override;
+
+protected:
+    int_type underflow() override;
+
+private:
+    const u8* src;
+    std::size_t src_size;
+    std::size_t src_pos = 0;
+    void* ctx;
+    char buf[1 << 16];
+};
 
 } // namespace Common::Compression
 

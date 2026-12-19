@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/fast_recursive_mutex.h"
 #include <array>
 #include <atomic>
 #include <functional>
@@ -378,7 +379,7 @@ public:
         return running_804MHz;
     }
 
-    std::recursive_mutex& GetHLELock() {
+    Common::FastRecursiveMutex& GetHLELock() {
         return hle_lock;
     }
 
@@ -472,7 +473,7 @@ private:
      * writes to the emulated memory is not protected by this mutex, and should be avoided in any
      * threads other than the CPU thread.
      */
-    std::recursive_mutex hle_lock;
+    Common::FastRecursiveMutex hle_lock;
 
     /*
      * Flags non system module main threads to wait a bit before running. On real hardware,
