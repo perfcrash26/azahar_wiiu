@@ -90,6 +90,12 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     swap.h
     texture.cpp
     texture.h
+    wiiu/env.h
+    wiiu/home.cpp
+    wiiu/home.h
+    wiiu/udplog.c
+    wiiu/udplog.h
+    wiiu_home.h
     thread.cpp
     thread.h
     thread_queue_list.h
