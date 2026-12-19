@@ -7,6 +7,7 @@
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/wiiu_perf.h"
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
@@ -14,6 +15,10 @@
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
+#include "video_core/wiiu/diag/pica_diag.h"
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
+#include "video_core/wiiu/vsh/parallel_vs.h"
+#include "video_core/wiiu_meas.h"
 
 namespace Pica {
 
@@ -73,6 +78,7 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
       shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())} {
     InitializeRegs();
     dirty_regs.SetAllDirty();
+    fs_memo_dirty = true;
 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
@@ -213,6 +219,8 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
     0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff,
 };
 
+void (*g_list_end_hook)() = nullptr; // Wii U GX2 display lists (pica_core.h)
+
 /**
  * This is the main loop for processing GPU command lists. On Azahar, it's the most
  * CPU expensive function (excluding the inner Draw calls) due to applications submitting
@@ -259,9 +267,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
         return;
     }
+    PicaDiag::ListScope list_diag{list, size / 4}; // Wii U diag: listrep
 
     const u8* head = memory.GetPhysicalPointer(list);
-    cmd_list.Reset(list, head, size);
+    WiiUMeas::CmdList(head, size);
+    if (!preloaded.TakeFirst(cmd_list, list, size)) // Wii U predictirq: the list as queued
+        cmd_list.Reset(list, head, size);
+    PicaDiag::ListBegin(*this, memory, list, cmd_list.head, cmd_list.length, false);
 
     bool stop_requested = false;
     bool skip_fast_path = false;
@@ -312,8 +324,10 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                     for (u32 i = 0; i < run; ++i) {
                         const u32 id = ids[i];
                         const u32 write_mask = ExpandBitsToBytes[masks[i]];
-                        regs.internal.reg_array[id] =
-                            (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
+                        const u32 old = regs.internal.reg_array[id];
+                        regs.internal.reg_array[id] = (old & ~write_mask) | (values[i] & write_mask);
+                        if (regs.internal.reg_array[id] != old && InFsMemo(id))
+                            fs_memo_dirty = true;
                         dirty_regs.Set(id);
                     }
                     cmd_list.current_index = index;
@@ -332,6 +346,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         const CommandHeader header{cmd_list.head[cmd_list.current_index++]};
 
         // Write to the requested PICA register.
+        WiiUPerf::Scope regs_scope(WiiUPerf::Sub::GpuRegs);
         WriteInternalReg(header.cmd_id, value, header.parameter_mask, stop_requested);
 
         // Write any extra paramters as well.
@@ -366,6 +381,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
             }
         }
     }
+    if (g_list_end_hook) [[unlikely]] // I8 gx2_displaylists: the open GX2 display list ends with the PICA list
+        g_list_end_hook();
 }
 
 static bool any_byte_match(u32 a, u32 b) {
@@ -375,6 +392,8 @@ static bool any_byte_match(u32 a, u32 b) {
 
 // Handle registers which our backend support batch writes.
 void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
+    if (d6_decode && D6ForwardBatch(id, values, count)) // Wii U D6: to the draw thread's instance
+        return;
     switch (id) {
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]):
@@ -384,6 +403,14 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
         }
         break;
     }
+    default: // Wii U: split for length; the shader units' and the LUTs' registers
+        HandleGsRegBatch(id, values, count);
+        break;
+    }
+}
+
+void PicaCore::HandleGsRegBatch(u32 id, const u32* values, u32 count) {
+    switch (id) {
     case PICA_REG_INDEX(gs.uniform_setup.set_value[0]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[1]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[2]):
@@ -429,6 +456,14 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
         }
         break;
     }
+    default:
+        HandleVsRegBatch(id, values, count);
+        break;
+    }
+}
+
+void PicaCore::HandleVsRegBatch(u32 id, const u32* values, u32 count) {
+    switch (id) {
     case PICA_REG_INDEX(vs.uniform_setup.set_value[0]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[1]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[2]):
@@ -437,12 +472,15 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
     case PICA_REG_INDEX(vs.uniform_setup.set_value[5]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[7]): {
+        WiiUPerf::Scope uni_scope(WiiUPerf::Sub::GpuUni);
         const auto range = vs_setup.WriteUniformFloatRegRange(regs.internal.vs, values, count);
         if (range && !regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No) {
             for (u32 i = 0; i < range->count; ++i) {
                 const u32 idx = range->first_index + i;
                 gs_setup.uniforms.f[idx] = vs_setup.uniforms.f[idx];
+                if (d6_decode)
+                    d6_gs_mirror[idx >> 6] |= u64{1} << (idx & 63);
             }
         }
         break;
@@ -489,6 +527,14 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
         }
         break;
     }
+    default:
+        HandleLutRegBatch(id, values, count);
+        break;
+    }
+}
+
+void PicaCore::HandleLutRegBatch(u32 id, const u32* values, u32 count) {
+    switch (id) {
     case PICA_REG_INDEX(lighting.lut_data[0]):
     case PICA_REG_INDEX(lighting.lut_data[1]):
     case PICA_REG_INDEX(lighting.lut_data[2]):
@@ -575,14 +621,17 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
 // registers that support batch processing can be submitted
 // individually.
 void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
+    if (d6_decode) // Wii U D6: to the draw thread's instance
+        D6Forward(id, value);
     switch (id) {
     // Trigger IRQ
     case PICA_REG_INDEX(irq_request):
         // TODO(PabloMK7): This logic is not fully accurate, but close enough:
         // https://problemkaputt.de/gbatek-3ds-gpu-internal-registers-finalize-interrupt-registers.htm
         if (any_byte_match(regs.internal.reg_array[id], regs.internal.irq_compare)) [[likely]] {
-            signal_interrupt(Service::GSP::InterruptId::P3D,
-                             delay_generator.CalculateAndResetDelay());
+            const u64 delay = delay_generator.CalculateAndResetDelay();
+            g_last_irq_counts = delay_generator.last_counts; // Wii U predictirq check
+            signal_interrupt(Service::GSP::InterruptId::P3D, delay);
             if (regs.internal.irq_autostop) [[likely]] {
                 stop_requested = true;
             }
@@ -605,7 +654,8 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]):
     case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]):
-        SubmitImmediate(value);
+        if (!d6_decode) // D6: default attributes / immediate-mode vertices: the draw thread's
+            SubmitImmediate(value);
         break;
 
     case PICA_REG_INDEX(pipeline.gpu_mode):
@@ -618,7 +668,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
         const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
         const u8* head = memory.GetPhysicalPointer(addr);
-        cmd_list.Reset(addr, head, size);
+        if (!preloaded.TakeSub(cmd_list, addr, size)) // Wii U predictirq: the list as queued
+            cmd_list.Reset(addr, head, size);
+        PicaDiag::ListBegin(*this, memory, addr, cmd_list.head, cmd_list.length, true);
         break;
     }
 
@@ -626,10 +678,21 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(pipeline.trigger_draw):
     case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
         const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
-        DrawArrays(is_indexed);
+        if (d6_decode) // Wii U D6: drawn on the draw thread
+            D6Draw(is_indexed);
+        else
+            DrawArrays(is_indexed);
         break;
     }
 
+    default: // Wii U: split for length; the shader units' and the LUTs' registers
+        HandleGsReg(id, value);
+        break;
+    }
+}
+
+void PicaCore::HandleGsReg(u32 id, u32 value) {
+    switch (id) {
     case PICA_REG_INDEX(gs.bool_uniforms):
         gs_setup.WriteUniformBoolReg(regs.internal.gs.bool_uniforms.Value());
         break;
@@ -691,6 +754,14 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         break;
     }
 
+    default:
+        HandleVsReg(id, value);
+        break;
+    }
+}
+
+void PicaCore::HandleVsReg(u32 id, u32 value) {
+    switch (id) {
     case PICA_REG_INDEX(vs.output_mask):
         if (!regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No) {
@@ -727,10 +798,13 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(vs.uniform_setup.set_value[5]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[7]): {
+        WiiUPerf::Scope uni_scope(WiiUPerf::Sub::GpuUni);
         const auto index = vs_setup.WriteUniformFloatReg(regs.internal.vs, value);
         if (!regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No && index) {
             gs_setup.uniforms.f[index.value()] = vs_setup.uniforms.f[index.value()];
+            if (d6_decode)
+                d6_gs_mirror[index.value() >> 6] |= u64{1} << (index.value() & 63);
         }
         break;
     }
@@ -779,6 +853,14 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         break;
     }
 
+    default:
+        HandleLutReg(id, value);
+        break;
+    }
+}
+
+void PicaCore::HandleLutReg(u32 id, u32 value) {
+    switch (id) {
     case PICA_REG_INDEX(lighting.lut_data[0]):
     case PICA_REG_INDEX(lighting.lut_data[1]):
     case PICA_REG_INDEX(lighting.lut_data[2]):
@@ -867,8 +949,12 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
     const u32 write_mask = ExpandBitsToBytes[mask];
     // Only write the last value to the register array.
     // Batch handlers should take this in mind.
-    regs.internal.reg_array[id] =
-        (regs.internal.reg_array[id] & ~write_mask) | (values[count - 1] & write_mask);
+    {
+        const u32 old = regs.internal.reg_array[id];
+        regs.internal.reg_array[id] = (old & ~write_mask) | (values[count - 1] & write_mask);
+        if (regs.internal.reg_array[id] != old && InFsMemo(id))
+            fs_memo_dirty = true;
+    }
     dirty_regs.Set(id);
 
     if (reg_impl_flags_lut[id].SupportsBatch()) {
@@ -921,9 +1007,14 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
             // Verified in MSVC that vectorization is happening.
             u32* __restrict batch_dst = dst + offset;
             const u32* __restrict batch_src = values + offset;
+            bool memo_changed = false;
             for (u32 i = 0; i < batch_count; ++i) {
-                batch_dst[i] = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+                const u32 v = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+                memo_changed |= v != batch_dst[i] && InFsMemo(reg + i);
+                batch_dst[i] = v;
             }
+            if (memo_changed)
+                fs_memo_dirty = true;
 
             dirty_regs.SetRange(reg, batch_count);
             offset += batch_count;
@@ -954,6 +1045,8 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
     const u32 old_value = regs.internal.reg_array[id];
     const u32 write_mask = ExpandBitsToBytes[mask];
     regs.internal.reg_array[id] = (old_value & ~write_mask) | (value & write_mask);
+    if (regs.internal.reg_array[id] != old_value && InFsMemo(id))
+        fs_memo_dirty = true;
 
     if (debug_context) [[unlikely]] {
         // Track register write.
@@ -1046,6 +1139,7 @@ void PicaCore::DrawImmediate() {
 
 void PicaCore::DrawArrays(bool is_indexed) {
     MICROPROFILE_SCOPE(GPU_Drawing);
+    VideoCore::GpuThread::DrawScope vtxguard; // Wii U vtxguard: copies for draws not begun yet
 
     // Track vertex in the debug recorder.
     if (debug_context) {
@@ -1103,13 +1197,14 @@ void PicaCore::LoadVertices(bool is_indexed) {
 
     // Locate index buffer.
     const auto& index_info = pipeline.index_array;
-    const u8* index_address_8 = memory.GetPhysicalPointer(base_address + index_info.offset);
+    const u8* index_address_8 = memory.GetPhysicalPointer(
+        base_address + index_info.offset, is_indexed ? pipeline.num_vertices * (index_info.format != 0 ? 2 : 1) : 1);
     if (index_address_8 == nullptr) {
         // Mario & Luigi: Superstar Saga sets an invalid base address
         // for the vertex attributes. Return early if that is the case.
         return;
     }
-    const u16* index_address_16 = reinterpret_cast<const u16*>(index_address_8);
+    const u16_le* index_address_16 = reinterpret_cast<const u16_le*>(index_address_8);
     const bool index_u16 = index_info.format != 0;
 
     // Simple circular-replacement vertex cache
@@ -1129,10 +1224,20 @@ void PicaCore::LoadVertices(bool is_indexed) {
     geometry_pipeline.Setup(shader_engine.get());
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
+    // Wii U: parallel vertex shading on the vertex worker cores (wiiu/vsh/parallel_vs.h)
+    if (ParallelVs::Applies(pipeline.num_vertices, debug_context != nullptr,
+                            pipeline.use_gs != PipelineRegs::UseGS::No)) {
+        ParallelVs::Run({loader, base_address, input_default_attributes, regs.internal.vs,
+                         *shader_engine, vs_setup, geometry_pipeline, pipeline.num_vertices,
+                         pipeline.vertex_offset, is_indexed, index_u16, index_address_8,
+                         index_address_16});
+        return;
+    }
+
     for (u32 index = 0; index < pipeline.num_vertices; ++index) {
         // Indexed rendering doesn't use the start offset
         const u32 vertex = is_indexed
-                               ? (index_u16 ? index_address_16[index] : index_address_8[index])
+                               ? (index_u16 ? static_cast<u16>(index_address_16[index]) : index_address_8[index])
                                : (index + pipeline.vertex_offset);
 
         bool vertex_cache_hit = false;
@@ -1254,8 +1359,10 @@ void PicaCore::CommandList::serialize(Archive& ar, const u32 file_version) {
     ar & length;
     ar & current_index;
     if (Archive::is_loading::value) {
+        const u32 saved_index = current_index;
         const u8* ptr = Core::System::GetInstance().Memory().GetPhysicalPointer(addr);
-        head = reinterpret_cast<const u32*>(ptr);
+        Reset(addr, ptr, length * sizeof(u32));
+        current_index = saved_index;
     }
 }
 

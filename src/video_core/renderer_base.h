@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <chrono>
+
 #include "common/common_types.h"
 #include "core/frontend/framebuffer_layout.h"
 #include "video_core/rasterizer_interface.h"
@@ -73,6 +75,12 @@ public:
     /// Ends the current frame
     void EndFrame();
 
+    /// The emulated time of the frame being presented (taken on the emulation thread)
+    void SetFrameTime(std::chrono::microseconds t) {
+        frame_time = t;
+        has_frame_time = true;
+    }
+
     f32 GetCurrentFPS() const {
         return current_fps;
     }
@@ -113,6 +121,10 @@ protected:
 protected:
     f32 current_fps = 0.0f; /// Current framerate, should be set by the renderer
     u64 current_frame = 0;  /// Current frame, should be set by the renderer
+
+private:
+    std::chrono::microseconds frame_time{};
+    bool has_frame_time = false;
 };
 
 } // namespace VideoCore

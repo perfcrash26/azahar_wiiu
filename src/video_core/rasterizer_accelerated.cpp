@@ -100,7 +100,8 @@ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray
     if (is_indexed) {
         const auto& index_info = regs.pipeline.index_array;
         const PAddr address = vertex_attributes.GetPhysicalBaseAddress() + index_info.offset;
-        const u8* index_address_8 = memory.GetPhysicalPointer(address);
+        const u8* index_address_8 = memory.GetPhysicalPointer(
+            address, regs.pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
         if (index_address_8 == nullptr) {
             // Mario & Luigi: Superstar Saga sets an invalid base address
             // for the vertex attributes. Return early if that is the case.

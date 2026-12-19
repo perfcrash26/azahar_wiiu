@@ -6,6 +6,7 @@
 #include <utility>
 #include <boost/serialization/array.hpp>
 #include "audio_core/dsp_interface.h"
+#include "common/wiiu_perf.h"
 #include "audio_core/hle/hle.h"
 #include "audio_core/lle/lle.h"
 #include "common/arch.h"
@@ -56,6 +57,7 @@
 #include "network/network.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/gpu.h"
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/renderer_base.h"
 
 namespace Core {
@@ -101,11 +103,23 @@ static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_
     }
 #endif
     if (tight_loop) {
+        WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Cpu);
         core.Run();
     } else {
         core.Step();
     }
 }
+
+namespace {
+// P3: an idle core with GPU work in flight waits for it instead of skipping ahead to the next
+// event, so a thread waiting on a GPU interrupt gets it at about the same emulated time as
+// without the GPU thread. True when it waited (the caller then reschedules instead of idling).
+// Whether it waits depends only on what this thread queued, not on the GPU thread's progress
+// (asking Busy() here made the idle/reschedule choice, and so emulated timing, host-dependent).
+bool WaitForGpuInsteadOfIdle() {
+    return VideoCore::GpuThread::SyncForIdle();
+}
+} // namespace
 
 System::ResultStatus System::RunLoop(bool tight_loop) {
     status = ResultStatus::Success;
@@ -126,6 +140,7 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
 #endif
 
     ProcessPendingWork();
+    VideoCore::GpuThread::DeliverInterrupts();
 
     Signal signal{Signal::None};
     u32 param{};
@@ -264,7 +279,8 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         Kernel::Thread* thread = kernel->GetCurrentThreadManager().GetCurrentThread();
         if (thread == nullptr) {
             LOG_TRACE(Core_ARM11, "Core {} idling", current_core_to_execute->GetID());
-            current_core_to_execute->GetTimer().Idle();
+            if (!WaitForGpuInsteadOfIdle())
+                current_core_to_execute->GetTimer().Idle();
             PrepareReschedule();
         } else {
             ExecuteCore(*current_core_to_execute, thread, tight_loop);
@@ -295,7 +311,8 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             Kernel::Thread* thread = kernel->GetCurrentThreadManager().GetCurrentThread();
             if (thread == nullptr) {
                 LOG_TRACE(Core_ARM11, "Core {} idling", cpu_core->GetID());
-                cpu_core->GetTimer().Idle();
+                if (!WaitForGpuInsteadOfIdle())
+                    cpu_core->GetTimer().Idle();
                 PrepareReschedule();
             } else {
                 // In the rare case the break flag is set (due to exception thrown)

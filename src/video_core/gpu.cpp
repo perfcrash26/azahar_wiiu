@@ -2,9 +2,12 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <optional>
 #include "common/archives.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
+#include "common/wiiu_perf.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
@@ -20,68 +23,15 @@
 #include "video_core/renderer_software/sw_blitter.h"
 #include "video_core/right_eye_disabler.h"
 #include "video_core/video_core.h"
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
+#include "video_core/wiiu/gpu_thread/gsp_queue.h"
+#include "video_core/wiiu/irq/copy_delay.h"
+#include "video_core/wiiu_meas.h"
 
 namespace VideoCore {
 
 constexpr VAddr VADDR_LCD = 0x1ED02000;
 constexpr VAddr VADDR_GPU = 0x1EF00000;
-
-class DelayGenerator {
-private:
-    DelayGenerator() = default;
-
-    // Average transfer speed based on measurements taken from real
-    // hardware. 4 different modes have been taken into consideration:
-    // RAM -> RAM, RAM -> VRAM, VRAM -> RAM and VRAM -> VRAM.
-    // Furthermore, measurements are split into DMA transfers and tex
-    // copies. For simplicity, we will assume fills are as fast as
-    // texture copies.
-
-    static constexpr double mibps_to_ns_per_byte(double mib_per_sec) {
-        return 1'000'000'000.0 / (mib_per_sec * 1024.0 * 1024.0);
-    }
-
-    static constexpr std::array<std::array<double, 4>, 2> speed_mibps = {
-        {{
-             190.0, // DMA RAMTORAM
-             310.0, // DMA RAMTOVRAM
-             380.0, // DMA VRAMTORAM
-             380.0, // DMA VRAMTOVRAM
-         },
-         {
-             450.0,  // TEX RAMTORAM
-             3100.0, // TEX RAMTOVRAM
-             5400.0, // TEX VRAMTORAM
-             5400.0, // TEX VRAMTOVRAM
-         }}};
-
-public:
-    enum class CopyMode {
-        RAMTORAM,
-        RAMTOVRAM,
-        VRAMTORAM,
-        VRAMTOVRAM,
-    };
-
-    static CopyMode GetCopyMode(bool input_vram, bool output_vram) {
-        if (!input_vram && !output_vram) {
-            return CopyMode::RAMTORAM;
-        } else if (!input_vram && output_vram) {
-            return CopyMode::RAMTOVRAM;
-        } else if (input_vram && !output_vram) {
-            return CopyMode::VRAMTORAM;
-        } else {
-            return CopyMode::VRAMTOVRAM;
-        }
-    }
-
-    static u64 CalculateDelayNanoseconds(CopyMode mode, bool is_textre, size_t size) {
-        double base_ns_per_byte =
-            mibps_to_ns_per_byte(speed_mibps[is_textre][static_cast<u32>(mode)]);
-
-        return static_cast<u64>(size * base_ns_per_byte);
-    }
-};
 
 MICROPROFILE_DEFINE(GPU_DisplayTransfer, "GPU", "DisplayTransfer", MP_RGB(100, 100, 255));
 MICROPROFILE_DEFINE(GPU_CmdlistProcessing, "GPU", "Cmdlist Processing", MP_RGB(100, 255, 100));
@@ -95,11 +45,28 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
 
-    // Bind the rasterizer to the PICA GPU
-    impl->pica.BindRasterizer(impl->rasterizer);
+    // Bind the rasterizer to the PICA GPU (D6: the draw thread's instance; the other one only
+    // decodes command lists)
+    DrawPica().BindRasterizer(impl->rasterizer);
+    if (GpuThread::g_d6)
+        GpuThread::D6Start(impl->pica, impl->pica_draw);
+    // Wii U GPU thread: the GSP command handoff (wiiu/gpu_thread/gsp_queue.h)
+    GspQueue::Bind({this, &impl->pica, &impl->memory, &system.Kernel(),
+                    [this](VAddr addr) { return VirtualToPhysicalAddress(addr); },
+                    [this](const auto& command, auto& process) { ExecuteOn(command, process); }});
 }
 
-GPU::~GPU() = default;
+Pica::PicaCore& GPU::DrawPica() {
+    return GpuThread::g_d6 ? impl->pica_draw : impl->pica;
+}
+
+Pica::PicaCore& GPU::ExecPica() {
+    return GpuThread::g_d6 && !GpuThread::OnDecodeThread() ? impl->pica_draw : impl->pica;
+}
+
+GPU::~GPU() {
+    GspQueue::Stop();
+}
 
 PAddr GPU::VirtualToPhysicalAddress(VAddr addr) {
     if (addr == 0) {
@@ -126,26 +93,37 @@ PAddr GPU::VirtualToPhysicalAddress(VAddr addr) {
 }
 
 void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
-    impl->signal_interrupt = handler;
-    impl->pica.SetInterruptHandler(handler);
+    impl->signal_interrupt = GpuThread::RouteInterrupts(handler); // Wii U GPU thread: its mailbox
+    impl->pica.SetInterruptHandler(impl->signal_interrupt);
+    impl->pica_draw.SetInterruptHandler(impl->signal_interrupt);
 }
 
 void GPU::FlushRegion(PAddr addr, u32 size) {
-    impl->rasterizer->FlushRegion(addr, size);
+    WiiUMeas::GpuFlush(size);
+    GpuThread::RunSync([&] { impl->rasterizer->FlushRegion(addr, size); });
 }
 
 void GPU::InvalidateRegion(PAddr addr, u32 size) {
-    impl->rasterizer->InvalidateRegion(addr, size);
+    WiiUMeas::GpuInvalidate(size);
+    GpuThread::RunSync([&] { impl->rasterizer->InvalidateRegion(addr, size); });
 }
 
 void GPU::ClearAll(bool flush) {
-    impl->rasterizer->ClearAll(flush);
+    GpuThread::RunSync([&] { impl->rasterizer->ClearAll(flush); });
 }
 
 void GPU::Execute(const Service::GSP::Command& command) {
-    using Service::GSP::CommandId;
-    auto& regs = impl->pica.regs;
+    p3_calls[3]++;
+    if (GpuThread::Enabled() && !GpuThread::OnGpuThread()) {
+        GspQueue::Submit(command); // marks, predicts and queues it for the GPU thread
+        return;
+    }
+    ExecuteOn(command, *impl->system.Kernel().GetCurrentProcess());
+}
 
+void GPU::ExecuteOn(const Service::GSP::Command& command, Kernel::Process& process) {
+    using Service::GSP::CommandId;
+    auto& regs = ExecPica().regs;
     switch (command.id) {
     case CommandId::RequestDma: {
         impl->system.Memory().RasterizerFlushVirtualRegion(
@@ -156,8 +134,7 @@ void GPU::Execute(const Service::GSP::Command& command) {
 
         // TODO(Subv): These memory accesses should not go through the application's memory mapping.
         // They should go through the GSP module's memory mapping.
-        const auto process = impl->system.Kernel().GetCurrentProcess();
-        impl->memory.CopyBlock(*process, command.dma_request.dest_address,
+        impl->memory.CopyBlock(process, command.dma_request.dest_address,
                                command.dma_request.source_address, command.dma_request.size);
 
         auto is_vram = [&](u32 addr) {
@@ -175,6 +152,8 @@ void GPU::Execute(const Service::GSP::Command& command) {
     case CommandId::SubmitCmdList: {
         auto& params = command.submit_gpu_cmdlist;
         auto& cmdbuffer = regs.internal.pipeline.command_buffer;
+        if (GuestProf::g_on) [[unlikely]]
+            GuestProf::List(params.address, params.size);
 
         // Write to the command buffer GPU registers
         cmdbuffer.addr[0].Assign(VirtualToPhysicalAddress(params.address) >> 3);
@@ -257,11 +236,17 @@ void GPU::Execute(const Service::GSP::Command& command) {
 }
 
 void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info) {
+    p3_calls[6]++;
+    if (GpuThread::Enabled() && !GpuThread::OnGpuThread()) {
+        GpuThread::Push([this, screen_id, info] { SetBufferSwap(screen_id, info); });
+        return;
+    }
     const PAddr phys_address_left = VirtualToPhysicalAddress(info.address_left);
     const PAddr phys_address_right = VirtualToPhysicalAddress(info.address_right);
+    GpuDiag::FbInfo(screen_id, info, phys_address_left); // Wii U diag: FBINFO
 
     // Update framebuffer properties.
-    auto& framebuffer = impl->pica.regs.framebuffer_config[screen_id];
+    auto& framebuffer = ExecPica().regs.framebuffer_config[screen_id];
     if (info.active_fb == 0) {
         framebuffer.address_left1 = phys_address_left;
         framebuffer.address_right1 = phys_address_right;
@@ -273,6 +258,10 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
     framebuffer.stride = info.stride;
     framebuffer.format = info.format;
     framebuffer.active_fb = info.shown_fb;
+
+    if (screen_id == 0) // Wii U: frameskip and the meas=1 frame count (wiiu/frame_hooks.h)
+        TopScreenSwap(ExecPica(), framebuffer.active_fb == 0 ? framebuffer.address_left1
+                                                             : framebuffer.address_left2);
 
     // Notify debugger about the buffer swap.
     if (impl->debug_context) {
@@ -287,18 +276,25 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
 }
 
 void GPU::SetColorFill(const Pica::ColorFill& fill) {
-    impl->pica.regs_lcd.color_fill_top = fill;
-    impl->pica.regs_lcd.color_fill_bottom = fill;
+    p3_calls[6]++;
+    if (GpuThread::Enabled() && !GpuThread::OnGpuThread()) {
+        GpuThread::Push([this, fill] { SetColorFill(fill); });
+        return;
+    }
+    ExecPica().regs_lcd.color_fill_top = fill;
+    ExecPica().regs_lcd.color_fill_bottom = fill;
 }
 
 u32 GPU::ReadReg(VAddr addr) {
+    p3_calls[5]++;
+    GpuThread::WaitIdle();
     switch (addr & 0xFFFFF000) {
     case VADDR_LCD: {
         const u32 offset = addr - VADDR_LCD;
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::RegsLcd::NumIds());
-        return impl->pica.regs_lcd[index];
+        return ExecPica().regs_lcd[index];
     }
     case VADDR_GPU:
     case VADDR_GPU + 0x1000: {
@@ -306,7 +302,7 @@ u32 GPU::ReadReg(VAddr addr) {
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::PicaCore::Regs::NUM_REGS);
-        return impl->pica.regs.reg_array[index];
+        return ExecPica().regs.reg_array[index];
     }
     default:
         UNREACHABLE_MSG("Read from unknown GPU address {:#08X}", addr);
@@ -314,13 +310,20 @@ u32 GPU::ReadReg(VAddr addr) {
 }
 
 void GPU::WriteReg(VAddr addr, u32 data) {
+    p3_calls[4]++;
+    if (GpuThread::Enabled() && !GpuThread::OnGpuThread()) {
+        // Wii U GPU thread: the write map and the predictor learn of it first (gsp_queue.h)
+        GspQueue::DirectRegWrite(addr - VADDR_GPU, data, (addr & 0xFFFFF000) == VADDR_LCD);
+        GpuThread::Push([this, addr, data] { WriteReg(addr, data); }, false, true);
+        return;
+    }
     switch (addr & 0xFFFFF000) {
     case VADDR_LCD: {
         const u32 offset = addr - VADDR_LCD;
         const u32 index = offset / sizeof(u32);
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::RegsLcd::NumIds());
-        impl->pica.regs_lcd[index] = data;
+        ExecPica().regs_lcd[index] = data;
         break;
     }
     case VADDR_GPU:
@@ -330,7 +333,8 @@ void GPU::WriteReg(VAddr addr, u32 data) {
 
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::PicaCore::Regs::NUM_REGS);
-        impl->pica.regs.reg_array[index] = data;
+        ExecPica().regs.reg_array[index] = data;
+        GpuDiag::FbReg(index, data); // Wii U diag: FBREG
 
         // Handle registers that trigger GPU actions
         switch (index) {
@@ -364,11 +368,11 @@ VideoCore::RendererBase& GPU::Renderer() {
 }
 
 Pica::PicaCore& GPU::PicaCore() {
-    return impl->pica;
+    return DrawPica(); // D6: the rasterizer's (frameskip / ffwd flags, renderer state)
 }
 
 const Pica::PicaCore& GPU::PicaCore() const {
-    return impl->pica;
+    return GpuThread::g_d6 ? impl->pica_draw : impl->pica;
 }
 
 GraphicsDebugger& GPU::Debugger() {
@@ -397,32 +401,39 @@ void GPU::ApplyPerProgramSettings(u64 program_ID) {
 
 void GPU::SubmitCmdList(u32 index) {
     // Check if a command list was triggered.
-    auto& config = impl->pica.regs.internal.pipeline.command_buffer;
+    auto& config = ExecPica().regs.internal.pipeline.command_buffer;
     if (!config.trigger[index]) {
         return;
     }
 
     MICROPROFILE_SCOPE(GPU_CmdlistProcessing);
+    p3_calls[7]++;
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Gpu);
 
     // Forward command list processing to the PICA core.
     const PAddr addr = config.GetPhysicalAddress(index);
     const u32 size = config.GetSize(index);
-    impl->pica.ProcessCmdList(addr, size,
+    ExecPica().ProcessCmdList(addr, size,
                               !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size));
     config.trigger[index] = 0;
 }
 
 void GPU::MemoryFill(u32 index, u32 intr_index) {
     // Check if a memory fill was triggered.
-    auto& config = impl->pica.regs.memory_fill_config[index];
+    auto& config = ExecPica().regs.memory_fill_config[index];
     if (!config.trigger) {
         return;
     }
 
+    std::optional<WiiUPerf::Scope> fill_scope; // gpusplit (gd2 D14): fills with the transfers
+    if (WiiUPerf::g_gpu_split) [[unlikely]]
+        fill_scope.emplace(WiiUPerf::Sub::Transfer);
     // Perform memory fill.
-    if (!impl->rasterizer->AccelerateFill(config)) {
+    const bool fill_hw = impl->rasterizer->AccelerateFill(config);
+    if (!fill_hw) {
         impl->sw_blitter->MemoryFill(config);
     }
+    GpuDiag::XferFill(config, fill_hw); // Wii U diag: xferlog
 
     // Treat fill as texture transfer from VRAM
     u64 delay = DelayGenerator::CalculateDelayNanoseconds(
@@ -447,12 +458,13 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
 
 void GPU::MemoryTransfer() {
     // Check if a transfer was triggered.
-    auto& config = impl->pica.regs.display_transfer_config;
+    auto& config = ExecPica().regs.display_transfer_config;
     if (!config.trigger.Value()) {
         return;
     }
 
     MICROPROFILE_SCOPE(GPU_DisplayTransfer);
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Transfer);
 
     // Notify debugger about the display transfer.
     if (impl->debug_context) {
@@ -462,18 +474,25 @@ void GPU::MemoryTransfer() {
     u64 delay{};
     // Perform memory transfer
     if (config.is_texture_copy) {
-        if (!impl->rasterizer->AccelerateTextureCopy(config)) {
+        const bool copy_hw = impl->rasterizer->AccelerateTextureCopy(config);
+        if (!copy_hw) {
+            GpuThread::NoteSoftwareRead(config.GetPhysicalInputAddress(), config.texture_copy.size * 2);
             impl->sw_blitter->TextureCopy(config);
         }
+        GpuDiag::XferTextureCopy(config, copy_hw); // Wii U diag: xferlog
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.texture_copy.size);
     } else {
         if (right_eye_disabler->ShouldAllowDisplayTransfer(config.GetPhysicalInputAddress(),
                                                            config.input_height)) {
-            if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
+            const bool xfer_hw = impl->rasterizer->AccelerateDisplayTransfer(config);
+            if (!xfer_hw) {
+                GpuThread::NoteSoftwareRead(config.GetPhysicalInputAddress(),
+                                            config.input_width * config.input_height * 4);
                 impl->sw_blitter->DisplayTransfer(config);
             }
+            GpuDiag::XferDisplay(config, xfer_hw); // Wii U diag: xferlog
         }
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
@@ -486,12 +505,27 @@ void GPU::MemoryTransfer() {
 }
 
 void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
+    GpuDiag::VBlankBegin(); // Wii U diag: xferlog window
+    RunVBlankHook(); // Wii U frontend (wiiu/frame_hooks.h)
     // Signal to GSP that GPU interrupt has occurred
     impl->signal_interrupt(Service::GSP::InterruptId::PDC0, 0);
     impl->signal_interrupt(Service::GSP::InterruptId::PDC1, 0);
 
-    // Present renderered frame.
-    impl->renderer->SwapBuffers();
+    // Present renderered frame. With the GPU thread on, the emulation runs at most two
+    // presents ahead of it. The fence makes the interrupts of the work queued two frames back
+    // deliverable at a fixed emulated time, whatever the GPU thread's speed.
+    GpuThread::FrameFence();
+    GpuThread::ThrottleSwaps();
+    // The frame limiter's emulated time, read here: on the GPU thread it would race the timers
+    const auto now_us = impl->timing.GetGlobalTimeUs();
+    const u64 now_ticks = impl->timing.GetGlobalTicks();
+    GpuThread::Push([this, now_us, now_ticks] {
+        present_ticks = now_ticks;
+        impl->renderer->SetFrameTime(now_us);
+        impl->renderer->SwapBuffers();
+    }, true);
+    if (GpuDiag::VBlankEnd()) // Wii U: P3CALLS (diag), PREDASYNC lines every 300 vblanks
+        GspQueue::LogStats();
 
     // Reschedule recurrent event
     impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
@@ -503,11 +537,11 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
 
     // Create a new renderer
     impl->renderer =
-        VideoCore::CreateRenderer(emu_window, secondary_window, impl->pica, impl->system);
+        VideoCore::CreateRenderer(emu_window, secondary_window, DrawPica(), impl->system);
     impl->rasterizer = impl->renderer->Rasterizer();
 
     // Rebind the rasterizer to the PICA GPU
-    impl->pica.BindRasterizer(impl->rasterizer);
+    DrawPica().BindRasterizer(impl->rasterizer);
 
     // Update the sw_blitter with the new rasterizer
     impl->sw_blitter = std::make_unique<SwRenderer::SwBlitter>(impl->memory, impl->rasterizer);
@@ -521,19 +555,21 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
     }
 
     // Mark ALL GPU registers as dirty so current state gets uploaded to new renderer
-    impl->pica.dirty_regs.SetAllDirty();
+    DrawPica().dirty_regs.SetAllDirty();
+    DrawPica().fs_memo_dirty = true;
 
     // Also mark shader setups as dirty so uniforms get re-uploaded and
     // stale pointers to the old rasterizer's JIT cache are cleared.
-    impl->pica.vs_setup.uniforms_dirty = true;
-    impl->pica.vs_setup.cached_shader = nullptr;
-    impl->pica.gs_setup.uniforms_dirty = true;
-    impl->pica.gs_setup.cached_shader = nullptr;
+    DrawPica().vs_setup.uniforms_dirty = true;
+    DrawPica().vs_setup.f_dirty = {~u64{0}, ~u64{0}};
+    DrawPica().vs_setup.cached_shader = nullptr;
+    DrawPica().gs_setup.uniforms_dirty = true;
+    DrawPica().gs_setup.cached_shader = nullptr;
 
     // Mark all cached LUT/table state in pica as dirty
-    impl->pica.lighting.lut_dirty = impl->pica.lighting.LutAllDirty;
-    impl->pica.fog.lut_dirty = true;
-    impl->pica.proctex.table_dirty = impl->pica.proctex.TableAllDirty;
+    DrawPica().lighting.lut_dirty = DrawPica().lighting.LutAllDirty;
+    DrawPica().fog.lut_dirty = true;
+    DrawPica().proctex.table_dirty = DrawPica().proctex.TableAllDirty;
 }
 
 void GPU::ReleaseRenderer() {
@@ -546,7 +582,13 @@ void GPU::ReleaseRenderer() {
 
 template <class Archive>
 void GPU::serialize(Archive& ar, const u32 file_version) {
+    GpuThread::PredDrainIfPending(GpuThread::DrainOther);
     ar & impl->pica;
+    GspQueue::MarkStale();
+    if constexpr (Archive::is_loading::value) {
+        if (GpuThread::g_d6) // D6: the draw thread's instance from the same state
+            GpuThread::D6CopyState(impl->pica, impl->pica_draw);
+    }
 }
 
 SERIALIZE_IMPL(GPU)

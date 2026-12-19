@@ -5,6 +5,10 @@
 #include <bit>
 #include <span>
 #include <vector>
+#include "common/wiiu_perf.h"
+#ifdef __WIIU__
+#include <coreinit/time.h>
+#endif
 #include <boost/serialization/base_object.hpp>
 #include <boost/serialization/optional.hpp>
 #include <boost/serialization/shared_ptr.hpp>
@@ -20,7 +24,9 @@
 #include "core/hle/kernel/shared_page.h"
 #include "core/hle/result.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
+#include "core/hle/service/stall_diag.h"
 #include "core/memory.h"
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/pica/pica_core.h"
@@ -164,7 +170,7 @@ static Result WriteHWRegs(u32 base_address, u32 size_in_bytes, std::span<const u
 
     std::size_t offset = 0;
     while (size_in_bytes > 0) {
-        u32 value;
+        u32_le value;
         std::memcpy(&value, &data[offset], sizeof(u32));
         gpu.WriteReg(REGS_BEGIN + base_address, value);
 
@@ -213,9 +219,11 @@ static Result WriteHWRegsWithMask(u32 base_address, u32 size_in_bytes, std::span
         const u32 reg_address = base_address + REGS_BEGIN;
         u32 reg_value = gpu.ReadReg(reg_address);
 
-        u32 value, mask;
-        std::memcpy(&value, &data[offset], sizeof(u32));
-        std::memcpy(&mask, &masks[offset], sizeof(u32));
+        u32_le value_le, mask_le;
+        std::memcpy(&value_le, &data[offset], sizeof(u32));
+        std::memcpy(&mask_le, &masks[offset], sizeof(u32));
+        const u32 value = value_le;
+        const u32 mask = mask_le;
 
         // Update the current value of the register only for set mask bits
         reg_value = (reg_value & ~mask) | (value & mask);
@@ -310,7 +318,7 @@ void GSP_GPU::ReadHWRegs(Kernel::HLERequestContext& ctx) {
 
     std::vector<u8> buffer(size);
     for (u32 word = 0; word < size / sizeof(u32); ++word) {
-        const u32 data = system.GPU().ReadReg(REGS_BEGIN + reg_addr + word * sizeof(u32));
+        const u32_le data = system.GPU().ReadReg(REGS_BEGIN + reg_addr + word * sizeof(u32));
         std::memcpy(buffer.data() + word * sizeof(u32), &data, sizeof(u32));
     }
 
@@ -518,18 +526,25 @@ void GSP_GPU::SignalInterruptForThread(InterruptId interrupt_id, u32 thread_id, 
         }
     }
 
+    // irqdelay (bet G sweep): after the timing settings above (they zero the P3D delay by default)
+    if (interrupt_id == InterruptId::P3D)
+        wait_delay_ns += g_irq_extra_ns;
+    // irqdelayi=N (cpudata E21, timing tolerance): every GPU interrupt but the VBlank ones (above)
+    // delivered N guest instructions (ARM11 cycles) later; 0 = unchanged
+    const u64 extra_cycles = g_irq_extra_cycles;
+
 #ifdef SHOW_AVERAGE_TIME_PER_FRAME
     track_average(false);
 #endif
 
-    if (wait_delay_ns) {
+    if (wait_delay_ns || extra_cycles) {
         size_t pending_interrupt_id =
             pending_interrupts.Push(std::make_pair(interrupt_id, thread_id));
         if (pending_interrupt_id == std::numeric_limits<size_t>::max()) {
             LOG_ERROR(Service_GSP, "Pending interrupts queue is full");
             ProcessPendingInterruptImpl(interrupt_id, thread_id);
         } else {
-            system.Kernel().timing.ScheduleEvent(nsToCycles(wait_delay_ns),
+            system.Kernel().timing.ScheduleEvent(nsToCycles(wait_delay_ns) + static_cast<s64>(extra_cycles),
                                                  SignalInterruptEventType,
                                                  static_cast<uintptr_t>(pending_interrupt_id));
         }
@@ -565,6 +580,7 @@ void Service::GSP::GSP_GPU::ProcessPendingInterruptImpl(InterruptId interrupt_id
 
     auto queue_interrupt = [&]() {
         if (interrupt_relay_queue->number_interrupts >= InterruptRelayQueue::max_slots) {
+            StallDiag::g_relay_full++;
             interrupt_relay_queue->error_code = InterruptRelayQueue::queue_full_error;
         } else {
             u8 next = interrupt_relay_queue->index;
@@ -574,6 +590,7 @@ void Service::GSP::GSP_GPU::ProcessPendingInterruptImpl(InterruptId interrupt_id
             interrupt_relay_queue->number_interrupts += 1;
 
             interrupt_relay_queue->slot[next] = interrupt_id;
+            StallDiag::g_gx_interrupts[static_cast<u32>(interrupt_id) & 7]++;
 
             interrupt_event->Signal();
         }
@@ -615,6 +632,9 @@ void Service::GSP::GSP_GPU::ProcessPendingInterruptImpl(InterruptId interrupt_id
     }
 }
 
+u64 g_irq_extra_cycles = 0; // irqdelayi=N (cpudata E21)
+u64 g_irq_extra_ns = 0; // irqdelay=N (pa32, bet G): N us added to every P3D interrupt's delivery delay
+
 void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
     if (nullptr == shared_memory) {
         LOG_WARNING(Service_GSP, "cannot synchronize until GSP shared memory has been created!");
@@ -653,6 +673,19 @@ void GSP_GPU::SetLcdForceBlack(Kernel::HLERequestContext& ctx) {
 
 void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
+#ifdef __WIIU__
+    WiiUPerf::Spin(WiiUPerf::g_spin_c1_us); // pa16 sensitivity test
+    {
+        static u32 triggers = 0;
+        static u64 since = WiiUPerf::Now();
+        if (++triggers % 2000 == 0) {
+            const u64 now = WiiUPerf::Now();
+            LOG_INFO(Service_GSP, "C1SPIN {} us per TriggerCmdReqQueue; 2000 calls in {} ms",
+                     WiiUPerf::g_spin_c1_us, OSTicksToMilliseconds(now - since));
+            since = now;
+        }
+    }
+#endif
 
     if (thread_id_with_rights == std::numeric_limits<u32>::max()) {
         // Even if the active thread ID is not set,
@@ -686,6 +719,8 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         command_buffer->index.Assign((command_buffer->index + 1) % 0xF);
 
         gpu.Debugger().GXCommandProcessed(command);
+        StallDiag::g_gx_commands[static_cast<u32>(command.id.Value()) & 7]++;
+        StallDiag::g_gx_total++;
 
         // Decode and execute command
         system.perf_stats->BeginGPUProcessing();
@@ -952,7 +987,9 @@ Result GSP_GPU::AcquireGpuRight(const Kernel::HLERequestContext& ctx,
                 ErrorLevel::Success};
     }
 
-    gpu.Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
+    VideoCore::GpuThread::RunSync([&] {
+        gpu.Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
+    }, 5);
 
     if (blocking) {
         // TODO: The thread should be put to sleep until acquired.

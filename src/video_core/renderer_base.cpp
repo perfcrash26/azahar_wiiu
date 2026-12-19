@@ -47,7 +47,8 @@ void RendererBase::EndFrame() {
 
     render_window.PollEvents();
 
-    system.frame_limiter.DoFrameLimiting(system.CoreTiming().GetGlobalTimeUs());
+    system.frame_limiter.DoFrameLimiting(has_frame_time ? frame_time
+                                                        : system.CoreTiming().GetGlobalTimeUs());
     system.perf_stats->BeginSystemFrame();
 }
 
