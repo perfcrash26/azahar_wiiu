@@ -19,11 +19,11 @@ public:
         // Input data
         DisplayType type;
         INSERT_PADDING_BYTES(0x3); // Unknown
-        s32 error_code;
+        s32_le error_code;
         INSERT_PADDING_BYTES(0x2); // Unknown
-        u16 language;
+        u16_le language;
 
-        char16_t message[MESSAGE_SIZE];
+        u16_le message[MESSAGE_SIZE];
 
         bool allow_home_button;
         INSERT_PADDING_BYTES(0x1); // Unknown
@@ -31,7 +31,7 @@ public:
         INSERT_PADDING_BYTES(0x89); // Unknown
 
         // Output data
-        u32 result;
+        u32_le result;
         u8 agreed_eula_minor;
         u8 agreed_eula_major;
         INSERT_PADDING_BYTES(0xA); // Unknown

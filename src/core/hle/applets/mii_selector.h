@@ -29,11 +29,11 @@ struct MiiConfig {
     INSERT_PADDING_BYTES(4);
     u8 show_guest_miis;
     INSERT_PADDING_BYTES(3);
-    u32 initially_selected_mii_index;
+    u32_le initially_selected_mii_index;
     std::array<u8, 0x6> guest_mii_whitelist;
     std::array<u8, 0x64> user_mii_whitelist;
     INSERT_PADDING_BYTES(2);
-    u32 magic_value;
+    u32_le magic_value;
 };
 static_assert(sizeof(MiiConfig) == 0x104, "MiiConfig structure has incorrect size");
 #define ASSERT_REG_POSITION(field_name, position)                                                  \

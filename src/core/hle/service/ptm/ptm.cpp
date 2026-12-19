@@ -266,6 +266,15 @@ Module::Module(Core::System& system_) : system(system_) {
     // If the archive didn't exist, write the default game coin file
     if (archive_result.Code() == FileSys::ResultNotFormatted) {
         WriteGameCoinData(default_game_coin);
+    } else if (GameCoin coin = ReadGameCoinData(); coin.magic == Common::swap32(default_game_coin.magic)) {
+        // Written in host byte order by an older build on a big-endian host (Wii U)
+        coin.magic = Common::swap32(coin.magic);
+        coin.total_coins = Common::swap16(coin.total_coins);
+        coin.total_coins_on_date = Common::swap16(coin.total_coins_on_date);
+        coin.step_count = Common::swap32(coin.step_count);
+        coin.last_step_count = Common::swap32(coin.last_step_count);
+        coin.year = Common::swap16(coin.year);
+        WriteGameCoinData(coin);
     }
 }
 

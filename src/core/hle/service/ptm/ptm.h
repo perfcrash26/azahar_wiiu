@@ -6,6 +6,7 @@
 
 #include <memory>
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/hle/ipc_helpers.h"
 #include "core/hle/service/service.h"
 
@@ -33,12 +34,12 @@ enum class ChargeLevels : u32 {
  * (http://www.3dbrew.org/wiki/Extdata#Shared_Extdata_0xf000000b_gamecoin.dat)
  */
 struct GameCoin {
-    u32 magic;               ///< Magic number: 0x4F00
-    u16 total_coins;         ///< Total Play Coins
-    u16 total_coins_on_date; ///< Total Play Coins obtained on the date stored below.
-    u32 step_count;          ///< Total step count at the time a new Play Coin was obtained.
-    u32 last_step_count;     ///< Step count for the day the last Play Coin was obtained
-    u16 year;
+    u32_le magic;               ///< Magic number: 0x4F00
+    u16_le total_coins;         ///< Total Play Coins
+    u16_le total_coins_on_date; ///< Total Play Coins obtained on the date stored below.
+    u32_le step_count;          ///< Total step count at the time a new Play Coin was obtained.
+    u32_le last_step_count;     ///< Step count for the day the last Play Coin was obtained
+    u16_le year;
     u8 month;
     u8 day;
 };

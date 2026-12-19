@@ -30,13 +30,13 @@ namespace Service::IR {
 union PadState {
     u32_le hex{};
 
-    BitField<14, 1, u32> zl;
-    BitField<15, 1, u32> zr;
+    BitFieldLE<14, 1, u32> zl;
+    BitFieldLE<15, 1, u32> zr;
 
-    BitField<24, 1, u32> c_stick_right;
-    BitField<25, 1, u32> c_stick_left;
-    BitField<26, 1, u32> c_stick_up;
-    BitField<27, 1, u32> c_stick_down;
+    BitFieldLE<24, 1, u32> c_stick_right;
+    BitFieldLE<25, 1, u32> c_stick_left;
+    BitFieldLE<26, 1, u32> c_stick_up;
+    BitFieldLE<27, 1, u32> c_stick_down;
 };
 
 /// Interface to "ir:rst" service

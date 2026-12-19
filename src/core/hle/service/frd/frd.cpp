@@ -103,7 +103,7 @@ void Module::Interface::GetMyScreenName(Kernel::HLERequestContext& ctx) {
     auto username = cfg->GetUsername();
     ASSERT_MSG(username.length() <= 10, "Username longer than expected!");
     ScreenName screen_name{};
-    std::memcpy(screen_name.name.data(), username.data(), username.length() * sizeof(char16_t));
+    std::copy(username.begin(), username.end(), screen_name.name.begin());
 
     rb.Push(ResultSuccess);
     rb.PushRaw(screen_name);
@@ -116,7 +116,7 @@ void Module::Interface::GetMyComment(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     IPC::RequestBuilder rb = rp.MakeBuilder(10, 0);
 
-    constexpr Comment comment{.name = {u'H', u'e', u'y', '!'}};
+    const Comment comment{.name = {u16{u'H'}, u16{u'e'}, u16{u'y'}, u16{u'!'}}};
 
     rb.Push(ResultSuccess);
     rb.PushRaw<Comment>(comment);

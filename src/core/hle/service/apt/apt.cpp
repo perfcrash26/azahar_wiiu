@@ -1201,7 +1201,7 @@ void Module::APTInterface::GetProgramId(Kernel::HLERequestContext& ctx) {
         // On failure, APT still returns a success result with a program ID of 0.
         rb.Push<u64>(0);
     } else {
-        rb.Push(program_info_result.Unwrap().program_id);
+        rb.Push<u64>(program_info_result.Unwrap().program_id);
     }
 }
 
@@ -1449,7 +1449,7 @@ void Module::APTInterface::GetAppletProgramInfo(Kernel::HLERequestContext& ctx) 
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
 
-    u64 title_id;
+    u64_le title_id;
     if (flags.is_appid) {
         auto cfg = Service::CFG::GetModule(apt->system);
         title_id =
@@ -1468,20 +1468,20 @@ void Module::APTInterface::GetAppletProgramInfo(Kernel::HLERequestContext& ctx) 
     std::vector<Service::AM::TitleInfo> info;
     Result res = ResultUnknown; // TODO: Find proper error code
     if (res.IsError() && flags.mediatype_nand) {
-        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<u64>(&title_id, 1),
+        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<const u64_le>(&title_id, 1),
                                                 FS::MediaType::NAND, info);
     }
     if (res.IsError() && flags.mediatype_sdmc) {
-        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<u64>(&title_id, 1),
+        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<const u64_le>(&title_id, 1),
                                                 FS::MediaType::SDMC, info);
     }
     if (res.IsError() && flags.mediatype_gamecard) {
-        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<u64>(&title_id, 1),
+        res = Service::AM::GetTitleInfoFromList(apt->system, std::span<const u64_le>(&title_id, 1),
                                                 FS::MediaType::GameCard, info);
     }
 
     rb.Push(res);
-    rb.Push(res.IsSuccess() ? info[0].version : 0);
+    rb.Push(res.IsSuccess() ? static_cast<u16>(info[0].version) : u16{0});
 }
 
 void Module::APTInterface::HardwareResetAsync(Kernel::HLERequestContext& ctx) {

@@ -6,6 +6,7 @@
 
 #include <memory>
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/hle/service/service.h"
 
 namespace Core {
@@ -55,21 +56,21 @@ struct Profile {
 static_assert(sizeof(Profile) == 0x8, "Profile has incorrect size");
 
 struct Game {
-    u64 title_id;
-    u16 version;
+    u64_le title_id;
+    u16_le version;
     INSERT_PADDING_BYTES(0x6);
 };
 static_assert(sizeof(Game) == 0x10, "Game has incorrect size");
 
 struct ScreenName {
     // 20 bytes according to 3dbrew
-    std::array<char16_t, 10> name;
+    std::array<u16_le, 10> name;
 };
 static_assert(sizeof(ScreenName) == 0x14, "ScreenName has incorrect size");
 
 struct Comment {
     // 32 bytes according to 3dbrew
-    std::array<char16_t, 16> name;
+    std::array<u16_le, 16> name;
 };
 static_assert(sizeof(Comment) == 0x20, "Comment has incorrect size");
 

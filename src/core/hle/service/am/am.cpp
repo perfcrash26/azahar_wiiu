@@ -1725,7 +1725,7 @@ void Module::Interface::FindDLCContentInfos(Kernel::HLERequestContext& ctx) {
         struct AsyncData {
             u8 media_type;
             u64 title_id;
-            std::vector<u16> content_requested;
+            std::vector<u16_le> content_requested;
 
             Result res{0};
             std::vector<u8> out;
@@ -1786,7 +1786,7 @@ void Module::Interface::FindDLCContentInfos(Kernel::HLERequestContext& ctx) {
             Service::FS::MediaType media_type;
             u64 title_id;
             std::set<u16> pending_indices;
-            std::vector<u16> content_requested;
+            std::vector<u16_le> content_requested;
 
             Result res{0};
             std::vector<ContentInfo> out_vec;
@@ -2142,7 +2142,7 @@ void Module::Interface::GetProgramList(Kernel::HLERequestContext& ctx) {
     }
 }
 
-Result GetTitleInfoFromList(Core::System& system, std::span<const u64> title_id_list,
+Result GetTitleInfoFromList(Core::System& system, std::span<const u64_le> title_id_list,
                             Service::FS::MediaType media_type,
                             std::vector<TitleInfo>& title_info_out) {
     title_info_out.reserve(title_id_list.size());
@@ -2228,7 +2228,7 @@ void Module::Interface::GetProgramInfosImpl(Kernel::HLERequestContext& ctx, bool
         struct AsyncData {
             u8 media_type;
             bool ignore_platform;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<TitleInfo> out;
@@ -2303,7 +2303,7 @@ void Module::Interface::GetProgramInfosImpl(Kernel::HLERequestContext& ctx, bool
     } else {
         struct AsyncData {
             Service::FS::MediaType media_type;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<TitleInfo> out;
@@ -2436,7 +2436,7 @@ void Module::Interface::GetDLCTitleInfos(Kernel::HLERequestContext& ctx) {
     if (artic_client.get()) {
         struct AsyncData {
             u8 media_type;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<u8> out;
@@ -2503,7 +2503,7 @@ void Module::Interface::GetDLCTitleInfos(Kernel::HLERequestContext& ctx) {
     } else {
         struct AsyncData {
             Service::FS::MediaType media_type;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<TitleInfo> out;
@@ -2575,7 +2575,7 @@ void Module::Interface::GetPatchTitleInfos(Kernel::HLERequestContext& ctx) {
     if (artic_client.get()) {
         struct AsyncData {
             u8 media_type;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<TitleInfo> out;
@@ -2643,7 +2643,7 @@ void Module::Interface::GetPatchTitleInfos(Kernel::HLERequestContext& ctx) {
     } else {
         struct AsyncData {
             Service::FS::MediaType media_type;
-            std::vector<u64> title_id_list;
+            std::vector<u64_le> title_id_list;
 
             Result res{0};
             std::vector<TitleInfo> out;
