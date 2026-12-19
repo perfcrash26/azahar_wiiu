@@ -2,6 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <cstddef>
 #include "audio_core/dsp_interface.h"
 #include "audio_core/sink.h"
@@ -12,6 +16,15 @@
 #include "core/dumping/backend.h"
 
 namespace AudioCore {
+
+#ifdef CITRA_WIIU_FRONTEND
+std::string wiiu_audio_dump_path; // set by the Wii U frontend
+// Running FNV-1a hash of every DSP output sample value (byte order independent), for the
+// battery's correctness checks; plus the number of stereo frames and non-zero frames
+u32 wiiu_audio_hash = 0x811C9DC5u;
+u64 wiiu_audio_frames = 0;
+u64 wiiu_audio_nonzero = 0;
+#endif
 
 DspInterface::DspInterface(Core::System& system_) : system(system_) {}
 
@@ -40,6 +53,43 @@ void DspInterface::OutputFrame(StereoFrame16 frame) {
     if (!sink) {
         return;
     }
+#ifdef CITRA_WIIU_FRONTEND
+    {
+        // Level of what the DSP produces (before the FIFO and time stretching), and an optional
+        // raw dump of it (s16 stereo, host endian, 32728 Hz) that doesn't depend on speed
+        static std::FILE* dump = nullptr;
+        static bool dump_tried = false;
+        if (!dump_tried && !wiiu_audio_dump_path.empty()) {
+            dump_tried = true;
+            dump = std::fopen(wiiu_audio_dump_path.c_str(), "wb");
+            LOG_INFO(Audio_DSP, "Audio dump {}: {}", wiiu_audio_dump_path, dump ? "open" : "failed");
+        }
+        if (dump)
+            std::fwrite(frame.data(), sizeof(frame[0]), frame.size(), dump);
+        static u64 frames_out = 0;
+        static int peak = 0;
+        for (const auto& s : frame) {
+            peak = std::max({peak, std::abs(static_cast<int>(s[0])), std::abs(static_cast<int>(s[1]))});
+        }
+        for (const auto& s : frame) {
+            for (const s16 v : s) {
+                const u16 u = static_cast<u16>(v);
+                wiiu_audio_hash = (wiiu_audio_hash ^ (u & 0xFF)) * 0x01000193u;
+                wiiu_audio_hash = (wiiu_audio_hash ^ (u >> 8)) * 0x01000193u;
+            }
+            wiiu_audio_nonzero += (s[0] | s[1]) != 0;
+        }
+        wiiu_audio_frames += frame.size();
+        frames_out += frame.size();
+        if (frames_out >= 32768) { // about 1 s of emulated audio
+            LOG_INFO(Audio_DSP, "dsp out: {} frames, peak {}", frames_out, peak);
+            if (dump)
+                std::fflush(dump);
+            frames_out = 0;
+            peak = 0;
+        }
+    }
+#endif
 
     if (sink->ImmediateSubmission()) {
         sink->PushSamples(frame.data(), frame.size());

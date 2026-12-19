@@ -37,6 +37,20 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
     const std::array<float, 4>& ramp_start = state.gain_ramp_start.at(intermediate_mix_id);
     constexpr float ramp_scale = 1.0f / static_cast<float>(samples_per_frame - 1);
 
+    // A silent mix (all gains 0, and a ramp, if any, from 0): every term is static_cast<s32>(0 *
+    // sample) = 0, so skipping it is exact. Most sources feed only mix 0 (Wii U: the float to
+    // int conversions per sample are the costly part)
+    const auto zero = [](const std::array<float, 4>& g) {
+        return g[0] == 0.0f && g[1] == 0.0f && g[2] == 0.0f && g[3] == 0.0f;
+    };
+    if (zero(gains) && (!ramp_active || zero(ramp_start))) {
+        if (ramp_active) { // as after the loop below
+            state.gain_ramp_start.at(intermediate_mix_id) = gains;
+            state.gain_ramp_active.at(intermediate_mix_id) = false;
+        }
+        return;
+    }
+
     for (std::size_t samplei = 0; samplei < samples_per_frame; samplei++) {
         const float progress = static_cast<float>(samplei) * ramp_scale;
         const float gain0 =

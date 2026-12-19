@@ -18,6 +18,7 @@
 #include "audio_core/hle/mixers.h"
 #include "audio_core/hle/shared_memory.h"
 #include "audio_core/hle/source.h"
+#include "audio_core/hle/wiiu_dsp_async.h"
 #include "audio_core/sink.h"
 #include "common/archives.h"
 #include "common/assert.h"
@@ -25,6 +26,7 @@
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/settings.h"
+#include "common/wiiu_perf.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 
@@ -48,7 +50,7 @@ SERIALIZE_IMPL(DspHle)
 // This value has been verified against a rough hardware test with hardware and LLE
 static constexpr u64 audio_frame_ticks = samples_per_frame * 4096 * 2ull; ///< Units: ARM11 cycles
 
-struct DspHle::Impl final {
+struct DspHle::Impl final : public HLE::DspFrameHost {
 public:
     explicit Impl(DspHle& parent, Memory::MemorySystem& memory, Core::Timing& timing);
     ~Impl();
@@ -77,7 +79,11 @@ private:
     HLE::SharedMemory& ReadRegion();
     HLE::SharedMemory& WriteRegion();
 
-    StereoFrame16 GenerateCurrentFrame();
+    StereoFrame16 GenerateCurrentFrame() override;
+    StereoFrame16 GenerateFrame(HLE::SharedMemory& read, HLE::SharedMemory& write) override;
+    void OutputFrame(StereoFrame16&& frame) override {
+        parent.OutputFrame(std::move(frame));
+    }
     bool Tick();
     void AudioTickCallback(s64 cycles_late);
 
@@ -102,6 +108,14 @@ private:
     DspHle& parent;
     Core::Timing& core_timing;
     Core::TimingEventType* tick_event{};
+    Core::TimingEventType* early_event{}; // dspearly: posts the frame ahead of the tick
+    bool posted_early = false;
+    void EarlyCallback();
+
+public:
+    std::unique_ptr<HLE::DspAsync> dsp_async; // dspasync (wiiu_dsp_async.h)
+
+private:
 
     std::unique_ptr<HLE::DecoderBase> aac_decoder{};
 
@@ -109,6 +123,7 @@ private:
 
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
+        dsp_async->BeforeSerialize();
         ar& boost::serialization::make_binary_object(backup_dsp_memory.raw_memory.data(),
                                                      backup_dsp_memory.raw_memory.size());
         ar & dsp_state;
@@ -134,11 +149,17 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
         core_timing.RegisterEvent("AudioCore::DspHle::tick_event", [this](u64, s64 cycles_late) {
             this->AudioTickCallback(cycles_late);
         });
+    early_event = core_timing.RegisterEvent("AudioCore::DspHle::early_event",
+                                            [this](u64, s64) { this->EarlyCallback(); });
     core_timing.ScheduleEvent(audio_frame_ticks, tick_event);
+    dsp_async = std::make_unique<HLE::DspAsync>(memory, *dsp_memory, *this);
+    dsp_async->Start();
 }
 
 DspHle::Impl::~Impl() {
+    dsp_async->Stop();
     core_timing.UnscheduleEvent(tick_event, 0);
+    core_timing.UnscheduleEvent(early_event, 0);
 }
 
 DspState DspHle::Impl::GetDspState() const {
@@ -232,7 +253,8 @@ void DspHle::Impl::PipeWrite(DspPipe pipe_number, std::span<const u8> buffer) {
 
         switch (static_cast<StateChange>(buffer[0])) {
         case StateChange::Initialize:
-            LOG_INFO(Audio_DSP, "Application has requested initialization of DSP hardware");
+            LOG_INFO(Audio_DSP, "Application has requested initialization of DSP hardware (tick {})",
+                     core_timing.GetGlobalTicks());
             Initialize();
             AudioPipeWriteStructAddresses();
             dsp_state = DspState::On;
@@ -412,23 +434,31 @@ HLE::SharedMemory& DspHle::Impl::WriteRegion() {
 }
 
 StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
-    HLE::SharedMemory& read = ReadRegion();
-    HLE::SharedMemory& write = WriteRegion();
+    return GenerateFrame(ReadRegion(), WriteRegion());
+}
 
+StereoFrame16 DspHle::Impl::GenerateFrame(HLE::SharedMemory& read, HLE::SharedMemory& write) {
     std::array<QuadFrame32, 3> intermediate_mixes = {};
+    auto& prof = dsp_async->prof; // DSPPROF (wiiu_dsp_async.h)
+    prof.Begin();
 
     // Generate intermediate mixes
     for (std::size_t i = 0; i < HLE::num_sources; i++) {
+        prof.SourceBegin();
         write.source_statuses.status[i] =
             sources[i].Tick(read.source_configurations.config[i], read.adpcm_coefficients.coeff[i]);
+        prof.SourceTicked(write.source_statuses.status[i].is_enabled);
         for (std::size_t mix = 0; mix < 3; mix++) {
             sources[i].MixInto(intermediate_mixes[mix], mix);
         }
+        prof.SourceMixed();
     }
 
     // Generate final mix
+    prof.FinalBegin();
     write.dsp_status = mixers.Tick(read.dsp_configuration, read.intermediate_mix_samples,
                                    write.intermediate_mix_samples, intermediate_mixes);
+    prof.FinalDone();
 
     StereoFrame16 output_frame = mixers.GetOutput();
 
@@ -439,14 +469,21 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
         }
     }
 
+    prof.End();
     return output_frame;
 }
 
 bool DspHle::Impl::Tick() {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Dsp);
     bool is_on = GetDspState() == DspState::On;
 
     if (is_on) {
         StereoFrame16 current_frame = {};
+
+        if (dsp_async->Active()) { // dspasync: the frame runs on core 0
+            dsp_async->Post(CurrentRegionIndex());
+            return is_on;
+        }
 
         // TODO: Check dsp::DSP semaphore (which indicates emulated application has finished writing
         // to shared memory region)
@@ -458,10 +495,26 @@ bool DspHle::Impl::Tick() {
     return is_on;
 }
 
+void DspHle::Impl::EarlyCallback() {
+    // dspearly: the frame posted ahead of its tick (wiiu_dsp_async.h)
+    if (!dsp_async->EarlyPostAllowed() || GetDspState() != DspState::On)
+        return;
+    dsp_async->Join(HLE::DspAsync::JoinCause::Tick);
+    Tick();
+    posted_early = true;
+}
+
 void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
-    if (Tick()) {
-        // TODO(merry): Signal all the other interrupts as appropriate.
-        interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+    if (posted_early) { // dspearly: the frame was posted ahead of this tick
+        posted_early = false;
+        if (GetDspState() == DspState::On)
+            interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+    } else {
+        dsp_async->Join(HLE::DspAsync::JoinCause::Tick);
+        if (Tick()) {
+            // TODO(merry): Signal all the other interrupts as appropriate.
+            interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
+        }
     }
 
     // Reschedule recurrent event
@@ -472,6 +525,9 @@ void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
             : 1.0;
     s64 adjusted_ticks = static_cast<s64>(audio_frame_ticks / time_scale - cycles_late);
     core_timing.ScheduleEvent(adjusted_ticks, tick_event);
+    if (const auto lead = dsp_async->EarlyLead(audio_frame_ticks / time_scale);
+        lead && adjusted_ticks > *lead)
+        core_timing.ScheduleEvent(adjusted_ticks - *lead, early_event);
 }
 
 DspHle::DspHle(Core::System& system, Memory::MemorySystem& memory, Core::Timing& timing)
@@ -479,10 +535,12 @@ DspHle::DspHle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
 DspHle::~DspHle() = default;
 
 u16 DspHle::RecvData(u32 register_number) {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     return impl->RecvData(register_number);
 }
 
 bool DspHle::RecvDataIsReady(u32 register_number) const {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     return impl->RecvDataIsReady(register_number);
 }
 
@@ -491,19 +549,23 @@ void DspHle::SetSemaphore(u16 semaphore_value) {
 }
 
 std::vector<u8> DspHle::PipeRead(DspPipe pipe_number, std::size_t length) {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     return impl->PipeRead(pipe_number, length);
 }
 
 size_t DspHle::GetPipeReadableSize(DspPipe pipe_number) const {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     return impl->GetPipeReadableSize(pipe_number);
 }
 
 void DspHle::PipeWrite(DspPipe pipe_number, std::span<const u8> buffer) {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     impl->PipeWrite(pipe_number, buffer);
 }
 
 void DspHle::SetInterruptHandler(
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> handler) {
+    impl->dsp_async->Join(HLE::DspAsync::JoinCause::Service);
     impl->SetInterruptHandler(handler);
 };
 

@@ -10,6 +10,7 @@
 #include <boost/serialization/export.hpp>
 #include "audio_core/audio_types.h"
 #include "audio_core/dsp_interface.h"
+#include "audio_core/hle/wiiu_dsp_async.h"
 #include "common/common_types.h"
 #include "core/hle/service/dsp/dsp_dsp.h"
 #include "core/memory.h"

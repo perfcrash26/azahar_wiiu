@@ -13,6 +13,8 @@ add_library(audio_core STATIC EXCLUDE_FROM_ALL
     hle/filter.h
     hle/hle.cpp
     hle/hle.h
+    hle/wiiu_dsp_async.cpp
+    hle/wiiu_dsp_async.h
     hle/mixers.cpp
     hle/mixers.h
     hle/shared_memory.h

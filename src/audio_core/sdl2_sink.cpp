@@ -2,6 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <SDL.h>
@@ -9,6 +13,7 @@
 #include "audio_core/sdl2_sink.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/wiiu_perf.h"
 
 namespace AudioCore {
 
@@ -78,6 +83,28 @@ void SDL2Sink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
     impl->cb = cb;
 }
 
+#ifdef __WIIU__
+// Wii U frontend: sink level report every ~5 s (starvation shows as peak 0)
+static void WiiUAudioStats(const s16* samples, std::size_t num_frames, unsigned sample_rate) {
+    static u64 frames = 0, calls = 0;
+    static int peak = 0;
+    static double sum_sq = 0;
+    for (std::size_t i = 0; i < num_frames * 2; i++) {
+        peak = std::max(peak, std::abs(static_cast<int>(samples[i])));
+        sum_sq += static_cast<double>(samples[i]) * samples[i];
+    }
+    frames += num_frames;
+    calls++;
+    if (frames >= 5ull * sample_rate) {
+        LOG_INFO(Audio_Sink, "audio: {} frames in {} callbacks, peak {}, rms {:.0f}", frames,
+                 calls, peak, std::sqrt(sum_sq / (frames * 2)));
+        frames = calls = 0;
+        peak = 0;
+        sum_sq = 0;
+    }
+}
+#endif
+
 void SDL2Sink::Impl::Callback(void* impl_, u8* buffer, int buffer_size_in_bytes) {
     Impl* impl = reinterpret_cast<Impl*>(impl_);
     if (!impl || !impl->cb)
@@ -86,6 +113,10 @@ void SDL2Sink::Impl::Callback(void* impl_, u8* buffer, int buffer_size_in_bytes)
     const std::size_t num_frames = buffer_size_in_bytes / (2 * sizeof(s16));
 
     impl->cb(reinterpret_cast<s16*>(buffer), num_frames);
+#ifdef __WIIU__
+    WiiUPerf::NoteThread("audio_cb");
+    WiiUAudioStats(reinterpret_cast<const s16*>(buffer), num_frames, impl->sample_rate);
+#endif
 }
 
 std::vector<std::string> ListSDL2SinkDevices() {
