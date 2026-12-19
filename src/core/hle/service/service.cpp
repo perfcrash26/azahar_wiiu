@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <fmt/format.h>
 #include "common/assert.h"
+#include <chrono>
+#include "common/wiiu_perf.h"
+#include "video_core/wiiu_meas.h"
 #include "common/hacks/hack_manager.h"
 #include "common/logging/log.h"
 #include "core/core.h"
@@ -51,6 +54,7 @@
 #include "core/hle/service/pxi/pxi.h"
 #include "core/hle/service/qtm/qtm.h"
 #include "core/hle/service/service.h"
+#include "core/hle/service/stall_diag.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/hle/service/sm/srv.h"
 #include "core/hle/service/soc/soc_u.h"
@@ -175,7 +179,15 @@ void ServiceFrameworkBase::ReportUnimplementedFunction(u32* cmd_buf, const Funct
     cmd_buf[1] = 0;
 }
 
+namespace StallDiag {
+std::array<Request, NumRequests> g_requests{};
+u32 g_num_requests = 0;
+std::array<u32, 8> g_gx_commands{}, g_gx_interrupts{};
+u32 g_gx_total = 0, g_relay_full = 0;
+} // namespace StallDiag
+
 void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context) {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Service);
     auto itr = handlers.find(context.CommandHeader().command_id.Value());
     const FunctionInfoBase* info = itr == handlers.end() ? nullptr : &itr->second;
     if (info == nullptr || info->handler_callback == nullptr) {
@@ -185,7 +197,28 @@ void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context)
 
     LOG_TRACE(Service, "{}",
               MakeFunctionString(info->name, GetServiceName(), context.CommandBuffer()));
+    if constexpr (!StallDiag::kOn) {
+        handler_invoker(this, info->handler_callback, context);
+        return;
+    }
+    const u32 diag_slot = StallDiag::g_num_requests++ % StallDiag::NumRequests;
+    const auto t0 = std::chrono::steady_clock::now();
+    StallDiag::g_requests[diag_slot] = {
+        service_name.c_str(), info->name, context.CommandBuffer()[1], context.CommandBuffer()[3], 0,
+        context.ClientThread() ? context.ClientThread()->GetThreadId() : 0,
+        Core::System::GetInstance().CoreTiming().GetTicks()};
+    if (!WiiUMeas::g_on) {
+        handler_invoker(this, info->handler_callback, context);
+        StallDiag::g_requests[diag_slot].host_us = static_cast<u32>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+                .count());
+        return;
+    }
     handler_invoker(this, info->handler_callback, context);
+    WiiUMeas::Service(this, service_name.c_str(), info->name, info->command_id,
+                      std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count());
 }
 
 std::string ServiceFrameworkBase::GetFunctionName(IPC::Header header) const {

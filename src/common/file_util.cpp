@@ -17,6 +17,9 @@
 #include <cryptopp/aes.h>
 #include <cryptopp/modes.h>
 #include <fmt/format.h>
+#ifdef __WIIU__
+#include "common/wiiu_perf.h"
+#endif
 #include "common/archives.h"
 #include "common/assert.h"
 #include "common/common_funcs.h"
@@ -1468,7 +1471,13 @@ std::size_t IOFile::ReadImpl(void* data, std::size_t length, std::size_t elem_si
 
     DEBUG_ASSERT(data != nullptr);
 
+#ifdef __WIIU__
+    WiiUPerf::FsBegin(static_cast<std::uint32_t>(elem_size * length));
+#endif
     std::size_t read = FREAD(data, elem_size, length, m_file);
+#ifdef __WIIU__
+    WiiUPerf::FsEnd();
+#endif
     if (read != length) {
         m_good = FERROR(m_file) != 0;
     }
@@ -1516,7 +1525,15 @@ std::size_t IOFile::ReadAtImpl(void* data, std::size_t byte_count, std::size_t o
     DEBUG_ASSERT(data != nullptr);
 
     std::size_t read;
-#ifdef HAVE_LIBRETRO_VFS
+#if defined(__WIIU__)
+    std::scoped_lock lock(m_file_pos_mutex);
+    WiiUPerf::FsBegin(static_cast<std::uint32_t>(byte_count));
+    const auto pos = ftello(m_file);
+    fseeko(m_file, offset, SEEK_SET);
+    read = std::fread(data, 1, byte_count, m_file);
+    fseeko(m_file, pos, SEEK_SET);
+    WiiUPerf::FsEnd();
+#elif defined(HAVE_LIBRETRO_VFS)
     std::scoped_lock lock(m_file_pos_mutex);
     int64_t pos = filestream_tell(m_file);
     FSEEK(m_file, offset, RETRO_VFS_SEEK_POSITION_START);

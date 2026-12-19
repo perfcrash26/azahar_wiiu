@@ -4,6 +4,7 @@
 
 #include <boost/container/static_vector.hpp>
 #include "common/logging/log.h"
+#include "common/wiiu_perf.h"
 #include "common/microprofile.h"
 #include "common/quaternion.h"
 #include "common/vector_math.h"
@@ -118,6 +119,18 @@ void RasterizerSoftware::AddTriangle(const Pica::OutputVertex& v0, const Pica::O
     boost::container::static_vector<Vertex, MAX_VERTICES> buffer_a = {v0, v1, v2};
     boost::container::static_vector<Vertex, MAX_VERTICES> buffer_b;
 
+    // How often lit triangles need the quaternion fix-up, which GX2 hardware vertex shaders can't do
+    // (no geometry shader): the cost of drawing lit draws on the GPU without it
+    if (!regs.lighting.disable) {
+        static u64 lit = 0, flipped = 0;
+        lit++;
+        if (Common::Dot(buffer_a[1].quat, buffer_a[0].quat) < f24::Zero() ||
+            Common::Dot(buffer_a[2].quat, buffer_a[0].quat) < f24::Zero())
+            flipped++;
+        if ((lit & 0xffff) == 0)
+            LOG_INFO(Render, "QUATSTAT lit_triangles={} needing_fixup={} ({:.3f}%)", lit, flipped,
+                     100.0 * flipped / lit);
+    }
     FlipQuaternionIfOpposite(buffer_a[1].quat, buffer_a[0].quat);
     FlipQuaternionIfOpposite(buffer_a[2].quat, buffer_a[0].quat);
 
@@ -230,6 +243,7 @@ void RasterizerSoftware::MakeScreenCoords(Vertex& vtx) {
 void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, const Vertex& v2,
                                          bool reversed) {
     MICROPROFILE_SCOPE(GPU_Rasterization);
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Raster);
 
     // Vertex positions in rasterizer coordinates
     static auto screen_to_rasterizer_coords = [](const Common::Vec3<f24>& vec) {
@@ -560,6 +574,22 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
 
             const u8* texture_data = memory.GetPhysicalPointer(texture_address);
             const auto info = TextureInfo::FromPicaRegister(texture.config, texture.format);
+            // A texture outside (or running off the end of) physical memory would crash the
+            // lookup (MK7 menus, frame ~700): sample black instead
+            const std::size_t size = info.stride * (info.height / 8);
+            const u8* last = size ? memory.GetPhysicalPointer(texture_address + size - 1) : nullptr;
+            if (!texture_data || !last || last - texture_data != static_cast<ptrdiff_t>(size - 1))
+                [[unlikely]] {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    LOG_WARNING(HW_GPU, "Texture outside memory: {:08x} {}x{} format {}",
+                                texture_address, info.width, info.height,
+                                static_cast<int>(texture.format));
+                }
+                texture_color[i] = {0, 0, 0, 255};
+                continue;
+            }
 
             // TODO: Apply the min and mag filters to the texture
             texture_color[i] = LookupTexture(texture_data, s, t, info);
