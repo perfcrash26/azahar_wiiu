@@ -1,0 +1,147 @@
+# Azahar Wii U: building and testing
+
+Building from source, the SD card layout the app uses, and the battery (automated test) runs. For using the
+app see [README-WiiU.md](README-WiiU.md).
+
+## What the Wii U build uses by default
+
+Experimental Wii U (wut) frontend for Azahar. Defaults (no settings needed):
+
+- **GX2 renderer:** Citra's generated fragment shaders, compiled by CafeGLSL, with a shader cache
+  on the SD card; GPU present (screens drawn straight from GPU surfaces); PICA vertex shaders
+  decompiled to GLSL and run on the GPU, lit draws included; LUT texture cache, GX2 state cache,
+  pipeline memo, vertex arrays read in place.
+- **ARM -> PowerPC region JIT** on top of the dyncom interpreter, VFP natively (tier 2: `tier2=1`).
+- **Split layout** (`gx2core2`): ProcUI on core 1; GX2, the GPU thread and present on core 2;
+  emulation and the JIT on core 1. GPU interrupts are predicted on the emulation thread
+  (`predictirq`), so it never waits for the GPU thread.
+- **Parallel CPU vertex shading** on the spare cores (`vsthreads`, default 2).
+- **SDL-free frontend:** GX2 output, VPAD/KPAD input, AX audio (`sdl=1` brings SDL2 back, without
+  the split). TV and GamePad output.
+
+The software renderer (`renderer=software`) and the plain interpreter (`jit=0`) are fallbacks.
+
+## Build
+
+You need Docker. From the repo root:
+
+```
+git submodule update --init --recursive
+docker build -t azahar-wiiu wiiu
+docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake --build --preset wiiu"
+```
+
+The result is `build-wiiu/azahar_wiiu.wuhb`. Install it as described in [Installing](README-WiiU.md#installing); a
+published build ships it with `license.txt`, `wiiu/THIRD-PARTY-NOTICES-WiiU.md` and `wiiu/RELEASE-README-WiiU.txt` (as
+`README.txt`); the earlier builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
+
+- **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
+  with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
+  (Exzap/CafeGLSL v1.0.0-rc1, SHA-256 checked), which compiles the emulator's GLSL shaders to GX2 on the console.
+- **The presets** (`CMakePresets.json`): `wiiu` is the final build, `wiiu-diag` the diag build (below; output in
+  `build-wiiu-diag/`). They hold every configure option; the `externals/wiiu/*.patch` fixes for the dynarmic,
+  cryptopp and enet submodules are applied when configuring.
+- **The tile** is "Azahar", or "Azahar ExpN" when the checkout is the tag `azahar-wiiu-expN` (or an older `citra-expN`); `-DCITRA_WIIU_APP_NAME=...`
+  sets another. The splash and the picker show the base Azahar version, the Exp level (`-DAZAHAR_WIIU_LEVEL=ExpN`: give it for every Exp build, CMake caches it),
+  the build number and the commit, taken from git (or from `GIT-COMMIT`,
+  `GIT-TAG` and `GIT-BUILD` files in an exported source tree).
+- **Memory:** the compiler can run out of memory with many jobs; add `-e CMAKE_BUILD_PARALLEL_LEVEL=2` to
+  `docker run` to use fewer.
+
+### Final and diag builds
+
+The `wiiu` preset builds the **final** build (`CITRA_WIIU_RELEASE=ON`): the final, published "Exp#" build has
+instrumentation and logging off - every log call compiles to nothing, there is no UDP log broadcast and no
+`log.txt` on the SD, and no PC sampler, idle spinners or watchdog threads; no setting turns them back on.
+The `wiiu-diag` preset builds the **diag** build of the same code ("Exp# diag" in the tile and the title menu), with
+logging and instrumentation on; every build before the final one (candidate builds, speed batteries, test kits)
+is a diag build, and diagnosing is done with it:
+
+    docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu-diag && cmake --build --preset wiiu-diag"
+
+For test builds, package `build-wiiu-diag/src/azahar_wiiu/azahar_wiiu.rpx` with `wuhbtool`; any files in its
+`--content` folder (battery.cfg, input scripts, setting files) end up in `fs:/vol/content/` (see Battery runs below).
+
+## SD card layout
+
+| path | contents |
+|---|---|
+| `sd:/wiiu/apps/azahar/*.wuhb` | the app(s) |
+| `sd:/wiiu/azahar/` | user data: sysdata, saves, config, `log.txt` |
+| `sd:/wiiu/azahar/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
+| `sd:/wiiu/azahar/states/` | save states used by battery runs |
+| `sd:/wiiu/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
+
+Since Exp3 the app uses only `sd:/wiiu/azahar/`; paths in `game=`, `loadstate=`, `statefile=` and `game.txt` start with `wiiu/azahar/...`. Cards set up for Exp1-Exp2.1 move by renaming `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and `sd:/wiiu/apps/citra/` to `sd:/wiiu/apps/azahar/`.
+
+**Which game starts** (outside a battery run), in this order:
+1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.
+2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/azahar/`.
+3. Otherwise the game picker: the games in `sd:/wiiu/azahar/games/` on the TV and GamePad.
+   Up/Down (D-pad or left stick) chooses, L/R or Left/Right pages, A or + starts. The game
+   picked last (`last_game.txt`) is selected at the next launch.
+
+**Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/azahar/` (or the WUHB content):
+the same `key=value` syntax as battery keys (below), one per line or `;`-separated; `#` starts a
+comment line. Every key has the console-proven default, so the file is only for changes, e.g.
+
+    jit=0
+    vsthreads=0
+
+The other files there hold content: `game.txt`, `last_game.txt`, `input.txt` (input script), `log_filter.txt`,
+`autoexit.txt`.
+
+## Battery runs
+
+A battery app runs a list of test runs unattended, one run per launch, and relaunches itself until the list is done. Then it returns to the Wii U Menu.
+
+**battery.cfg** (in the WUHB content, or in `sd:/wiiu/azahar/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
+
+    battery=mk7test
+    deterministic=1
+    run=mk7-vst;game=wiiu/azahar/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/azahar/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
+
+`src/azahar_wiiu/battery/battery.h` documents the format and the state files. The harness in `wiiu/tests/battery/` (see its README) holds the batteries and input scripts, stages console kits (`kit.sh`), runs a battery in headless Cemu (`cemu.sh`, `ab.sh`) and compares HASH lines and times (`compare.sh`); `.github/workflows/wiiu.yml` runs the host tests and the build in CI.
+
+**Keys:**
+
+| group | keys |
+|---|---|
+| content | `app` (a `.3dsx` in the content), `game` (path relative to the SD root), `input` (input script, see `input_script.h`) |
+| length | `frames`, `seconds` |
+| checks | `hash=<frames>` (video and audio hashes), `dump` (frame dumps at the hash frames), `audio_from` |
+| start | `loadstate`, `savestate`, `statefile`, `stateanyrev`, `ffwd=N` (no draws before frame N), `play_from` |
+| determinism | `deterministic` (default 1: fixed clock, ticks, entropy; scripted input only), `fresh` (default 1: empty user directory per run), `fsdelay` (RomFS delay in %, default 100) |
+| renderer | `renderer` (`gx2` default, or `software`), `gx2present`, `hwvs` and `hwlit`, `vtxdirect`, `gx2async` (default 0 in batteries, 1 in play), `shadercache`, `frameskip=N`, `sdl` |
+| GX2 per-draw work | `lutcache`, `lutsame`, `statecache`, `pipememo`, `vtxinplace`, `unidelta`, `unireuse` (all default 1) |
+| GPU vertex shaders | `intattr` and `hwaddr` (default 1: deep-stack programs on GX2), `flatjmp` (default 0: 1 miscompiles NSMB2's skinned lighting on the console), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/azahar/glsl/`), `glslvar` |
+| `gx2dbg=<mask>` | debug and A/B bits (see `core/util.h`, `core/rasterizer.h`, `vertex/hw_vertex.cpp`); e.g. `33554432` (0x2000000) turns the bind cache off |
+| CPU and cores | `jit` (default 1), `jitdiag` (JIT bisect modes), `jitvldst`, `jitvcdp`, `jitvmov`, `jitvfast` (VFP in the JIT, default 1), `jitvcmp` (native VCMP, default 1), `jitvmla` (native VMLA with a zero operand, default 1), `jitvcvt` (native int<->float VCVT, default 1), `tier2`, `t2opt`, `vsthreads` (default 2), `vstgpucore`, `fastvs` (default 1), `gputhread`, `gx2core2` (default 1), `predictirq` (default 1), `predzero` (dcbz the predictor's list copies, default 1), `strzero` (dcbz the uniform and index streams, default 1), `pipedirty` (pipeline memo dirty flag, default 1), `jitldm` (one page check per LDM/STM/VLDM/VSTM, default 1), `jitcold` (memory slow paths out of line, default 1), `jitldcount` (JITLDST counts of single loads/stores by base, default 0), `jitdump=<hex pc>,...` (JITDUMP of regions covering them), `flushskip` (default 1) |
+| visual fixes | `gx2_vs_gsel` (default 1: no data-dependent branch in GPU vertex shaders; uniform reads as clamped read + select, RCP/RSQ guards as selects, 0 = before I1), `gx2_vs_selmax` (default 0; n: IFs over <= n ALU ops as selects, A/B: Cemu lost NSMB2 particles with 32), `gx2_vs_predcpu` (default = `gx2_vs_gsel`: a compiled VS with a predicate-then-ALU site draws on the CPU, HWPRED lines), `gx2_vs_nofma` (default = `gx2_vs_gsel`: precise ordered dot products / products), `hwnest` (default = not `gx2_vs_gsel`; 1: vertex shaders with nested indexed uniform reads, the text and sprite shaders, run on the CPU; the console GPU dropped glyphs under the branchy reads), `rtflush` (default 1: colour-buffer flush before a rendered surface is sampled; the NSMB2 wipe strip) |
+| texture uploads | `etcgpu` (default 1: ETC1/ETC1A4 textures decoded by a GX2 draw instead of on the CPU; NSMB2 +3.4 %, slow frames halved, frames identical) |
+| memos | `fbmemo`, `invmemo`, `texmemo`, `vsmemo` (default 1: repeat framebuffer lookups, invalidations, texture-unit lookups, vertex-shader key hashes skipped), `fetchmemo` (default 0) |
+| cores 0 and memory | `fastmem` (default 1: guest-memory window for JIT loads and stores, console only; Cemu falls back), `fmlayout` (default 1: 128 KB-aligned code and stack placement, needed for fastmem's coverage; affects new save states), `dspasync` (default 1: HLE audio frames computed on core 0, exact) |
+| float maths | `vfprelaxed` (default 3: VFP add/sub/mul/div straight on the FPU, multiply-accumulate exact; bit-exact, NSMB2 +4.5 %; 1: also multiply-accumulate fused, faster but not bit-exact; 0: the exact checked path) |
+| experimental | `fmdebug` (fastmem fault diagnostics), `d6` (default 0: PICA decode on core 0), `jitsb`, `relblank` (all default 0), `vtxguard` (default 1), `swapdepth` (default 2) |
+| measurement | `jitdump`, `upmeas`, `xferlog=<first>,<last>`, `wipelog`, `scissorlog` |
+| timing | `framelimit=<percent>` (Citra's limiter, default 100; 0 = off), `limitlag=<ms>` (how far behind it may fall and catch up) |
+| Cemu tests | `cemuexit` (skip the menu/relaunch at exit), `noresize` (grow files by writing zeros: Cemu's Linux host FS cannot resize) |
+| profiling | `spinners` and `sampler` (default 1), `instr_from=N` (sampler start frame), `steady=N`, `meas` (per-frame counters), `measrep` (draw repeats, Cemu), `fptest` (JIT FP exactness), `gpuscissor` (1-pixel scissor: Wii U GPU cost) |
+| output | `tv_both`, `noaudio` |
+| menu | `splash` (default 1: logo, version, Exp level and the experimental-build warning for 3 s before the picker; A skips), `gametitles` (default 1: SMDH titles next to the file names in the picker, cached in `titles.txt`), `loadscreen` (default 1: game name and loading stage after a game is picked, the load result if it fails) |
+
+`sd:/wiiu/azahar/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
+
+## Log lines
+
+Everything logged goes to `sd:/wiiu/azahar/log.txt` and, as UDP broadcast on port 4405, to any UDP log listener on the network, with each line tagged `[azahar]`. The lines worth reading:
+
+| line | meaning |
+|---|---|
+| `RESULT <run> status=… fps_play=… v<frame>=… a<frame>=… build=…` | one per run: status, speed and the hashes |
+| `HASH frame=… v=… a=…` | one per hash frame |
+| `PERF incl/self …` | every stats window: time per subsystem bucket (cpu, svc, gpu, vsh, gx2_*) |
+| `PERF-END …` | the same for the whole run: frame-time percentiles, core use, atomic64 callers |
+| `PROF samples=… / PROF host … / PROF guest …` | 1 kHz sampler: share per bucket, then the hottest host and guest PCs. Full tables go to the run's `profile.txt`. Symbolize host PCs against the ELF using the `anchor main=` line. |
+| `PROF wait …` | where the emulation thread waited while its core was idle (`idle=` samples); table `W` in `profile.txt` |
+| `HWVS draws=… fallbacks=… gathered=…` | hardware vertex shader counters, every 2 s |
