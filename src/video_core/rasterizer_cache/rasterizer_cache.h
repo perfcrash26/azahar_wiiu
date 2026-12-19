@@ -4,10 +4,17 @@
 
 #pragma once
 
+#include <cstring>
+#include <chrono>
 #include <type_traits>
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
+#include "common/wiiu_perf.h"
+#include "video_core/wiiu/gpu_thread/gpu_thread.h"
+#include "core/wiiu/pagemarks/write_map.h"
+#include "video_core/wiiu_meas.h"
 #include "common/alignment.h"
+#include "common/swap.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
@@ -17,6 +24,7 @@
 #include "video_core/pica/regs_external.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
+#include "video_core/rasterizer_cache/memo.h"
 #include "video_core/rasterizer_cache/surface_base.h"
 #include "video_core/renderer_base.h"
 #include "video_core/texture/texture_decode.h"
@@ -103,6 +111,14 @@ RasterizerCache<T>::~RasterizerCache() {
 template <class T>
 void RasterizerCache<T>::TickFrame() {
     custom_tex_manager.TickFrame();
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        static u64 frames = 0, gen0 = g_cache_gen;
+        if (++frames >= 120) {
+            WiiUMeas::LookReport(frames, g_cache_gen - gen0, slot_surfaces.size());
+            frames = 0;
+            gen0 = g_cache_gen;
+        }
+    }
     RunGarbageCollector();
 
     const auto new_filter = Settings::values.texture_filter.GetValue();
@@ -147,6 +163,7 @@ void RasterizerCache<T>::RunGarbageCollector() {
 
 template <class T>
 void RasterizerCache<T>::RemoveFramebuffers(SurfaceId surface_id) {
+    g_cache_gen++; // fbmemo: a framebuffer may go
     for (auto it = framebuffers.begin(); it != framebuffers.end();) {
         const auto& params = it->first;
         if (params.color_id == surface_id || params.depth_id == surface_id) {
@@ -370,7 +387,9 @@ bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
     SurfaceId fill_surface_id = slot_surfaces.insert(runtime, params);
     Surface& fill_surface = slot_surfaces[fill_surface_id];
 
-    std::memcpy(&fill_surface.fill_data[0], &config.value_32bit, sizeof(u32));
+    // The fill pattern is the 3DS's little-endian bytes, also on big-endian hosts
+    const u32_le fill_value = config.value_32bit;
+    std::memcpy(&fill_surface.fill_data[0], &fill_value, sizeof(u32));
     if (config.fill_32bit) {
         fill_surface.fill_size = 4;
     } else if (config.fill_24bit) {
@@ -563,6 +582,11 @@ typename T::Surface& RasterizerCache<T>::GetTextureSurface(
 template <class T>
 SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo& info,
                                                 u32 max_level) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.tex_calls++;
+        look_timer.emplace(WiiUMeas::g_look.tex_ns);
+    }
     if (info.physical_address == 0) [[unlikely]] {
         // Can occur when texture addr is null or its memory is unmapped/invalid
         // HACK: In this case, the correct behaviour for the PICA is to use the last
@@ -711,6 +735,16 @@ typename T::Surface& RasterizerCache<T>::GetTextureCube(const TextureCubeConfig&
 template <class T>
 FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color_fb,
                                                                 bool using_depth_fb) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.fb_calls++;
+        look_timer.emplace(WiiUMeas::g_look.fb_ns);
+    }
+    // fbmemo / I7 gx2_fbmemo (rasterizer_cache/memo.h)
+    const auto key_now = FbMemoNarrow(regs.reg_array.data());
+    if (auto hit = FbMemoFind(using_color_fb, using_depth_fb, key_now)) {
+        return *hit;
+    }
     const auto& config = regs.framebuffer.framebuffer;
 
     const s32 framebuffer_width = config.GetWidth();
@@ -797,6 +831,9 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
     if (new_framebuffer) {
         it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
     }
+    if (g_fb_memo) {
+        FbMemoStore(it->second, fb_rect, key_now, using_color_fb, using_depth_fb);
+    }
 
     return FramebufferHelper<T>{this, &slot_framebuffers[it->second],
                                 regs.framebuffer.framebuffer.IsFlipped(), regs.rasterizer, fb_rect};
@@ -878,12 +915,19 @@ template <class T>
 template <MatchFlags find_flags>
 SurfaceId RasterizerCache<T>::FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                                         std::optional<SurfaceInterval> validate_interval) {
+    std::optional<WiiUMeas::LookTimer> look_timer;
+    if (WiiUMeas::g_lookmeas) [[unlikely]] {
+        WiiUMeas::g_look.find_calls++;
+        look_timer.emplace(WiiUMeas::g_look.find_ns);
+    }
     SurfaceId match_id{};
     bool match_valid = false;
     u32 match_scale = 0;
     SurfaceInterval match_interval{};
 
     ForEachSurfaceInRegion(params.addr, params.size, [&](SurfaceId surface_id, Surface& surface) {
+        if (WiiUMeas::g_lookmeas) [[unlikely]]
+            WiiUMeas::g_look.find_visits++;
         const bool res_scale_matched = match_scale_type == ScaleMatch::Exact
                                            ? (params.res_scale == surface.res_scale)
                                            : (params.res_scale <= surface.res_scale);
@@ -976,6 +1020,11 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
         return;
     }
 
+    // Nothing invalid in the interval (the usual case per draw): no intersection set built
+    // (it allocated on every call, p71 D0d)
+    if (surface.IsRegionValid(validate_interval)) {
+        return;
+    }
     SurfaceRegions validate_regions = surface.invalid_regions & validate_interval;
 
     if (validate_regions.empty()) {
@@ -1038,6 +1087,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
 
 template <class T>
 void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interval) {
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Gx2Upload);
     MICROPROFILE_SCOPE(RasterizerCache_UploadSurface);
 
     const SurfaceParams load_info = surface.FromInterval(interval);
@@ -1051,9 +1101,68 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         return;
     }
 
-    const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    std::span<u8> upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    // asyncinv: an item queued before a CPU write reads the pages as they were then
+    static std::vector<u8> patched;
+    if (VideoCore::GpuThread::g_snaps_live.load(std::memory_order_acquire)) [[unlikely]] {
+        if (VideoCore::GpuThread::PatchFromSnapshots(load_info.addr, upload_data, patched))
+            upload_data = patched;
+    }
+    if (WiiUMeas::g_tex_read) [[unlikely]] {
+        u64 sum = 0;
+        for (const u8 b : upload_data)
+            sum += b;
+        WiiUMeas::g_tex_sink = sum;
+    }
+    if (WiiUMeas::g_tex_hash) [[unlikely]]
+        WiiUMeas::g_tex_sink =
+            Common::ComputeHash64<Common::HashAlgo64::CityHash>(upload_data.data(), upload_data.size());
+    if (WiiUMeas::g_texskip && False(surface.flags & SurfaceFlagBits::Custom)) {
+        // texskip (G1, Pokemon: 85-98% of re-uploads carry the same bytes): the texture still holds them
+        // when nothing wrote the surface since the last upload of this range (valid_gen unchanged)
+        const u64 h = Common::ComputeHash64<Common::HashAlgo64::CityHash>(upload_data.data(), upload_data.size());
+        const bool same = surface.skip_gen == surface.valid_gen && surface.skip_addr == load_info.addr &&
+                          surface.skip_end == load_info.end && surface.skip_hash == h;
+        surface.skip_addr = load_info.addr;
+        surface.skip_end = load_info.end;
+        surface.skip_hash = h;
+        surface.skip_gen = surface.valid_gen + 1; // what the caller's MarkValid leaves
+        if (same) {
+            WiiUMeas::g_texskipped++;
+            WiiUMeas::g_texskip_bytes += upload_data.size();
+            if constexpr (requires { runtime.WaitIdle(); })
+                if (WiiUMeas::g_texskip_wait)
+                    runtime.WaitIdle(); // as the upload would have
+            return;
+        }
+    }
+    if constexpr (requires { runtime.DecodeEtcOnGpu(surface, Common::Rectangle<u32>{}, 0u, 0u,
+                                                      false, std::span<const u8>{}); }) {
+        // etcgpu: compressed level-0 tiles go to the GPU as they are (no CPU decode or copy)
+        const bool etc1 = load_info.pixel_format == PixelFormat::ETC1;
+        if ((etc1 || load_info.pixel_format == PixelFormat::ETC1A4) &&
+            surface.LevelOf(load_info.addr) == 0 &&
+            runtime.DecodeEtcOnGpu(surface, surface.GetSubRect(load_info), load_info.width,
+                                   load_info.height, !etc1, upload_data)) {
+            return;
+        }
+    }
+    if constexpr (requires { runtime.DecodeOnGpu(surface, Common::Rectangle<u32>{}, 0u, 0u,
+                                                   PixelFormat::RGBA8, std::span<const u8>{}); }) {
+        // gx2_texdecode (I2): the other formats' level-0 bytes decoded by the GPU (no CPU codec,
+        // Morton copy or row upload); key off / unsupported: the CPU path below
+        if (surface.LevelOf(load_info.addr) == 0 && !dump_textures &&
+            False(surface.flags & SurfaceFlagBits::Custom) &&
+            runtime.DecodeOnGpu(surface, surface.GetSubRect(load_info), load_info.width,
+                                load_info.height, load_info.pixel_format, upload_data)) {
+            return;
+        }
+    }
+    const bool upmeas = WiiUMeas::g_upmeas;
+    const auto t0 = upmeas ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
+    const auto t1 = upmeas ? std::chrono::steady_clock::now() : t0;
 
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);
@@ -1070,6 +1179,15 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         .texture_level = surface.LevelOf(load_info.addr),
     };
     surface.Upload(upload, staging);
+    if (upmeas) [[unlikely]] {
+        const auto t2 = std::chrono::steady_clock::now();
+        const auto ns = [](auto d) {
+            return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+        };
+        WiiUMeas::Upload(load_info.addr, static_cast<u32>(upload_data.size()),
+                         static_cast<u32>(load_info.pixel_format), upload_data.data(), ns(t1 - t0),
+                         ns(t2 - t1), ns(t2.time_since_epoch()));
+    }
 }
 
 template <class T>
@@ -1259,6 +1377,7 @@ void RasterizerCache<T>::ClearAll(bool flush) {
 
     // Remove the whole cache without really looking at it.
     cached_pages -= flush_interval;
+    g_cache_gen++;
     dirty_regions.clear();
     page_table.clear();
 }
@@ -1271,6 +1390,8 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
 
     const SurfaceInterval flush_interval(addr, addr + size);
     SurfaceRegions flushed_intervals;
+    // meas=1: did this flush find GPU-written data at all (a clean one needs no GPU wait)
+    WiiUMeas::FlushFound(!RangeFromInterval(dirty_regions, flush_interval).empty());
 
     for (const auto& [region, surface_id] : RangeFromInterval(dirty_regions, flush_interval)) {
         if (flush_surface_id && surface_id != flush_surface_id) {
@@ -1307,7 +1428,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
     }
 
     // Reset dirty regions
-    dirty_regions -= flushed_intervals;
+    if (!flushed_intervals.empty()) {
+        g_cache_gen++;
+        dirty_regions -= flushed_intervals;
+    }
 }
 
 template <class T>
@@ -1322,6 +1446,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     }
 
     const SurfaceInterval invalid_interval(addr, addr + size);
+
+    const u64 gen_in = g_cache_gen;
+    if (InvMemoHit(addr, size, region_owner_id, gen_in)) { // invmemo (rasterizer_cache/memo.h)
+        return;
+    }
 
     if (region_owner_id) {
         Surface& region_owner = slot_surfaces[region_owner_id];
@@ -1352,6 +1481,9 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     });
 
     if (region_owner_id) {
+        // GPU write map backstop (GPU thread): this FCRAM must have been marked when queued
+        VideoCore::GpuWriteMap::CheckDirty(invalid_interval.lower(),
+                                           invalid_interval.upper() - invalid_interval.lower());
         dirty_regions.set({invalid_interval, region_owner_id});
     } else {
         dirty_regions.erase(invalid_interval);
@@ -1360,6 +1492,8 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     for (const SurfaceId surface_id : remove_surfaces) {
         UnregisterSurface(surface_id);
     }
+    g_cache_gen++; // dirty_regions changed
+    InvMemoStore(addr, size, region_owner_id, gen_in, !remove_surfaces.empty());
 }
 
 template <class T>
@@ -1401,6 +1535,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
                "Trying to register an already registered surface");
 
     surface.flags |= SurfaceFlagBits::Registered;
+    g_cache_gen++;
     UpdatePagesCachedCount(surface.addr, surface.size, 1);
     ForEachPage(surface.addr, surface.size,
                 [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -1413,6 +1548,7 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
                "Trying to unregister an already unregistered surface");
 
     surface.flags &= ~SurfaceFlagBits::Registered;
+    g_cache_gen++;
     UpdatePagesCachedCount(surface.addr, surface.size, -1);
     ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {
         const auto page_it = page_table.find(page);

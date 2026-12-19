@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <array>
+
 #include <functional>
 #include <list>
 #include <optional>
@@ -14,6 +16,7 @@
 #include <tsl/robin_map.h>
 
 #include "video_core/rasterizer_cache/framebuffer_base.h"
+#include "video_core/rasterizer_cache/fb_memo.h"
 #include "video_core/rasterizer_cache/sampler_params.h"
 #include "video_core/rasterizer_cache/surface_params.h"
 #include "video_core/rasterizer_cache/texture_cube.h"
@@ -225,6 +228,27 @@ private:
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
     SurfaceMap dirty_regions;
+    /// fbmemo / I7 gx2_fbmemo and invmemo (rasterizer_cache/memo.h)
+    std::optional<FramebufferHelper<T>> FbMemoFind(bool using_color_fb, bool using_depth_fb,
+                                                   const FbMemo::Key& key_now);
+    void FbMemoStore(FramebufferId fb_id, const Common::Rectangle<u32>& fb_rect,
+                     const FbMemo::Key& key_now, bool using_color_fb, bool using_depth_fb);
+    bool InvMemoHit(PAddr addr, u32 size, SurfaceId region_owner_id, u64 gen_in);
+    void InvMemoStore(PAddr addr, u32 size, SurfaceId region_owner_id, u64 gen_in, bool removed);
+
+    struct InvalidateMemo {
+        PAddr addr = 0;
+        u32 size = 0;
+        SurfaceId owner{};
+        u64 gen = ~0ULL;
+    };
+    std::array<InvalidateMemo, 2> last_invalidate{}; ///< invmemo: a draw's colour and depth targets
+    struct FramebufferMemo {
+        FramebufferId fb_id{};
+        Common::Rectangle<u32> rect{};
+        std::array<u32, 0x40> raster{}, fb{}; ///< PICA registers 0x40-0x7F and 0x100-0x13F
+        FbMemo::Stamp stamp; ///< generation, flags and I7 key (target + viewport words)
+    } fb_memo; ///< fbmemo
     PageMap cached_pages;
     u32 resolution_scale_factor;
     FramebufferParams fb_params;

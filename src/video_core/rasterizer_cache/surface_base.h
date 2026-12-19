@@ -12,6 +12,22 @@ namespace VideoCore {
 
 using SurfaceRegions = boost::icl::interval_set<PAddr, std::less, SurfaceInterval>;
 
+/// invmemo (battery key): RasterizerCache::InvalidateRegion skips a call identical to the last
+/// region-owner call when nothing in the cache changed since (exact: that call is a no-op).
+/// g_cache_gen counts every change the call depends on: surface valid regions, registration,
+/// dirty regions (GPU thread only, as the cache itself)
+extern bool g_inv_memo;
+/// fbmemo (battery key): GetFramebufferSurfaces reuses the previous draw's framebuffer when the
+/// rasterizer + framebuffer registers, the flags and g_cache_gen are unchanged (exact: the lookup
+/// is a function of those)
+extern bool g_fb_memo;
+/// I7 gx2_fbmemo (stable name; 0 = the fbmemo key before I7: all of PICA regs 0x40-0x7F and
+/// 0x100-0x13F): the memo key is only what the lookup reads, the target words (0x100 mode for
+/// shadow, 0x116-0x117 formats, 0x11C-0x11E addresses + size) and the viewport (0x41, 0x43, 0x68).
+/// Read per lookup: a run-time switch takes effect at the next draw.
+extern bool g_fb_memo_narrow;
+inline u64 g_cache_gen = 0;
+
 struct Material;
 
 enum class SurfaceFlagBits : u32 {
@@ -65,11 +81,14 @@ public:
     }
 
     void MarkValid(SurfaceInterval interval) {
+        g_cache_gen++;
         invalid_regions.erase(interval);
         modification_tick++;
+        valid_gen++; // texskip: any way the texture got new contents
     }
 
     void MarkInvalid(SurfaceInterval interval) {
+        g_cache_gen++;
         invalid_regions.insert(interval);
         modification_tick++;
     }
@@ -90,6 +109,12 @@ public:
     u32 fill_size = 0;
     std::array<u8, 4> fill_data{};
     u64 modification_tick = 1;
+    /// texskip (G1): bumped by every MarkValid (upload, copy, reinterpretation, render-target write). An
+    /// upload records the guest bytes' hash with the value MarkValid will leave; a later re-upload of the
+    /// same range with the same hash and no MarkValid since leaves the texture as it is
+    u64 valid_gen = 0;
+    PAddr skip_addr = 0, skip_end = 0;
+    u64 skip_hash = 0, skip_gen = ~0ull;
 };
 
 } // namespace VideoCore
