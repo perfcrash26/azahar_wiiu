@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fmt/format.h>
 #include "common/archives.h"
+#include "common/wiiu_perf.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/scm_rev.h"
@@ -38,6 +39,7 @@
 #include "core/hle/kernel/shared_memory.h"
 #include "core/hle/kernel/shared_page.h"
 #include "core/hle/kernel/svc.h"
+#include "core/arm/dyncom/arm_dyncom_trans.h"
 #include "core/hle/kernel/svc_wrapper.h"
 #include "core/hle/kernel/thread.h"
 #include "core/hle/kernel/timer.h"
@@ -2064,6 +2066,8 @@ Result SVC::InvalidateInstructionCacheRange(u32 addr, u32 size) {
 
 Result SVC::InvalidateEntireInstructionCache() {
     for (size_t i = 0; i < system.GetNumCores(); i++) {
+        Core::dyncom_stats.clear_full++;
+        Core::dyncom_stats.clear_reason = 1;
         system.GetCore(i).ClearInstructionCache();
     }
     return ResultSuccess;
@@ -2438,6 +2442,7 @@ MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));
 
 void SVC::CallSVC(u32 immediate) {
     MICROPROFILE_SCOPE(Kernel_SVC);
+    WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Svc);
     system.perf_stats->BeginSVCProcessing();
 
     // Lock the kernel mutex when we enter the kernel HLE.

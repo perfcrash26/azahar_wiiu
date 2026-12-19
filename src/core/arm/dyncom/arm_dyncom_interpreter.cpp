@@ -9,12 +9,19 @@
 #define CITRA_IGNORE_EXIT(x)
 
 #include <algorithm>
+#include <chrono>
+#include <unordered_map>
+#include "core/arm/dyncom/jit_ppc/arm_jit.h"
+#include "core/arm/dyncom/jit_ppc/emitter/code_memory.h"
 #include <cstdio>
 #include "common/common_types.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
+#include <array>
+#include <string>
 #include "core/arm/dyncom/arm_dyncom_dec.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
+#include "core/arm/dyncom/guest_prof.h"
 #include "core/arm/dyncom/arm_dyncom_run.h"
 #include "core/arm/dyncom/arm_dyncom_thumb.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
@@ -859,7 +866,9 @@ static int InterpreterTranslateBlock(ARMul_State* cpu, std::size_t& bb_start, u3
     u32 phys_addr = addr;
     u32 pc_start = cpu->Reg[15];
 
+    Core::dyncom_stats.blocks++;
     while (ret == TransExtData::NON_BRANCH) {
+        Core::dyncom_stats.insts++;
         u32 inst_size = InterpreterTranslateInstruction(cpu, phys_addr, inst_base);
         phys_addr += inst_size;
 
@@ -894,6 +903,18 @@ static int InterpreterTranslateSingle(ARMul_State* cpu, std::size_t& bb_start, u
     return KEEP_GOING;
 }
 
+// P4 JIT: translates the one ARM instruction at pc for JitRunOne, without registering a block.
+// Returns false when it would not fit or isn't a plain (non-branching) instruction.
+bool JitTranslateOne(ARMul_State* cpu, u32 pc, u32* offset) {
+    if (trans_cache_buf_top > TRANS_CACHE_SIZE - TRANS_CACHE_MARGIN)
+        return false;
+    ARM_INST_PTR inst_base = nullptr;
+    const std::size_t start = trans_cache_buf_top;
+    InterpreterTranslateInstruction(cpu, pc, inst_base);
+    *offset = static_cast<u32>(start);
+    return inst_base->br == TransExtData::NON_BRANCH;
+}
+
 static int clz(unsigned int x) {
     int n;
     if (x == 0)
@@ -920,6 +941,58 @@ static int clz(unsigned int x) {
 }
 
 MICROPROFILE_DEFINE(DynCom_Execute, "DynCom", "execute", MP_RGB(255, 0, 0));
+
+// P4 JIT statistics: instructions dyncom ran itself, by ARM/Thumb (PPC builds with the JIT on)
+#if defined(CITRA_JIT_PPC32)
+#define JIT_COUNT_INTERP()                                                                         \
+    do {                                                                                           \
+        if (cpu->jit) {                                                                            \
+            ArmJitPPC::g_stats.interp[cpu->TFlag & 1]++;                                           \
+        }                                                                                          \
+    } while (0)
+#else
+#define JIT_COUNT_INTERP()
+#endif
+
+#ifdef CITRA_WIIU_OPHIST
+// Wii U phase-4 build option: executed-instruction histogram by handler index, and the number of
+// block dispatches (translation-cache lookups). Reported by WiiUOphistReport() at exit.
+static u64 wiiu_ophist[512];
+static u64 wiiu_dispatches;
+// JIT sizing: Thumb dispatches, instructions run per dispatch, and instructions per block start
+static u64 wiiu_thumb_dispatches;
+static u64 wiiu_run_hist[33];
+static std::unordered_map<u32, u64> wiiu_block_instrs;
+static u32 wiiu_last_pc;
+static unsigned wiiu_last_n;
+static bool wiiu_last_valid;
+static void WiiUAccountRun(unsigned num_instrs) {
+    if (!wiiu_last_valid)
+        return;
+    const unsigned run = num_instrs >= wiiu_last_n ? num_instrs - wiiu_last_n : num_instrs;
+    wiiu_run_hist[std::min(run, 32u)]++;
+    wiiu_block_instrs[wiiu_last_pc] += run;
+}
+#define WIIU_OPHIST_COUNT(idx) wiiu_ophist[(idx) & 511]++
+#define WIIU_DISPATCH_COUNT()                                                                      \
+    do {                                                                                           \
+        wiiu_dispatches++;                                                                         \
+        WiiUAccountRun(num_instrs);                                                                \
+        wiiu_last_pc = cpu->Reg[15];                                                               \
+        wiiu_last_n = num_instrs;                                                                  \
+        wiiu_last_valid = true;                                                                    \
+        wiiu_thumb_dispatches += cpu->TFlag;                                                       \
+    } while (0)
+#define WIIU_END_COUNT()                                                                           \
+    do {                                                                                           \
+        WiiUAccountRun(num_instrs);                                                                \
+        wiiu_last_valid = false;                                                                   \
+    } while (0)
+#else
+#define WIIU_OPHIST_COUNT(idx)
+#define WIIU_DISPATCH_COUNT()
+#define WIIU_END_COUNT()
+#endif
 
 unsigned InterpreterMainLoop(ARMul_State* cpu) {
     MICROPROFILE_SCOPE(DynCom_Execute);
@@ -979,6 +1052,8 @@ unsigned InterpreterMainLoop(ARMul_State* cpu) {
     if (num_instrs >= cpu->NumInstrsToExecute)                                                     \
         goto END;                                                                                  \
     num_instrs++;                                                                                  \
+    WIIU_OPHIST_COUNT(inst_base->idx);                                                             \
+    JIT_COUNT_INTERP();                                                                            \
     goto* InstLabel[inst_base->idx]
 #else
 #define GOTO_NEXT_INST                                                                             \
@@ -1419,7 +1494,9 @@ unsigned InterpreterMainLoop(ARMul_State* cpu) {
 // GCC and Clang have a C++ extension to support a lookup table of labels. Otherwise, fallback
 // to a clunky switch statement.
 #if defined __GNUC__ || defined __clang__
-    void* InstLabel[] = {&&VMLA_INST,
+    // static: a local table is rebuilt (an 800-byte memcpy) on every call, and the JIT enters
+    // here once per instruction it hands back (JitRunOne): 10% of a console JIT run
+    static void* const InstLabel[] = {&&VMLA_INST,
                          &&VMLS_INST,
                          &&VNMLA_INST,
                          &&VNMLS_INST,
@@ -1633,7 +1710,17 @@ unsigned InterpreterMainLoop(ARMul_State* cpu) {
     std::size_t ptr;
 
     LOAD_NZCVT;
+    // JitRunOne: run the one instruction at jit_single - 1, then END (NumInstrsToExecute is 1)
+    if (cpu->jit_single) [[unlikely]] {
+        ptr = cpu->jit_single - 1;
+        cpu->jit_single = 0;
+        inst_base = (arm_inst*)&trans_cache_buf[ptr];
+        GOTO_NEXT_INST;
+    }
 DISPATCH: {
+    WIIU_DISPATCH_COUNT();
+    if (GuestProf::g_on) [[unlikely]]
+        GuestProf::Block(cpu, num_instrs);
     if (!cpu->NirqSig) {
         if (!(cpu->Cpsr & 0x80)) {
             goto END;
@@ -1645,16 +1732,85 @@ DISPATCH: {
     else
         cpu->Reg[15] &= 0xfffffffc;
 
-    // Find the cached instruction cream, otherwise translate it...
-    auto itr = cpu->instruction_cache.find(cpu->Reg[15]);
-    if (itr != cpu->instruction_cache.end()) {
-        ptr = itr->second;
-    } else if (cpu->NumInstrsToExecute != 1) {
-        if (InterpreterTranslateBlock(cpu, ptr, cpu->Reg[15]) == FETCH_EXCEPTION)
-            goto END;
-    } else {
-        if (InterpreterTranslateSingle(cpu, ptr, cpu->Reg[15]) == FETCH_EXCEPTION)
-            goto END;
+    // Another core reset the shared translation buffer: this core's blocks are gone
+    if (cpu->cache_generation != trans_cache_generation) [[unlikely]] {
+        cpu->instruction_cache.clear();
+        cpu->InvalidateBlockLookup();
+        if (cpu->jit)
+            cpu->jit->Flush();
+        cpu->cache_generation = trans_cache_generation;
+    }
+    // P4 JIT: a compiled region runs only when the remaining budget covers all of it, so the
+    // instruction count and the stop point are the same as dyncom's
+    if (cpu->jit && !cpu->TFlag) {
+        const auto* region = cpu->jit->Lookup(cpu->Reg[15]);
+        if (region && !(ArmJitPPC::g_diag & ArmJitPPC::DiagNoExec)) {
+            if (num_instrs + region->n <= cpu->NumInstrsToExecute) {
+                const u64 left = cpu->NumInstrsToExecute - num_instrs;
+                if (ArmJitPPC::CodeMemory::Writable()) [[unlikely]] {
+                    if (ArmJitPPC::g_stats.write_leaks++ == 0)
+                        LOG_ERROR(Core_ARM11, "JIT: code area left writable before running pc={:08x}",
+                                  cpu->Reg[15]);
+                    ArmJitPPC::CodeMemory::EndWrite(nullptr, 0);
+                }
+                const bool trace = ArmJitPPC::g_diag & ArmJitPPC::DiagTrace;
+                if (trace)
+                    ArmJitPPC::TraceRun(cpu->Reg[15], reinterpret_cast<const void*>(region->code), -1);
+                u32 budget = left > 0xffffffffu ? 0xffffffffu : static_cast<u32>(left);
+                if (ArmJitPPC::g_dispstat) [[unlikely]] {
+                    ArmJitPPC::DispStat(cpu->Reg[15], 0, false);
+                    ArmJitPPC::DispRegionEnter(num_instrs);
+                }
+                const u32 t0 = ArmJitPPC::Tick();
+                const u32 ran = region->code(cpu, budget);
+                const u32 dt = ArmJitPPC::Tick() - t0;
+                ArmJitPPC::g_stats.region_ticks += dt;
+                if (trace)
+                    ArmJitPPC::TraceRun(cpu->Reg[15], nullptr, static_cast<int>(ran));
+                num_instrs += ran;
+                ArmJitPPC::g_stats.runs++;
+                if (ArmJitPPC::g_dispstat) [[unlikely]]
+                    ArmJitPPC::DispRegionReturn(num_instrs);
+                ArmJitPPC::g_stats.instrs += ran;
+                ArmJitPPC::g_stats.stops[region->stop]++;
+                goto DISPATCH;
+            }
+        }
+    }
+    if (cpu->jit && ArmJitPPC::g_dispstat) [[unlikely]] {
+        // dispstat: why dyncom runs this block (Thumb, or the slot: budget short, cold, uncompilable, another PC)
+        const u8 st = cpu->TFlag ? 9 : cpu->jit->PeekState(cpu->Reg[15]);
+        ArmJitPPC::DispStat(cpu->Reg[15], st == 9 ? 5 : st == 1 ? 1 : st == 0 ? 2 : st == 2 ? 3 : 4, cpu->TFlag);
+    }
+    {
+        const u32 pc = cpu->Reg[15];
+        auto& entry = cpu->block_lookup[(pc >> 1) & ((1u << ARMul_State::BlockLookupBits) - 1)];
+        if (entry.pc == pc && entry.epoch == cpu->lookup_epoch) [[likely]] {
+            ptr = entry.offset;
+        } else {
+            // Find the cached instruction cream, otherwise translate it...
+            auto itr = cpu->instruction_cache.find(pc);
+            if (itr != cpu->instruction_cache.end()) {
+                ptr = itr->second;
+            } else if (trans_cache_buf_top > TRANS_CACHE_SIZE - TRANS_CACHE_MARGIN) [[unlikely]] {
+                // Buffer full (now that caches survive page table switches): start over
+                Core::dyncom_stats.buffer_full++;
+                ResetTranslationBuffer();
+                cpu->instruction_cache.clear();
+                cpu->InvalidateBlockLookup();
+                if (cpu->jit)
+                    cpu->jit->Flush();
+                cpu->cache_generation = trans_cache_generation;
+                goto DISPATCH;
+            } else if (cpu->NumInstrsToExecute != 1) {
+                if (InterpreterTranslateBlock(cpu, ptr, pc) == FETCH_EXCEPTION)
+                    goto END;
+            } else {
+                if (InterpreterTranslateSingle(cpu, ptr, pc) == FETCH_EXCEPTION)
+                    goto END;
+            }
+            entry = {pc, cpu->lookup_epoch, static_cast<u32>(ptr)};
+        }
     }
 
 #ifdef ENABLE_GDBSTUB
@@ -2242,7 +2398,6 @@ LDREX_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-
         RD = cpu->ReadMemory32(read_addr);
         cpu->SetExclusiveMemoryAddress(read_addr, RD);
     }
@@ -2255,7 +2410,6 @@ LDREXB_INST: {
     if (inst_base->cond == ConditionCode::AL || CondPassed(cpu, inst_base->cond)) {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
-
 
         RD = cpu->ReadMemory8(read_addr);
         cpu->SetExclusiveMemoryAddress(read_addr, RD);
@@ -2270,7 +2424,6 @@ LDREXH_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-
         RD = cpu->ReadMemory16(read_addr);
         cpu->SetExclusiveMemoryAddress(read_addr, RD);
     }
@@ -2283,7 +2436,6 @@ LDREXD_INST: {
     if (inst_base->cond == ConditionCode::AL || CondPassed(cpu, inst_base->cond)) {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
-
 
         RD = cpu->ReadMemory32(read_addr);
         RD2 = cpu->ReadMemory32(read_addr + 4);
@@ -3871,7 +4023,19 @@ SWI_INST: {
         cpu->NumInstrsToExecute =
             num_instrs >= cpu->NumInstrsToExecute ? 0 : cpu->NumInstrsToExecute - num_instrs;
         num_instrs = 0;
-        Kernel::SVCContext{cpu->system}.CallSVC(inst_cream->num & 0xFFFF);
+        {
+            // ARM time = loop time minus SVCs (HLE services, GPU commands, rasterizer)
+            const auto svc_start = std::chrono::steady_clock::now();
+            if (ArmJitPPC::g_thread_time) [[unlikely]]
+                ArmJitPPC::ThreadSvc(0, inst_cream->num & 0xFFFF);
+            Kernel::SVCContext{cpu->system}.CallSVC(inst_cream->num & 0xFFFF);
+            const u64 svc_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - svc_start)
+                                   .count();
+            Core::dyncom_stats.svc_us += svc_us;
+            Core::dyncom_stats.svc_num_us[inst_cream->num & 127] += svc_us;
+            Core::dyncom_stats.svc_num_calls[inst_cream->num & 127]++;
+        }
         // The kernel would call ERET to get here, which clears exclusive memory state.
         cpu->UnsetExclusiveMemoryAddress();
     }
@@ -4581,6 +4745,7 @@ YIELD_INST: {
 #undef VFP_INTERPRETER_IMPL
 
 END: {
+    WIIU_END_COUNT();
     SAVE_NZCVT;
     cpu->NumInstrsToExecute = 0;
     return num_instrs;
@@ -4590,3 +4755,146 @@ INIT_INST_LENGTH: {
     return num_instrs;
 }
 }
+
+// JIT (jitvcdp=1): a VFP data-processing instruction straight through the routines dyncom's
+// handlers call (VADD_INST etc.: cpdo, then the exception update), without the interpreter loop
+void JitVfpCdp(ARMul_State* cpu, u32 inst) {
+    const u32 t0 = ArmJitPPC::Tick();
+    const u32 opc = (BIT(inst, 23) << 2) | (BIT(inst, 21) << 1) | BIT(inst, 20);
+    if (!BIT(inst, 8) && (opc == 3 || (opc == 2 && !BIT(inst, 6)))) {
+        const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
+        const u32 n = cpu->ExtReg[(BITS(inst, 16, 19) << 1) | BIT(inst, 7)];
+        const u32 m = cpu->ExtReg[(BITS(inst, 0, 3) << 1) | BIT(inst, 5)];
+        const u32 cn = cls(n), cm = cls(m);
+        const u32 why = (cpu->VFP[VFP_FPSCR] & 0x00370000) ? 3
+                        : (cn == 0 || cm == 0) ? 0 : (cn == 1 || cm == 1) ? 1 : (cn == 2 || cm == 2) ? 2 : 4;
+        ArmJitPPC::g_stats.cdp_why[why]++;
+    }
+    if (!BIT(inst, 8) && opc <= 1) { // VMLA family: factor zero, accumulator zero, all normal, other
+        const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
+        const u32 cd = cls(cpu->ExtReg[(BITS(inst, 12, 15) << 1) | BIT(inst, 22)]);
+        const u32 cn = cls(cpu->ExtReg[(BITS(inst, 16, 19) << 1) | BIT(inst, 7)]);
+        const u32 cm = cls(cpu->ExtReg[(BITS(inst, 0, 3) << 1) | BIT(inst, 5)]);
+        const bool ok = (cd == 0 || cd == 3) && (cn == 0 || cn == 3) && (cm == 0 || cm == 3);
+        ArmJitPPC::g_stats.cdp_mla[!ok ? 3 : (cn == 0 || cm == 0) ? 0 : cd == 0 ? 1 : 2]++;
+    }
+    const u32 ret = BIT(inst, 8) ? vfp_double_cpdo(cpu, inst, cpu->VFP[VFP_FPSCR])
+                                 : vfp_single_cpdo(cpu, inst, cpu->VFP[VFP_FPSCR]);
+    vfp_raise_exceptions(cpu, ret, inst, cpu->VFP[VFP_FPSCR]);
+    ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpCdpDirect]++;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[ArmJitPPC::OneVfpCdpDirect] += dt;
+    const u32 key = ArmJitPPC::CdpKey(inst);
+    ArmJitPPC::g_stats.cdp_calls[key]++;
+    ArmJitPPC::g_stats.cdp_ticks[key] += dt;
+}
+
+// P4 JIT: runs one instruction translated by JitTranslateOne through its dyncom handler. The
+// caller's flags are in the N/Z/C/V/T fields, which the loop's entry reloads from Cpsr.
+void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
+    const u32 t0 = ArmJitPPC::Tick();
+    SAVE_NZCVT;
+    const u64 budget = cpu->NumInstrsToExecute;
+    cpu->NumInstrsToExecute = 1;
+    cpu->jit_single = offset + 1;
+    InterpreterMainLoop(cpu);
+    cpu->NumInstrsToExecute = budget;
+    // (the JitRunOne instruction also counted as a dyncom one: take it back off)
+    if (ArmJitPPC::g_stats.interp[0])
+        ArmJitPPC::g_stats.interp[0]--;
+    ArmJitPPC::g_stats.one_calls[cls & 15]++;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+}
+
+// jitexcl: LDREX / STREX (word, byte, halfword) and MRC / MCR p15 without the interpreter loop: the
+// same steps as their handlers above. Always executed (condition AL), no flags involved.
+void JitRunFast(ARMul_State* cpu, u32 inst, u32 cls) {
+    const u32 t0 = ArmJitPPC::Tick();
+    u32& rd = cpu->Reg[inst >> 12 & 15];
+    if ((inst & 0x0f000000) == 0x0e000000) { // MRC / MCR p15
+        const u32 crn = inst >> 16 & 15, op1 = inst >> 21 & 7, crm = inst & 15, op2 = inst >> 5 & 7;
+        if (inst >> 20 & 1)
+            rd = cpu->ReadCP15Register(crn, op1, crm, op2);
+        else
+            cpu->WriteCP15Register(rd, crn, op1, crm, op2);
+    } else {
+        const u32 addr = cpu->Reg[inst >> 16 & 15], size = inst >> 21 & 3; // 0 word, 2 byte, 3 half
+        if (inst >> 20 & 1) {
+            rd = size == 0   ? cpu->ReadMemory32(addr)
+                 : size == 2 ? cpu->ReadMemory8(addr)
+                             : cpu->ReadMemory16(addr);
+            cpu->SetExclusiveMemoryAddress(addr, rd);
+        } else if (cpu->TakeExclusiveAccess(addr, size == 0 ? 32 : size == 2 ? 8 : 16)) {
+            const u32 value = cpu->Reg[inst & 15];
+            if (size == 0)
+                cpu->WriteMemory32(addr, value);
+            else if (size == 2)
+                cpu->WriteMemory8(addr, static_cast<u8>(value));
+            else
+                cpu->WriteMemory16(addr, static_cast<u16>(value));
+            rd = 0;
+        } else {
+            rd = 1;
+        }
+    }
+    cpu->Reg[15] += 4;
+    ArmJitPPC::g_stats.one_calls[cls & 15]++;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+}
+
+#ifdef CITRA_WIIU_OPHIST
+#include <array>
+#include <string>
+#include "core/arm/dyncom/arm_dyncom_dec.h"
+// Handler indices follow arm_instruction[] for ARM, then the Thumb handlers
+void WiiUOphistReport() {
+    u64 total = 0;
+    for (u64 c : wiiu_ophist)
+        total += c;
+    if (!total)
+        return;
+    std::array<int, 512> order;
+    for (int i = 0; i < 512; i++)
+        order[i] = i;
+    std::sort(order.begin(), order.end(),
+              [](int a, int b) { return wiiu_ophist[a] > wiiu_ophist[b]; });
+    const int arm_count = static_cast<int>(GetArmInstructionCount());
+    LOG_INFO(Core_ARM11, "OPHIST total={} dispatches={} ({:.2f} instr/dispatch)", total,
+             wiiu_dispatches, wiiu_dispatches ? double(total) / wiiu_dispatches : 0.0);
+    std::string line;
+    for (int n = 0; n < 40 && wiiu_ophist[order[n]]; n++) {
+        const int i = order[n];
+        const char* name = i < arm_count ? GetArmInstructionName(i) : "thumb";
+        line += fmt::format(" {}#{}:{:.2f}", name, i, 100.0 * wiiu_ophist[i] / total);
+        if (n % 8 == 7) {
+            LOG_INFO(Core_ARM11, "OPHIST{}", line);
+            line.clear();
+        }
+    }
+    if (!line.empty())
+        LOG_INFO(Core_ARM11, "OPHIST{}", line);
+    line.clear();
+    for (int r = 0; r <= 32; r++)
+        line += fmt::format(" {}:{:.1f}", r, 100.0 * wiiu_run_hist[r] / std::max<u64>(wiiu_dispatches, 1));
+    LOG_INFO(Core_ARM11, "OPHIST thumb dispatches {:.1f}%; instrs per dispatch (% of dispatches):{}",
+             100.0 * wiiu_thumb_dispatches / std::max<u64>(wiiu_dispatches, 1), line);
+    std::vector<std::pair<u64, u32>> blocks;
+    for (const auto& [pc, n] : wiiu_block_instrs)
+        blocks.emplace_back(n, pc);
+    std::sort(blocks.rbegin(), blocks.rend());
+    u64 cum = 0;
+    std::size_t at50 = 0, at90 = 0, at99 = 0;
+    for (std::size_t i = 0; i < blocks.size(); i++) {
+        cum += blocks[i].first;
+        if (!at50 && cum * 2 >= total) at50 = i + 1;
+        if (!at90 && cum * 10 >= total * 9) at90 = i + 1;
+        if (!at99 && cum * 100 >= total * 99) at99 = i + 1;
+    }
+    LOG_INFO(Core_ARM11, "OPHIST blocks={} cover 50%:{} 90%:{} 99%:{}", blocks.size(), at50, at90,
+             at99);
+    line.clear();
+    for (std::size_t i = 0; i < std::min<std::size_t>(blocks.size(), 24); i++)
+        line += fmt::format(" {:08x}:{:.2f}", blocks[i].second, 100.0 * blocks[i].first / total);
+    LOG_INFO(Core_ARM11, "OPHIST hot blocks{}", line);
+}
+#endif
