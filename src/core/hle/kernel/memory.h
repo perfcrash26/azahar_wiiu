@@ -68,6 +68,9 @@ struct MemoryRegionInfo {
      */
     std::optional<u32> RLinearAllocate(u32 size);
 
+    /// fmlayout (C4): like RLinearAllocate, with the start offset a multiple of `align`
+    std::optional<u32> RLinearAllocateAligned(u32 size, u32 align);
+
     /**
      * Frees one segment of memory. The memory must have been allocated as heap or linear heap.
      * @param offset the region address offset to the beginning of FCRAM.

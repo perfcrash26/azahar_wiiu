@@ -20,6 +20,12 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/emitter/code_memory.cpp
     arm/dyncom/jit_ppc/emitter/code_memory.h
     arm/dyncom/jit_ppc/emitter/ppc_emitter.h
+    arm/dyncom/jit_ppc/fastmem/fastmem.h
+    arm/dyncom/jit_ppc/fastmem/fault_handler.cpp
+    arm/dyncom/jit_ppc/fastmem/sites.cpp
+    arm/dyncom/jit_ppc/fastmem/sites.h
+    arm/dyncom/jit_ppc/fastmem/window.cpp
+    arm/dyncom/jit_ppc/fastmem/window.h
     arm/dyncom/jit_ppc/options.cpp
     arm/dyncom/jit_ppc/options.h
     arm/dyncom/arm_dyncom_trans.h

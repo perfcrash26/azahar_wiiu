@@ -269,6 +269,22 @@ std::optional<u32> MemoryRegionInfo::RLinearAllocate(u32 size) {
     return std::nullopt;
 }
 
+std::optional<u32> MemoryRegionInfo::RLinearAllocateAligned(u32 size, u32 align) {
+    ASSERT(!is_locked);
+    for (auto iter = free_blocks.rbegin(); iter != free_blocks.rend(); ++iter) {
+        const auto interval = *iter;
+        if (interval.upper() - interval.lower() < size)
+            continue;
+        const u32 start = (interval.upper() - size) & ~(align - 1);
+        if (start < interval.lower())
+            continue;
+        free_blocks -= Interval(start, start + size);
+        used += size;
+        return start;
+    }
+    return std::nullopt;
+}
+
 void MemoryRegionInfo::Free(u32 offset, u32 size) {
     if (is_locked) {
         return;
