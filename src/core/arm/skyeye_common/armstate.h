@@ -22,9 +22,12 @@
 #pragma once
 
 #include <array>
+#include <algorithm>
 #include <unordered_map>
+#include <vector>
 #include "common/common_types.h"
 #include "core/arm/skyeye_common/arm_regformat.h"
+#include "core/arm/skyeye_common/exclusive_rules.h"
 #ifdef ENABLE_GDBSTUB
 #include "core/gdbstub/gdbstub.h"
 #endif
@@ -151,6 +154,10 @@ enum {
     RUN = 3         // Continuous execution
 };
 
+namespace ArmJitPPC {
+class Jit;
+}
+
 struct ARMul_State final {
 public:
     explicit ARMul_State(Core::System& system, Memory::MemorySystem& memory,
@@ -173,18 +180,45 @@ public:
     u32 ReadCP15Register(u32 crn, u32 opcode_1, u32 crm, u32 opcode_2) const;
     void WriteCP15Register(u32 value, u32 crn, u32 opcode_1, u32 crm, u32 opcode_2);
 
-    // Exclusive memory access functions
-    bool IsExclusiveMemoryAccess(u32 address) const {
-        return exclusive_state && exclusive_tag == (address & RESERVATION_GRANULE_MASK);
-    }
-    void SetExclusiveMemoryAddress(u32 address) {
+    // Exclusive memory access functions. The reservation is per core, and the cores and threads take
+    // turns on one host thread: a thread switch drops it (ARM_DynCom::ClearExclusiveState, as the
+    // kernel's CLREX) and a store by the other core shows as a changed value. Without that a STREX
+    // after a switch overwrote what the other thread had just written (lost lock / event updates)
+    void SetExclusiveMemoryAddress(u32 address, u64 value) {
         exclusive_tag = address & RESERVATION_GRANULE_MASK;
+        exclusive_address = address;
+        exclusive_value = value;
         exclusive_state = true;
     }
     void UnsetExclusiveMemoryAddress() {
         exclusive_tag = 0xFFFFFFFF;
         exclusive_state = false;
     }
+    /// STREX of `bits` bits: true when it may store. Drops the reservation
+    bool TakeExclusiveAccess(u32 address, u32 bits) {
+        const bool held = exclusive_state && exclusive_tag == (address & RESERVATION_GRANULE_MASK);
+        if (held)
+            UnsetExclusiveMemoryAddress();
+        const auto r = ExclusiveRules::Strex(
+            held, exclusive_address, exclusive_value, address, g_exclusive_check, [&]() -> u64 {
+                return bits == 32   ? ReadMemory32(address)
+                       : bits == 8  ? ReadMemory8(address)
+                       : bits == 16 ? ReadMemory16(address)
+                                    : ReadMemory64(address);
+            });
+        if (r.lost)
+            g_exclusive_lost++; // exclusive=0: the store goes on and the other thread's update is lost
+        return r.store;
+    }
+    void SwitchExclusive() {
+        if (ExclusiveRules::SwitchDrops(g_exclusive_check, exclusive_state)) {
+            UnsetExclusiveMemoryAddress();
+            g_exclusive_switches++;
+        }
+    }
+    static inline bool g_exclusive_check = true; // battery key exclusive=0: the old behaviour
+    static inline u32 g_exclusive_lost = 0;      // STREX with the value changed since the LDREX
+    static inline u32 g_exclusive_switches = 0;  // reservations dropped at a thread switch
 
     // Whether or not the given CPU is in big endian mode (E bit is set)
     bool InBigEndianMode() const {
@@ -263,6 +297,32 @@ public:
     // TODO(bunnei): Move this cache to a better place - it should be per codeset (likely per
     // process for our purposes), not per ARMul_State (which tracks CPU core state).
     std::unordered_map<u32, std::size_t> instruction_cache;
+    // trans_cache_generation when instruction_cache was last valid (see arm_dyncom_trans.h)
+    u64 cache_generation = 0;
+    // P4 ARM->PPC JIT for this core (owned by ARM_DynCom; nullptr when off)
+    ArmJitPPC::Jit* jit = nullptr;
+    // JitRunOne: 1 + the translation-buffer offset of the one instruction to run, or 0
+    u32 jit_single = 0;
+
+    // Direct-mapped front for instruction_cache, looked up at every block dispatch (the
+    // unordered_map's bucket modulo is a slow divide on the Wii U's PPC 750). An entry counts
+    // only when its epoch matches; InvalidateBlockLookup() must follow every change to
+    // instruction_cache that removes or replaces entries.
+    struct BlockLookupEntry {
+        u32 pc;
+        u32 epoch;
+        u32 offset;
+    };
+    static constexpr u32 BlockLookupBits = 14;
+    std::vector<BlockLookupEntry> block_lookup =
+        std::vector<BlockLookupEntry>(std::size_t{1} << BlockLookupBits);
+    u32 lookup_epoch = 1;
+    void InvalidateBlockLookup() {
+        if (++lookup_epoch == 0) {
+            std::fill(block_lookup.begin(), block_lookup.end(), BlockLookupEntry{});
+            lookup_epoch = 1;
+        }
+    }
 
 private:
     void ResetMPCoreCP15Registers();
@@ -274,6 +334,8 @@ private:
 
     u32 exclusive_tag; // The address for which the local monitor is in exclusive access mode
     bool exclusive_state;
+    u32 exclusive_address = 0; // as given to LDREX
+    u64 exclusive_value = 0;   // what LDREX read
 
 #ifdef ENABLE_GDBSTUB
     GDBStub::BreakpointAddress last_bkpt{};

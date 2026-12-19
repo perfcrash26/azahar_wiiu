@@ -2242,9 +2242,9 @@ LDREX_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-        cpu->SetExclusiveMemoryAddress(read_addr);
 
         RD = cpu->ReadMemory32(read_addr);
+        cpu->SetExclusiveMemoryAddress(read_addr, RD);
     }
     cpu->Reg[15] += cpu->GetInstructionSize();
     INC_PC(sizeof(generic_arm_inst));
@@ -2256,9 +2256,9 @@ LDREXB_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-        cpu->SetExclusiveMemoryAddress(read_addr);
 
         RD = cpu->ReadMemory8(read_addr);
+        cpu->SetExclusiveMemoryAddress(read_addr, RD);
     }
     cpu->Reg[15] += cpu->GetInstructionSize();
     INC_PC(sizeof(generic_arm_inst));
@@ -2270,9 +2270,9 @@ LDREXH_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-        cpu->SetExclusiveMemoryAddress(read_addr);
 
         RD = cpu->ReadMemory16(read_addr);
+        cpu->SetExclusiveMemoryAddress(read_addr, RD);
     }
     cpu->Reg[15] += cpu->GetInstructionSize();
     INC_PC(sizeof(generic_arm_inst));
@@ -2284,10 +2284,10 @@ LDREXD_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int read_addr = RN;
 
-        cpu->SetExclusiveMemoryAddress(read_addr);
 
         RD = cpu->ReadMemory32(read_addr);
         RD2 = cpu->ReadMemory32(read_addr + 4);
+        cpu->SetExclusiveMemoryAddress(read_addr, cpu->ReadMemory64(read_addr));
     }
     cpu->Reg[15] += cpu->GetInstructionSize();
     INC_PC(sizeof(generic_arm_inst));
@@ -3721,8 +3721,7 @@ STREX_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int write_addr = cpu->Reg[inst_cream->Rn];
 
-        if (cpu->IsExclusiveMemoryAccess(write_addr)) {
-            cpu->UnsetExclusiveMemoryAddress();
+        if (cpu->TakeExclusiveAccess(write_addr, 32)) {
             cpu->WriteMemory32(write_addr, RM);
             RD = 0;
         } else {
@@ -3740,8 +3739,7 @@ STREXB_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int write_addr = cpu->Reg[inst_cream->Rn];
 
-        if (cpu->IsExclusiveMemoryAccess(write_addr)) {
-            cpu->UnsetExclusiveMemoryAddress();
+        if (cpu->TakeExclusiveAccess(write_addr, 8)) {
             cpu->WriteMemory8(write_addr, cpu->Reg[inst_cream->Rm]);
             RD = 0;
         } else {
@@ -3759,8 +3757,7 @@ STREXD_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int write_addr = cpu->Reg[inst_cream->Rn];
 
-        if (cpu->IsExclusiveMemoryAccess(write_addr)) {
-            cpu->UnsetExclusiveMemoryAddress();
+        if (cpu->TakeExclusiveAccess(write_addr, 64)) {
 
             const u32 rt = cpu->Reg[inst_cream->Rm + 0];
             const u32 rt2 = cpu->Reg[inst_cream->Rm + 1];
@@ -3788,8 +3785,7 @@ STREXH_INST: {
         generic_arm_inst* inst_cream = (generic_arm_inst*)inst_base->component;
         unsigned int write_addr = cpu->Reg[inst_cream->Rn];
 
-        if (cpu->IsExclusiveMemoryAccess(write_addr)) {
-            cpu->UnsetExclusiveMemoryAddress();
+        if (cpu->TakeExclusiveAccess(write_addr, 16)) {
             cpu->WriteMemory16(write_addr, RM);
             RD = 0;
         } else {

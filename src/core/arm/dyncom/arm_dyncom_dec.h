@@ -4,8 +4,14 @@
 
 #pragma once
 
+#include <cstddef>
 #include "common/common_types.h"
 
 enum class ARMDecodeStatus { SUCCESS, FAILURE };
 
 ARMDecodeStatus DecodeARMInstruction(u32 instr, int* idx);
+
+#ifdef CITRA_WIIU_OPHIST
+std::size_t GetArmInstructionCount();
+const char* GetArmInstructionName(std::size_t index);
+#endif

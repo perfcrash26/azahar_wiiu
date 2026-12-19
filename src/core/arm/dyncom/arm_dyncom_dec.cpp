@@ -501,3 +501,12 @@ ARMDecodeStatus DecodeARMInstruction(u32 instr, int* idx) {
     }
     return ret;
 }
+
+#ifdef CITRA_WIIU_OPHIST
+std::size_t GetArmInstructionCount() {
+    return sizeof(arm_instruction) / sizeof(InstructionSetEncodingItem);
+}
+const char* GetArmInstructionName(std::size_t index) {
+    return arm_instruction[index].name;
+}
+#endif

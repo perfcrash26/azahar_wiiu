@@ -1271,3 +1271,110 @@ u32 vfp_single_cpdo(ARMul_State* state, u32 inst, u32 fpscr) {
 invalid:
     return (u32)-1;
 }
+
+// JIT (jitvmla): the VMLA family .F32 (fmac/fnmac/fmsc/fnmsc) for normal operands under a plain
+// FPSCR (scalar, round to nearest) whose result is normal: the steps of
+// vfp_single_multiply_accumulate, vfp_single_add and vfp_single_normaliseround without their
+// special cases, so the result and IXC are dyncom's bit for bit. Anything else returns false with
+// nothing written, for JitVfpCdp. (Bit 20 negates the accumulator, bit 6 the product.)
+// JitVmlaNormal on values: d + (+-)n*m with dyncom's steps for
+// all-normal operands; false where dyncom's general path is needed. neg_product = inst bit 6,
+// neg_acc = inst bit 20 (VMLA 0/0, VMLS 1/0, VNMLA 1/1, VNMLS 0/1)
+bool VmlaNormalValues(u32 fpscr, bool neg_product, bool neg_acc, u32 d, u32 n, u32 m, u32& result_out,
+                      u32& exceptions_out) {
+    if (fpscr & (FPSCR_LENGTH_MASK | FPSCR_STRIDE_MASK | FPSCR_RMODE_MASK))
+        return false;
+    const auto exponent_of = [](u32 v) { return static_cast<int>((v >> 23) & 0xff); };
+    if (static_cast<u32>(exponent_of(d) - 1) > 253 || static_cast<u32>(exponent_of(n) - 1) > 253 ||
+        static_cast<u32>(exponent_of(m) - 1) > 253)
+        return false;
+    const auto significand_of = [](u32 v) { return ((v << 9) >> 2) | 0x40000000u; };
+
+    // vfp_single_multiply (normal operands): exponents add, the product jammed to 32 bits
+    u32 p_sign = ((n ^ m) >> 16) & 0x8000;
+    if (neg_product)
+        p_sign ^= 0x8000;
+    const int p_exp = exponent_of(n) + exponent_of(m) - 127 + 2;
+    const u32 p_sig =
+        vfp_hi64to32jamming(static_cast<u64>(significand_of(n)) * significand_of(m));
+    u32 a_sign = (d >> 16) & 0x8000;
+    if (neg_acc)
+        a_sign ^= 0x8000;
+
+    // vfp_single_add(a, p): 'n' the larger exponent (a when equal)
+    u32 n_sign = a_sign, m_sign = p_sign;
+    int n_exp = exponent_of(d), m_exp = p_exp;
+    u32 n_sig = significand_of(d), m_sig = p_sig;
+    if (n_exp < m_exp) {
+        std::swap(n_sign, m_sign);
+        std::swap(n_exp, m_exp);
+        std::swap(n_sig, m_sig);
+    }
+    if (n_exp == 255)
+        return false; // dyncom's non-number path
+    m_sig = vfp_shiftright32jamming(m_sig, static_cast<u32>(n_exp - m_exp));
+    u32 sign = n_sign;
+    if (n_sign ^ m_sign) {
+        m_sig = n_sig - m_sig;
+        if (static_cast<s32>(m_sig) < 0) {
+            sign ^= 0x8000;
+            m_sig = ~m_sig + 1;
+        } else if (m_sig == 0) {
+            sign = 0; // round to nearest
+        }
+    } else {
+        m_sig = n_sig + m_sig;
+    }
+
+    // vfp_single_normaliseround, round to nearest, normal results only
+    u32 result, exceptions = 0;
+    if (m_sig == 0) {
+        result = sign << 16;
+    } else {
+        int exponent = n_exp;
+        u32 significand = m_sig;
+        const int shift = 32 - static_cast<int>(fls(significand));
+        if (shift < 32 && shift) {
+            exponent -= shift;
+            significand <<= shift;
+        }
+        if (exponent < 0)
+            return false; // underflow
+        u32 incr = 1 << VFP_SINGLE_LOW_BITS;
+        if ((significand & (1 << (VFP_SINGLE_LOW_BITS + 1))) == 0)
+            incr -= 1;
+        if ((significand + incr) < significand) {
+            exponent += 1;
+            significand = (significand >> 1) | (significand & 1);
+            incr >>= 1;
+        }
+        if (significand & ((1 << (VFP_SINGLE_LOW_BITS + 1)) - 1))
+            exceptions |= FPSCR_IXC;
+        significand += incr;
+        if (exponent >= 254)
+            return false; // overflow
+        if (significand >> (VFP_SINGLE_LOW_BITS + 1) == 0)
+            exponent = 0;
+        result = (sign << 16) + (static_cast<u32>(exponent) << VFP_SINGLE_MANTISSA_BITS) +
+                 ((significand >> 1) >> VFP_SINGLE_LOW_BITS);
+    }
+    result_out = result;
+    exceptions_out = exceptions;
+    return true;
+}
+
+bool JitVmlaNormal(ARMul_State* state, u32 inst) {
+    const auto BITS = [](u32 v, u32 lo, u32 hi) { return (v >> lo) & ((1u << (hi - lo + 1)) - 1); };
+    const auto BIT = [](u32 v, u32 b) { return (v >> b) & 1; };
+    const u32 fpscr = state->VFP[VFP_FPSCR];
+    const u32 sd = (BITS(inst, 12, 15) << 1) | BIT(inst, 22);
+    const u32 sn = (BITS(inst, 16, 19) << 1) | BIT(inst, 7);
+    const u32 sm = (BITS(inst, 0, 3) << 1) | BIT(inst, 5);
+    u32 result, exceptions;
+    if (!VmlaNormalValues(fpscr, BIT(inst, 6), BIT(inst, 20), state->ExtReg[sd], state->ExtReg[sn],
+                          state->ExtReg[sm], result, exceptions))
+        return false;
+    state->ExtReg[sd] = result;
+    state->VFP[VFP_FPSCR] = fpscr | exceptions;
+    return true;
+}
