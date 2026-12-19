@@ -69,8 +69,13 @@ union DirtyRegs {
     }
 
     bool CheckLight(u32 index) const {
-        // Checks if any GPUREG_LIGHTi_* is dirty
-        return lights[index];
+        // Checks if any GPUREG_LIGHTi_* is dirty. Read through qwords, not the u16 view: Set()
+        // writes qword bits, and on a big-endian host lights[i] aliases the bits of light
+        // (i ^ 3) (Pokemon OR's lit scenery kept stale light 0 colours and rendered black)
+        static constexpr u32 Base = PICA_REG_INDEX(lighting.light[0]);
+        static_assert(Base % 64 == 0 && sizeof(LightingRegs::LightSrc) == 16 * sizeof(u32));
+        const u32 reg = Base + index * 16;
+        return ((qwords[reg >> 6] >> (reg & 0x3f)) & 0xFFFF) != 0;
     }
 
     bool CheckFogColor() const {

@@ -328,7 +328,7 @@ void SwBlitter::MemoryFill(const Pica::MemoryFillConfig& config) {
     } else if (config.fill_32bit) {
         // Fill with 32-bit values
         if (end > start) {
-            const u32 value = config.value_32bit;
+            const u32_le value = config.value_32bit;
             const std::size_t len = (end - start) / sizeof(u32);
             for (std::size_t i = 0; i < len; ++i) {
                 std::memcpy(&start[i * sizeof(u32)], &value, sizeof(u32));
@@ -336,7 +336,7 @@ void SwBlitter::MemoryFill(const Pica::MemoryFillConfig& config) {
         }
     } else {
         // Fill with 16-bit values
-        const u16 value_16bit = config.value_16bit.Value();
+        const u16_le value_16bit = config.value_16bit.Value();
         for (u8* ptr = start; ptr < end; ptr += sizeof(u16)) {
             std::memcpy(ptr, &value_16bit, sizeof(u16));
         }

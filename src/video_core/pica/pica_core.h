@@ -4,7 +4,10 @@
 
 #pragma once
 
+#include <bit>
+#include <vector>
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
 #include "video_core/pica/dirty_regs.h"
 #include "video_core/pica/geometry_pipeline.h"
@@ -171,12 +174,21 @@ public:
         const u32* head;
         u32 current_index;
         u32 length;
+        std::vector<u32> swapped;
 
         void Reset(PAddr addr, const u8* head, u32 size) {
             this->addr = addr;
             this->head = reinterpret_cast<const u32*>(head);
             this->length = size / sizeof(u32);
             current_index = 0;
+            if constexpr (std::endian::native == std::endian::big) {
+                // Command lists are little-endian guest memory; process a byteswapped copy
+                swapped.resize(length);
+                for (u32 i = 0; i < length; i++) {
+                    swapped[i] = Common::swap32(this->head[i]);
+                }
+                this->head = swapped.data();
+            }
         }
 
     private:

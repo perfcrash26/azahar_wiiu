@@ -143,19 +143,19 @@ ClearValue SurfaceBase::MakeClearValue(PAddr copy_addr, PixelFormat dst_format) 
         break;
     }
     case SurfaceType::Depth: {
-        u32 depth_uint = 0;
+        // The fill buffer holds little-endian 3DS bytes
+        const u32 depth_uint = fill_buffer[0] | fill_buffer[1] << 8 |
+                               (dst_format == PixelFormat::D24 ? fill_buffer[2] << 16 : 0);
         if (dst_format == PixelFormat::D16) {
-            std::memcpy(&depth_uint, fill_buffer.data(), 2);
             result.depth = depth_uint / 65535.0f; // 2^16 - 1
         } else if (dst_format == PixelFormat::D24) {
-            std::memcpy(&depth_uint, fill_buffer.data(), 3);
             result.depth = depth_uint / 16777215.0f; // 2^24 - 1
         }
         break;
     }
     case SurfaceType::DepthStencil: {
-        u32 clear_value_uint;
-        std::memcpy(&clear_value_uint, fill_buffer.data(), sizeof(u32));
+        const u32 clear_value_uint = fill_buffer[0] | fill_buffer[1] << 8 | fill_buffer[2] << 16 |
+                                     static_cast<u32>(fill_buffer[3]) << 24;
         result.depth = (clear_value_uint & 0xFFFFFF) / 16777215.0f; // 2^24 - 1
         result.stencil = (clear_value_uint >> 24);
         break;

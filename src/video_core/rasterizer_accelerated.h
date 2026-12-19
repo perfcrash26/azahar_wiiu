@@ -19,6 +19,9 @@ class PicaCore;
 
 namespace VideoCore {
 
+/// lightfix (default off on wiiu-gx2 until F4; 0 = the old u16 view, A/B): light uniforms follow the right light's dirty bits on big-endian hosts
+inline bool g_light_fix = false;
+
 class RasterizerAccelerated : public RasterizerInterface {
 public:
     explicit RasterizerAccelerated(Memory::MemorySystem& memory, Pica::PicaCore& pica);
