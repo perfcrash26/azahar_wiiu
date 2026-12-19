@@ -446,6 +446,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/service/qtm/qtm_u.h
     hle/service/service.cpp
     hle/service/service.h
+    hle/service/stall_diag.h
     hle/service/sm/sm.cpp
     hle/service/sm/sm.h
     hle/service/sm/srv.cpp
