@@ -109,15 +109,17 @@ StereoBuffer16 DecodePCM16(const unsigned num_channels, const u8* const data,
 
     StereoBuffer16 ret(sample_count);
 
+    // Samples are little-endian in guest memory
+    const auto sample_at = [data](std::size_t index) {
+        return static_cast<s16>(data[index * 2] | (data[index * 2 + 1] << 8));
+    };
     if (num_channels == 1) {
         for (std::size_t i = 0; i < sample_count; i++) {
-            s16 sample;
-            std::memcpy(&sample, data + i * sizeof(s16), sizeof(s16));
-            ret[i].fill(sample);
+            ret[i].fill(sample_at(i));
         }
     } else {
         for (std::size_t i = 0; i < sample_count; ++i) {
-            std::memcpy(&ret[i], data + i * sizeof(s16) * 2, 2 * sizeof(s16));
+            ret[i] = {sample_at(i * 2), sample_at(i * 2 + 1)};
         }
     }
 

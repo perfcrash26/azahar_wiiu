@@ -121,29 +121,29 @@ struct SourceConfiguration {
         union {
             u32_le dirty_raw;
 
-            BitField<0, 1, u32> format_dirty;
-            BitField<1, 1, u32> mono_or_stereo_dirty;
-            BitField<2, 1, u32> adpcm_coefficients_dirty;
+            BitFieldLE<0, 1, u32> format_dirty;
+            BitFieldLE<1, 1, u32> mono_or_stereo_dirty;
+            BitFieldLE<2, 1, u32> adpcm_coefficients_dirty;
             /// Tends to be set when a looped buffer is queued.
-            BitField<3, 1, u32> partial_embedded_buffer_dirty;
-            BitField<4, 1, u32> partial_reset_flag;
+            BitFieldLE<3, 1, u32> partial_embedded_buffer_dirty;
+            BitFieldLE<4, 1, u32> partial_reset_flag;
 
-            BitField<16, 1, u32> enable_dirty;
-            BitField<17, 1, u32> interpolation_dirty;
-            BitField<18, 1, u32> rate_multiplier_dirty;
-            BitField<19, 1, u32> buffer_queue_dirty;
-            BitField<20, 1, u32> loop_related_dirty;
+            BitFieldLE<16, 1, u32> enable_dirty;
+            BitFieldLE<17, 1, u32> interpolation_dirty;
+            BitFieldLE<18, 1, u32> rate_multiplier_dirty;
+            BitFieldLE<19, 1, u32> buffer_queue_dirty;
+            BitFieldLE<20, 1, u32> loop_related_dirty;
             /// Tends to also be set when embedded buffer is updated.
-            BitField<21, 1, u32> play_position_dirty;
-            BitField<22, 1, u32> filters_enabled_dirty;
-            BitField<23, 1, u32> simple_filter_dirty;
-            BitField<24, 1, u32> biquad_filter_dirty;
-            BitField<25, 1, u32> gain_0_dirty;
-            BitField<26, 1, u32> gain_1_dirty;
-            BitField<27, 1, u32> gain_2_dirty;
-            BitField<28, 1, u32> sync_count_dirty;
-            BitField<29, 1, u32> reset_flag;
-            BitField<30, 1, u32> embedded_buffer_dirty;
+            BitFieldLE<21, 1, u32> play_position_dirty;
+            BitFieldLE<22, 1, u32> filters_enabled_dirty;
+            BitFieldLE<23, 1, u32> simple_filter_dirty;
+            BitFieldLE<24, 1, u32> biquad_filter_dirty;
+            BitFieldLE<25, 1, u32> gain_0_dirty;
+            BitFieldLE<26, 1, u32> gain_1_dirty;
+            BitFieldLE<27, 1, u32> gain_2_dirty;
+            BitFieldLE<28, 1, u32> sync_count_dirty;
+            BitFieldLE<29, 1, u32> reset_flag;
+            BitFieldLE<30, 1, u32> embedded_buffer_dirty;
         };
 
         // Gain control
@@ -201,8 +201,8 @@ struct SourceConfiguration {
 
         union {
             u16_le filters_enabled;
-            BitField<0, 1, u16> simple_filter_enabled;
-            BitField<1, 1, u16> biquad_filter_enabled;
+            BitFieldLE<0, 1, u16> simple_filter_enabled;
+            BitFieldLE<1, 1, u16> biquad_filter_enabled;
         };
 
         SimpleFilter simple_filter;
@@ -222,8 +222,8 @@ struct SourceConfiguration {
             /// ADPCM Predictor (4 bits) and Scale (4 bits)
             union {
                 u16_le adpcm_ps;
-                BitField<0, 4, u16> adpcm_scale;
-                BitField<4, 4, u16> adpcm_predictor;
+                BitFieldLE<0, 4, u16> adpcm_scale;
+                BitFieldLE<4, 4, u16> adpcm_predictor;
             };
 
             /// ADPCM Historical Samples (y[n-1] and y[n-2])
@@ -265,12 +265,12 @@ struct SourceConfiguration {
         /// Note a sample takes up different number of bytes in different buffer formats.
         u32_dsp length;
 
-        enum class MonoOrStereo : u16_le {
+        enum class MonoOrStereo : u16 {
             Mono = 1,
             Stereo = 2,
         };
 
-        enum class Format : u16_le {
+        enum class Format : u16 {
             PCM8 = 0,
             PCM16 = 1,
             ADPCM = 2,
@@ -278,16 +278,16 @@ struct SourceConfiguration {
 
         union {
             u16_le flags1_raw;
-            BitField<0, 2, MonoOrStereo> mono_or_stereo;
-            BitField<2, 2, Format> format;
-            BitField<5, 1, u16> fade_in;
+            BitFieldLE<0, 2, MonoOrStereo> mono_or_stereo;
+            BitFieldLE<2, 2, Format> format;
+            BitFieldLE<5, 1, u16> fade_in;
         };
 
         /// ADPCM Predictor (4 bit) and Scale (4 bit)
         union {
             u16_le adpcm_ps;
-            BitField<0, 4, u16> adpcm_scale;
-            BitField<4, 4, u16> adpcm_predictor;
+            BitFieldLE<0, 4, u16> adpcm_scale;
+            BitFieldLE<4, 4, u16> adpcm_predictor;
         };
 
         /// ADPCM Historical Samples (y[n-1] and y[n-2])
@@ -295,8 +295,8 @@ struct SourceConfiguration {
 
         union {
             u16_le flags2_raw;
-            BitField<0, 1, u16> adpcm_dirty; ///< Has the ADPCM info above been changed?
-            BitField<1, 1, u16> is_looping;  ///< Is this a looping buffer?
+            BitFieldLE<0, 1, u16> adpcm_dirty; ///< Has the ADPCM info above been changed?
+            BitFieldLE<1, 1, u16> is_looping;  ///< Is this a looping buffer?
         };
 
         /// Buffer id of embedded buffer (used as a buffer id in SourceStatus to reference this
@@ -329,26 +329,26 @@ struct DspConfiguration {
     union {
         u32_le dirty_raw;
 
-        BitField<6, 1, u32> aux_front_bypass_0_dirty;
-        BitField<7, 1, u32> aux_front_bypass_1_dirty;
-        BitField<8, 1, u32> aux_bus_enable_0_dirty;
-        BitField<9, 1, u32> aux_bus_enable_1_dirty;
-        BitField<10, 1, u32> delay_effect_0_dirty;
-        BitField<11, 1, u32> delay_effect_1_dirty;
-        BitField<12, 1, u32> reverb_effect_0_dirty;
-        BitField<13, 1, u32> reverb_effect_1_dirty;
+        BitFieldLE<6, 1, u32> aux_front_bypass_0_dirty;
+        BitFieldLE<7, 1, u32> aux_front_bypass_1_dirty;
+        BitFieldLE<8, 1, u32> aux_bus_enable_0_dirty;
+        BitFieldLE<9, 1, u32> aux_bus_enable_1_dirty;
+        BitFieldLE<10, 1, u32> delay_effect_0_dirty;
+        BitFieldLE<11, 1, u32> delay_effect_1_dirty;
+        BitFieldLE<12, 1, u32> reverb_effect_0_dirty;
+        BitFieldLE<13, 1, u32> reverb_effect_1_dirty;
 
-        BitField<15, 1, u32> output_buffer_count_dirty;
-        BitField<16, 1, u32> master_volume_dirty;
+        BitFieldLE<15, 1, u32> output_buffer_count_dirty;
+        BitFieldLE<16, 1, u32> master_volume_dirty;
 
-        BitField<24, 1, u32> aux_return_volume_0_dirty;
-        BitField<25, 1, u32> aux_return_volume_1_dirty;
-        BitField<26, 1, u32> output_format_dirty;
-        BitField<27, 1, u32> clipping_mode_dirty;
-        BitField<28, 1, u32> headphones_connected_dirty;
-        BitField<29, 1, u32> surround_depth_dirty;
-        BitField<30, 1, u32> surround_speaker_position_dirty;
-        BitField<31, 1, u32> rear_ratio_dirty;
+        BitFieldLE<24, 1, u32> aux_return_volume_0_dirty;
+        BitFieldLE<25, 1, u32> aux_return_volume_1_dirty;
+        BitFieldLE<26, 1, u32> output_format_dirty;
+        BitFieldLE<27, 1, u32> clipping_mode_dirty;
+        BitFieldLE<28, 1, u32> headphones_connected_dirty;
+        BitFieldLE<29, 1, u32> surround_depth_dirty;
+        BitFieldLE<30, 1, u32> surround_speaker_position_dirty;
+        BitFieldLE<31, 1, u32> rear_ratio_dirty;
     };
 
     /// The DSP has three intermediate audio mixers. This controls the volume level (0.0-1.0) for
@@ -359,13 +359,13 @@ struct DspConfiguration {
     u16_le output_buffer_count;
     INSERT_PADDING_DSPWORDS(2);
 
-    enum class OutputFormat : u16_le {
+    enum class OutputFormat : u16 {
         Mono = 0,
         Stereo = 1,
         Surround = 2,
     };
 
-    OutputFormat output_format;
+    enum_le<OutputFormat> output_format;
 
     u16_le clipping_mode;        ///< Not sure of the exact gain equation for the limiter.
     u16_le headphones_connected; ///< Application updates the DSP on headphone status.
@@ -390,9 +390,9 @@ struct DspConfiguration {
         /// The DSP clears these each audio frame.
         union {
             u16_le dirty_raw;
-            BitField<0, 1, u16> enable_dirty;
-            BitField<1, 1, u16> work_buffer_address_dirty;
-            BitField<2, 1, u16> other_dirty; ///< Set when anything else has been changed
+            BitFieldLE<0, 1, u16> enable_dirty;
+            BitFieldLE<1, 1, u16> work_buffer_address_dirty;
+            BitFieldLE<2, 1, u16> other_dirty; ///< Set when anything else has been changed
         };
 
         u16_le enable;
@@ -422,7 +422,7 @@ struct DspConfiguration {
     union {
         u32_le dirty2_raw;
 
-        BitField<16, 1, u32> sync_mode_dirty;
+        BitFieldLE<16, 1, u32> sync_mode_dirty;
     };
 };
 ASSERT_DSP_STRUCT(DspConfiguration, 196);
@@ -531,12 +531,12 @@ union DspMemory {
         u8 unused_1[0x18000];
         SharedMemory region_1;
         u8 unused_2[0x8000];
-    };
+    } regions; // named: on big-endian hosts SharedMemory has constructors (LE wrapper types)
 };
 static_assert(sizeof(DspMemory) == 0x80000, "Incorrect DSP memory size");
-static_assert(offsetof(DspMemory, region_0) == region0_offset,
+static_assert(offsetof(DspMemory, regions.region_0) == region0_offset,
               "DSP region 0 is at the wrong offset");
-static_assert(offsetof(DspMemory, region_1) == region1_offset,
+static_assert(offsetof(DspMemory, regions.region_1) == region1_offset,
               "DSP region 1 is at the wrong offset");
 
 // Structures must have an offset that is a multiple of two.

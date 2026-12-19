@@ -31,7 +31,7 @@ SDL2Sink::SDL2Sink(std::string device_name) : impl(std::make_unique<Impl>()) {
 
     SDL_AudioSpec desired_audiospec;
     SDL_zero(desired_audiospec);
-    desired_audiospec.format = AUDIO_S16;
+    desired_audiospec.format = AUDIO_S16SYS; // the mixer produces host-endian samples
     desired_audiospec.channels = 2;
     desired_audiospec.freq = native_sample_rate;
     desired_audiospec.samples = 512;
