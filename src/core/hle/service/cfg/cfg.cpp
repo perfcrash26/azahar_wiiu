@@ -4,12 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstring>
 #include <tuple>
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/unique_ptr.hpp>
 #include <cryptopp/osrng.h>
 #include <cryptopp/sha.h>
 #include <fmt/ranges.h>
+#include "common/wiiu_perf.h"
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "common/hacks/hack_manager.h"
@@ -1293,6 +1296,10 @@ u8 Module::GetStateCode() {
 }
 
 std::pair<u32, u64> Module::GenerateConsoleUniqueId() const {
+#ifdef CITRA_WIIU_FRONTEND
+    if (wiiu_entropy_fixed)
+        return {0x1234, 0x0000000123456789ULL | (u64{0x1234} << 48)};
+#endif
     CryptoPP::AutoSeededRandomPool rng;
     const u32 random_number = rng.GenerateWord32(0, 0xFFFF);
 

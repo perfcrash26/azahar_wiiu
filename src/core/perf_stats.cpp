@@ -247,8 +247,11 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     // Max lag caused by slow frames. Shouldn't be more than the length of a frame at the current
     // speed percent or it will clamp too much and prevent this from properly limiting to that
     // percent. High values means it'll take longer after a slow frame to recover and start limiting
-    const microseconds max_lag_time_us = duration_cast<microseconds>(
-        std::chrono::duration<double, std::chrono::microseconds::period>(25ms / sleep_scale));
+    const microseconds max_lag_time_us =
+        max_lag_override.count() > 0
+            ? max_lag_override
+            : duration_cast<microseconds>(
+                  std::chrono::duration<double, std::chrono::microseconds::period>(25ms / sleep_scale));
     frame_limiting_delta_err += duration_cast<microseconds>(
         std::chrono::duration<double, std::chrono::microseconds::period>(
             (current_system_time_us - previous_system_time_us) / sleep_scale));

@@ -23,6 +23,10 @@ SERVICE_CONSTRUCT_IMPL(Service::IR::IR_USER)
 
 namespace Service::IR {
 
+// Wii U frontend (key cpp=1): a Circle Pad Pro answers ir:USER connection requests. Off by default
+// (no add-on attached): a game that never drains the IR receive buffer fills it (FE Echoes)
+bool g_circle_pad_pro = true;
+
 template <class Archive>
 void IR_USER::serialize(Archive& ar, const unsigned int) {
     DEBUG_SERIALIZATION_POINT;
@@ -309,7 +313,7 @@ void IR_USER::RequireConnection(Kernel::HLERequestContext& ctx) {
     const u8 device_id = rp.Pop<u8>();
 
     u8* shared_memory_ptr = shared_memory->GetPointer();
-    if (device_id == 1) {
+    if (device_id == 1 && g_circle_pad_pro) {
         // These values are observed on a New 3DS. The meaning of them is unclear.
         // TODO (wwylele): should assign network_id a (random?) number
         shared_memory_ptr[offsetof(SharedMemoryHeader, connection_status)] = 2;

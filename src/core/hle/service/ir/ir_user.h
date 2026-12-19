@@ -20,6 +20,9 @@ class ArticBaseController;
 
 namespace Service::IR {
 
+/// Whether a Circle Pad Pro is attached (connection requests for device 1 succeed); default true
+extern bool g_circle_pad_pro;
+
 class BufferManager;
 class ExtraHID;
 

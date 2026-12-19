@@ -107,7 +107,8 @@ void FS_USER::OpenFile(Kernel::HLERequestContext& ctx) {
                 archives.OpenFileFromArchive(async_data->archive_handle, async_data->file_path,
                                              async_data->mode, async_data->attributes);
             const auto time_took = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - async_data->pre_timer);
+                (Settings::values.deterministic_async_operations ? std::chrono::steady_clock::duration{}
+                    : std::chrono::steady_clock::now() - async_data->pre_timer));
             return static_cast<s64>(((async_data->file.second > time_took)
                                          ? (async_data->file.second - time_took)
                                          : std::chrono::nanoseconds())
@@ -220,7 +221,8 @@ void FS_USER::OpenFileDirectly(Kernel::HLERequestContext& ctx) {
                                              async_data->mode, async_data->attributes);
             archives.CloseArchive(*async_data->archive_handle);
             const auto time_took = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - async_data->pre_timer);
+                (Settings::values.deterministic_async_operations ? std::chrono::steady_clock::duration{}
+                    : std::chrono::steady_clock::now() - async_data->pre_timer));
             return static_cast<s64>(((async_data->file.second > time_took)
                                          ? (async_data->file.second - time_took)
                                          : std::chrono::nanoseconds())

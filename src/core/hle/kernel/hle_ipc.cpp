@@ -3,11 +3,13 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 #include <boost/serialization/assume_abstract.hpp>
 #include <boost/serialization/shared_ptr.hpp>
 #include <boost/serialization/unique_ptr.hpp>
 #include <boost/serialization/vector.hpp>
+#include "common/wiiu/env.h"
 #include "common/archives.h"
 #include "common/assert.h"
 #include "common/common_types.h"
@@ -18,6 +20,8 @@
 #include "core/hle/kernel/ipc_debugger/recorder.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/kernel/thread.h"
+#include "common/logging/log.h"
 
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler)
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler::SessionDataBase)
@@ -26,6 +30,16 @@ SERIALIZE_EXPORT_IMPL(Kernel::HLERequestContext)
 SERIALIZE_EXPORT_IMPL(Kernel::HLERequestContext::ThreadCallback)
 
 namespace Kernel {
+
+void HLERequestContext::LogAsync(const char* kind, s64 sleep_for) const {
+    static const bool on = Common::AzaharEnv("LOG_ASYNC") != nullptr;
+    if (!on)
+        return;
+    LOG_INFO(Kernel, "ASYNC {} {} cmd={:04x} thread={} sleep={}", kind,
+             session ? session->GetName() : "?", CommandID(), thread ? thread->thread_id : 0,
+             sleep_for);
+}
+
 
 class HLERequestContext::ThreadCallback : public Kernel::WakeupCallback {
 

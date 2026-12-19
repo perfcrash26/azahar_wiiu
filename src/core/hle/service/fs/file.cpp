@@ -2,8 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
 #include <algorithm>
 #include <boost/serialization/unique_ptr.hpp>
+#include "common/settings.h"
 #include "common/archives.h"
 #include "common/logging/log.h"
 #include "core/core.h"
@@ -18,6 +20,8 @@
 
 SERIALIZE_EXPORT_IMPL(Service::FS::File)
 SERIALIZE_EXPORT_IMPL(Service::FS::FileSessionSlot)
+
+int wiiu_fs_delay_pct = 100;
 
 namespace Service::FS {
 
@@ -143,10 +147,15 @@ void File::Read(Kernel::HLERequestContext& ctx) {
                 async_data->read_size = std::min<std::size_t>(*read, async_data->length);
             }
 
-            const auto read_delay = static_cast<s64>(backend->GetReadDelayNs(async_data->length));
+            auto read_delay = static_cast<s64>(backend->GetReadDelayNs(async_data->length));
+            // Battery key fsdelay=<percent>: deterministic read delays scaled. With the full
+            // (measured) delays NSMB2's intro deadlocks; play mode's delays are near 0
+            if (wiiu_fs_delay_pct != 100 && Settings::values.deterministic_async_operations)
+                read_delay = read_delay * wiiu_fs_delay_pct / 100;
             if (!async_data->cache_ready) {
                 const auto time_took = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                           std::chrono::steady_clock::now() - async_data->pre_timer)
+                                           (Settings::values.deterministic_async_operations ? std::chrono::steady_clock::duration{}
+                    : std::chrono::steady_clock::now() - async_data->pre_timer))
                                            .count();
                 /*
                 if (time_took > read_delay) {
@@ -405,8 +414,8 @@ void File::OpenLinkFile(Kernel::HLERequestContext& ctx) {
 
 void File::OpenSubFile(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
-    s64 offset = rp.PopRaw<s64>();
-    s64 size = rp.PopRaw<s64>();
+    s64 offset = rp.PopRaw<s64_le>();
+    s64 size = rp.PopRaw<s64_le>();
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
 
