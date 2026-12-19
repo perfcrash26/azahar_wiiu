@@ -286,6 +286,9 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
             if (True(extra.load_flags[i] & AttribLoadFlags::ZeroW)) {
                 out += fmt::format("vs_in_reg{0}.w = 0;\n", i);
             }
+            if (True(extra.load_flags[i] & AttribLoadFlags::OneW)) {
+                out += fmt::format("vs_in_reg{0}.w = 1.0;\n", i);
+            }
         }
     }
     for (u32 i = 0; i < config.state.num_outputs; ++i) {

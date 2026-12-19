@@ -40,6 +40,7 @@ enum class AttribLoadFlags : u32 {
     Sint = 1 << 1,
     Uint = 1 << 2,
     ZeroW = 1 << 3,
+    OneW = 1 << 4, ///< w = 1 (GX2: integer fetches leave missing components 0)
 };
 DECLARE_ENUM_FLAG_OPERATORS(AttribLoadFlags)
 

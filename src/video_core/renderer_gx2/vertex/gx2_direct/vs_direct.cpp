@@ -1,0 +1,173 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <coreinit/time.h>
+#include <gx2/mem.h>
+#include "common/hash.h"
+#include "common/logging/log.h"
+#include "common/wiiu_perf.h"
+#include "video_core/pica/shader_setup.h"
+#include "video_core/renderer_gx2/pixel/shared_shaders.h"
+#include "video_core/renderer_gx2/core/util.h"
+#include "video_core/renderer_gx2/vertex/gx2_direct/vs_direct.h"
+#include "video_core/renderer_gx2/vertex/vertex_path.h"
+#include "video_core/renderer_gx2/vertex/gx2_direct/r700/picavs.h"
+#include "video_core/shader/generator/shader_gen.h"
+#include "video_core/shader/generator/shader_uniforms.h"
+
+namespace GX2::VsDirect {
+
+bool g_on = false;
+u32 g_cap = 0;
+
+namespace {
+
+using Pica::Shader::Generator::AttribLoadFlags;
+static_assert(sizeof(i9::VsRegs) == sizeof(GX2VertexShader::regs));
+static_assert(static_cast<u32>(AttribLoadFlags::Float) == i9::LF_FLOAT &&
+              static_cast<u32>(AttribLoadFlags::Sint) == i9::LF_SINT &&
+              static_cast<u32>(AttribLoadFlags::Uint) == i9::LF_UINT &&
+              static_cast<u32>(AttribLoadFlags::ZeroW) == i9::LF_ZEROW &&
+              static_cast<u32>(AttribLoadFlags::OneW) == i9::LF_ONEW);
+
+// Emulation thread only
+std::unordered_map<u64, GX2VertexShader*> shaders; // by configuration; nullptr: not covered
+std::unordered_map<u64, GX2VertexShader*> by_code; // configurations often give the same program
+std::unordered_set<u32> sizes;
+std::map<std::string, u32> fallbacks; // by reason
+u32 compiles = 0;
+u64 compile_us = 0, compile_max_us = 0;
+
+const char* Compile(const Pica::Shader::Generator::PicaVSConfigState& state,
+                    const Pica::Shader::Generator::ExtraVSConfig& extra,
+                    const Pica::ShaderSetup& setup, std::vector<u8>& code, i9::VsOutput& out) {
+    i9::VsInput in;
+    const auto& program = setup.GetProgramCode();
+    const auto& swizzles = setup.GetSwizzleData();
+    in.code = program.data();
+    in.codeWords = static_cast<u32>(program.size());
+    in.swizzle = swizzles.data();
+    in.swizzleWords = static_cast<u32>(swizzles.size());
+    in.mainOffset = state.main_offset;
+    in.numOutputs = static_cast<u8>(state.num_outputs);
+    for (u32 i = 0; i < 16; i++) {
+        in.outputMap[i] = static_cast<u8>(std::min<u32>(state.output_map[i], 16));
+        in.loadFlags[i] = static_cast<u8>(extra.load_flags[i]);
+    }
+    const auto semantics = state.gs_state.GetSemanticMaps();
+    for (u32 i = 0; i < 24; i++) {
+        const bool used =
+            semantics[i].attribute_index < state.gs_state.gs_output_attributes_count;
+        in.semAttr[i] = used ? static_cast<u8>(semantics[i].attribute_index) : 255;
+        in.semComp[i] = static_cast<u8>(semantics[i].component_index);
+    }
+    in.sanitizeMul = extra.sanitize_mul != 0;
+    in.geometryShader = extra.use_geometry_shader != 0;
+    in.clipPlanes = extra.use_clip_planes != 0;
+
+    static const auto compiler = std::make_unique<i9::Compiler>(); // 1.5 MB
+    out.prog.code = code.data();
+    out.prog.cap = static_cast<u32>(code.size());
+    return compiler->Compile(in, out);
+}
+
+GX2VertexShader* Create(const std::vector<u8>& code, const i9::VsOutput& out) {
+    const u64 key = Common::HashCombine(Common::ComputeHash64(code.data(), out.prog.size),
+                                        Common::ComputeHash64(&out.regs, sizeof(out.regs)),
+                                        u64{out.inputs});
+    if (const auto it = by_code.find(key); it != by_code.end())
+        return it->second;
+
+    // Cemu takes two programs of one size that differ in a single bit for the same one, and keeps
+    // the old program when another of its size comes to its address (gxlab kit i9). So: every
+    // program has its own size (zeros after its end) and is never freed
+    u32 size = out.prog.size;
+    while (!sizes.insert(size).second)
+        size += 64;
+    auto* const shader = new GX2VertexShader{};
+    std::memcpy(&shader->regs, &out.regs, sizeof(shader->regs));
+    shader->size = size;
+    shader->program = AllocGPU(size, GX2_SHADER_PROGRAM_ALIGNMENT);
+    std::memset(shader->program, 0, size);
+    std::memcpy(shader->program, code.data(), out.prog.size);
+    shader->mode = GX2_SHADER_MODE_UNIFORM_BLOCK;
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, shader->program, size);
+
+    // What the renderer looks up by name in a CafeGLSL shader
+    static constexpr const char* names[16] = {
+        "vs_in_typed_reg0",  "vs_in_typed_reg1",  "vs_in_typed_reg2",  "vs_in_typed_reg3",
+        "vs_in_typed_reg4",  "vs_in_typed_reg5",  "vs_in_typed_reg6",  "vs_in_typed_reg7",
+        "vs_in_typed_reg8",  "vs_in_typed_reg9",  "vs_in_typed_reg10", "vs_in_typed_reg11",
+        "vs_in_typed_reg12", "vs_in_typed_reg13", "vs_in_typed_reg14", "vs_in_typed_reg15"};
+    shader->attribVars = new GX2AttribVar[16]{};
+    for (u32 reg = 0; reg < 16; reg++) {
+        if (out.inputs >> reg & 1)
+            shader->attribVars[shader->attribVarCount++] = {names[reg], GX2_SHADER_VAR_TYPE_FLOAT4,
+                                                            0, reg};
+    }
+    static GX2UniformBlock blocks[2] = {
+        {"vs_pica_data", 0, sizeof(Pica::Shader::Generator::VSPicaUniformData)},
+        {"vs_data", 1, sizeof(Pica::Shader::Generator::VSUniformData)}};
+    shader->uniformBlocks = blocks;
+    shader->uniformBlockCount = 2;
+    // What LOOP_START_DX10 counts with (CafeGLSL sets the same on every shader): without it the
+    // console skips the loops, Cemu runs them
+    static GX2LoopVar loop{0, 0x1000FFF};
+    shader->loopVars = &loop;
+    shader->loopVarCount = 1;
+    SharedShaders::CountLoops(shader->program, shader->size, shader->loopVarCount);
+    by_code.emplace(key, shader);
+    return shader;
+}
+
+} // namespace
+
+GX2VertexShader* Get(u64 hash, const Pica::Shader::Generator::PicaVSConfigState& state,
+                     const Pica::Shader::Generator::ExtraVSConfig& extra,
+                     const Pica::ShaderSetup& setup) {
+    if (const auto it = shaders.find(hash); it != shaders.end())
+        return it->second;
+    static std::vector<u8> code(64 * 1024);
+    if (g_cap)
+        code.resize(g_cap);
+    const u64 start = WiiUPerf::Now();
+    i9::VsOutput out;
+    const char* const reason = Compile(state, extra, setup, code, out);
+    GX2VertexShader* const shader = reason ? nullptr : Create(code, out);
+    shaders.emplace(hash, shader);
+    const u64 now = WiiUPerf::Now(); // (Cemu: the time base sometimes steps back a few ticks)
+    const u64 us = now > start ? OSTicksToMicroseconds(now - start) : 0;
+    if (!shader) {
+        fallbacks[reason]++;
+        LOG_INFO(Render, "VSDIRECT vs {:016x} program {:016x} not covered: {} ({:.1f} ms)", hash,
+                 state.program_hash, reason, us / 1000.0);
+        return nullptr;
+    }
+    compiles++;
+    compile_us += us;
+    compile_max_us = std::max(compile_max_us, us);
+    Vertex::g_stats.last_vs_ms = OSTicksToMilliseconds(OSGetSystemTime());
+    LOG_INFO(Render, "VSDIRECT vs {:016x} program {:016x} in {:.1f} ms: {} bytes, {} gprs, stack {}",
+             hash, state.program_hash, us / 1000.0, out.prog.size, out.prog.gprs, out.prog.stack);
+    return shader;
+}
+
+CompileStats GetCompileStats() {
+    CompileStats stats{compiles, static_cast<u32>(by_code.size()), compile_us, compile_max_us, 0, {}};
+    for (const auto& [reason, n] : fallbacks) {
+        stats.reasons += fmt::format("{}{} {}", stats.reasons.empty() ? ": " : ", ", reason, n);
+        stats.fallbacks += n;
+    }
+    return stats;
+}
+
+} // namespace GX2::VsDirect

@@ -40,6 +40,8 @@ struct Profile {
     u8 has_gl_nv_fragment_shader_interlock{};
     u8 has_gl_intel_fragment_shader_ordering{};
     u8 has_gl_nv_fragment_shader_barycentric{};
+    u8 has_lut_textures_2d{};
+    u8 use_hardware_texture_lod{};
 
     u8 vk_disable_spirv_optimizer{};
     u8 vk_use_spirv_generator{};

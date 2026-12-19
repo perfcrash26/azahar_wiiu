@@ -12,8 +12,15 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "video_core/shader/generator/glsl_shader_decompiler.h"
+#include "video_core/renderer_gx2/vertex/glsl/cafe_forms.h"
 
 namespace Pica::Shader::Generator::GLSL {
+namespace {
+// CafeGLSL forms (GX2 renderer keys): renderer_gx2/vertex/glsl/cafe_forms.h
+const auto& forms = GX2::Vertex::Glsl::g_forms;
+using GX2::Vertex::Glsl::FlatLabels;
+using GX2::Vertex::Glsl::StraightLine;
+} // namespace
 
 using nihstro::DestRegister;
 using nihstro::Instruction;
@@ -414,7 +421,48 @@ private:
             src = fmt::format("({}){}", value, dest_mask_swizzle);
         }
 
+        if (!pred.empty()) {
+            // gsel, inside an IF compiled as selects: write only where the IF's side holds
+            if (reg == "address_registers") {
+                shader.AddLine("{0} = {1} ? {2} : {0};", dest, pred, src);
+            } else if (dest_mask_num_components == 1) {
+                shader.AddLine("{0} = mix({0}, {1}, {2});", dest, src, pred);
+            } else {
+                shader.AddLine("{0} = mix({0}, {1}, bvec{2}({3}));", dest, src,
+                               dest_mask_num_components, pred);
+            }
+            return;
+        }
         shader.AddLine("{} = {};", dest, src);
+    }
+
+    /// gsel: a scalar value into the enabled components of a 4-component register where cond
+    /// holds, else they keep their value (a select, not an if around the write)
+    void SetDestSelect(const SwizzlePattern& swizzle, std::string_view reg, std::string_view value,
+                       std::string_view cond) {
+        std::string mask = ".";
+        for (u32 i = 0; i < 4; ++i) {
+            if (swizzle.DestComponentEnabled(static_cast<int>(i))) {
+                mask += "xyzw"[i];
+            }
+        }
+        if (reg.empty() || mask.size() == 1) {
+            return;
+        }
+        const u32 n = static_cast<u32>(mask.size() - 1);
+        const std::string full =
+            pred.empty() ? std::string{cond} : fmt::format("{} && ({})", pred, cond);
+        cond = full;
+        if (n == 1) {
+            shader.AddLine("{0}{1} = mix({0}{1}, {2}, {3});", reg, mask, value, cond);
+        } else {
+            shader.AddLine("{0}{1} = mix({0}{1}, vec{2}({3}), bvec{2}({4}));", reg, mask, n, value,
+                           cond);
+        }
+    }
+
+    bool NoFma() const {
+        return forms.no_fma && !sanitize_mul;
     }
 
     /**
@@ -462,6 +510,8 @@ private:
                 if (sanitize_mul) {
                     SetDest(swizzle, dest_reg, fmt::format("sanitize_mul({}, {})", src1, src2), 4,
                             4);
+                } else if (NoFma()) {
+                    SetDest(swizzle, dest_reg, fmt::format("nf_mul({}, {})", src1, src2), 4, 4);
                 } else {
                     SetDest(swizzle, dest_reg, fmt::format("{} * {}", src1, src2), 4, 4);
                 }
@@ -499,7 +549,17 @@ private:
             case OpCode::Id::DPHI: {
                 OpCode::Id opcode = instr.opcode.Value().EffectiveOpCode();
                 std::string dot;
-                if (opcode == OpCode::Id::DP3) {
+                if (NoFma()) {
+                    // ((x + y) + z) + w, as the interpreter; DPH: src1.w = 1 (the plain dot()
+                    // below drops it)
+                    if (opcode == OpCode::Id::DP3) {
+                        dot = fmt::format("nf_dp3({}, {})", src1, src2);
+                    } else if (opcode == OpCode::Id::DP4) {
+                        dot = fmt::format("nf_dp4({}, {})", src1, src2);
+                    } else {
+                        dot = fmt::format("nf_dp4(vec4({}.xyz, 1.0), {})", src1, src2);
+                    }
+                } else if (opcode == OpCode::Id::DP3) {
                     if (sanitize_mul) {
                         dot = fmt::format("dot(vec3(sanitize_mul({}, {})), vec3(1.0))", src1, src2);
                     } else {
@@ -523,6 +583,11 @@ private:
             }
 
             case OpCode::Id::RCP: {
+                if (!sanitize_mul && forms.gather_select) {
+                    SetDestSelect(swizzle, dest_reg, fmt::format("(1.0 / {}.x)", src1),
+                                  fmt::format("{}.x != 0.0", src1));
+                    break;
+                }
                 if (!sanitize_mul) {
                     // When accurate multiplication is OFF, NaN are not really handled. This is a
                     // workaround to cheaply avoid NaN. Fixes graphical issues in Ocarina of Time.
@@ -533,6 +598,11 @@ private:
             }
 
             case OpCode::Id::RSQ: {
+                if (!sanitize_mul && forms.gather_select) {
+                    SetDestSelect(swizzle, dest_reg, fmt::format("inversesqrt({}.x)", src1),
+                                  fmt::format("{}.x > 0.0", src1));
+                    break;
+                }
                 if (!sanitize_mul) {
                     // When accurate multiplication is OFF, NaN are not really handled. This is a
                     // workaround to cheaply avoid NaN. Fixes graphical issues in Ocarina of Time.
@@ -583,6 +653,12 @@ private:
                     LOG_ERROR(HW_GPU, "Unknown compare mode {:x}", op_x);
                 } else if (cmp_ops.find(op_y) == cmp_ops.end()) {
                     LOG_ERROR(HW_GPU, "Unknown compare mode {:x}", op_y);
+                } else if (!pred.empty()) {
+                    // gsel, inside an IF compiled as selects
+                    shader.AddLine("conditional_code = {} ? bvec2({}.x {} {}.x, {}.y {} {}.y) : "
+                                   "conditional_code;",
+                                   pred, src1, cmp_ops.find(op_x)->second.first, src2, src1,
+                                   cmp_ops.find(op_y)->second.first, src2);
                 } else if (op_x != op_y) {
                     shader.AddLine("conditional_code.x = {}.x {} {}.x;", src1,
                                    cmp_ops.find(op_x)->second.first, src2);
@@ -646,6 +722,9 @@ private:
                 if (sanitize_mul) {
                     SetDest(swizzle, dest_reg,
                             fmt::format("sanitize_mul({}, {}) + {}", src1, src2, src3), 4, 4);
+                } else if (NoFma()) {
+                    SetDest(swizzle, dest_reg, fmt::format("nf_mad({}, {}, {})", src1, src2, src3),
+                            4, 4);
                 } else {
                     SetDest(swizzle, dest_reg, fmt::format("{} * {} + {}", src1, src2, src3), 4, 4);
                 }
@@ -678,8 +757,11 @@ private:
 
                 shader.AddLine("if ({}) {{", condition);
                 ++shader.scope;
-                shader.AddLine("{{ jmp_to = {}u; break; }}",
-                               instr.flow_control.dest_offset.Value());
+                if (flat_subroutine)
+                    shader.AddLine("jmp_to = {}u;", instr.flow_control.dest_offset.Value());
+                else
+                    shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                   instr.flow_control.dest_offset.Value());
 
                 --shader.scope;
                 shader.AddLine("}}");
@@ -694,6 +776,22 @@ private:
                     condition = EvaluateCondition(instr.flow_control);
                 } else if (instr.opcode.Value() == OpCode::Id::CALLU) {
                     condition = GetUniformBool(instr.flow_control.bool_uniform_id);
+                }
+
+                // gsel: a conditional call of straight-line code (or any call inside selects)
+                // inlined as selects
+                const u32 call_end =
+                    instr.flow_control.dest_offset + instr.flow_control.num_instructions;
+                if (forms.gather_select && !pred.empty() &&
+                    StraightLine(program_code, instr.flow_control.dest_offset, call_end,
+                                 straight_ops)) {
+                    if (condition.empty()) {
+                        CompileRange(instr.flow_control.dest_offset, call_end);
+                    } else {
+                        CompileSelect(offset, condition, instr.flow_control.dest_offset,
+                                      call_end, 0, 0);
+                    }
+                    break;
                 }
 
                 if (condition.empty()) {
@@ -736,6 +834,20 @@ private:
                 const u32 endif_offset =
                     instr.flow_control.dest_offset + instr.flow_control.num_instructions;
 
+                // gsel: an IF over straight-line code as selects (the console drops the draw
+                // when the compiler packs ALU work after the IF's exec-mask predicate)
+                straight_ops = 0;
+                if (forms.gather_select && else_offset > offset &&
+                    endif_offset >= else_offset &&
+                    StraightLine(program_code, if_offset, else_offset, straight_ops) &&
+                    StraightLine(program_code, else_offset, endif_offset, straight_ops) &&
+                    (straight_ops <= forms.select_limit || !pred.empty())) {
+                    CompileSelect(offset, condition, if_offset, else_offset, else_offset,
+                                  endif_offset);
+                    offset = endif_offset - 1;
+                    break;
+                }
+
                 shader.AddLine("if ({}) {{", condition);
                 ++shader.scope;
 
@@ -770,8 +882,10 @@ private:
                 shader.AddLine("address_registers.z = int({}.y);", int_uniform);
 
                 const std::string loop_var = fmt::format("loop{}", offset);
+                // int counter (the count is 0..255): an unsigned compare becomes PRED_SETGT_UINT,
+                // which Cemu's shader decompiler rejects (see get_offset_register)
                 shader.AddLine(
-                    "for (uint {} = 0u; {} <= {}.x; address_registers.z += int({}.z), ++{}) {{",
+                    "for (int {} = 0; {} <= int({}.x); address_registers.z += int({}.z), ++{}) {{",
                     loop_var, loop_var, int_uniform, int_uniform, loop_var);
                 ++shader.scope;
 
@@ -828,19 +942,50 @@ private:
             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
             ++shader.scope;
             shader.AddLine("vec4 product = lhs * rhs;");
-            shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
-                           "isnan(lhs)), isnan(product));");
+            if (forms.single_select_mul) {
+                // Same result (NaN only from 0 * inf: 0) as one select: CafeGLSL miscompiles the
+                // nested mix when it merges two identical calls out of an if/else (MK7's road)
+                shader.AddLine("bvec4 fix = bvec4(uvec4(isnan(product)) & ~uvec4(isnan(lhs)) & "
+                               "~uvec4(isnan(rhs)));");
+                shader.AddLine("return mix(product, vec4(0.0), fix);");
+            } else {
+                shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
+                               "isnan(lhs)), isnan(product));");
+            }
             --shader.scope;
             shader.AddLine("}}\n");
         }
 
         shader.AddLine("vec4 get_offset_register(int base_index, int offset) {{");
         ++shader.scope;
+        if (forms.clamped_offsets) {
+            // offreg=1 (GX2 A/B): a clamped direct index; out-of-range indices differ (PICA
+            // wraps, and gives 1.0 past 95)
+            shader.AddLine("return uniforms.f[clamp(base_index + offset, 0, 95)];");
+            --shader.scope;
+            shader.AddLine("}}\n");
+        } else {
         shader.AddLine("int fixed_offset = offset >= -128 && offset <= 127 ? offset : 0;");
-        shader.AddLine("uint index = uint((base_index + fixed_offset) & 0x7F);");
-        shader.AddLine("return index < 96u ? uniforms.f[index] : vec4(1.0);");
+        // Signed compare (index is 0..127 either way): CafeGLSL turns the unsigned one into
+        // PRED_SETGT_UINT, which Cemu's shader decompiler rejects (the whole draw is lost there)
+        shader.AddLine("int index = (base_index + fixed_offset) & 0x7F;");
+        if (forms.gather_select) {
+            // gsel: read f[min(index, 95)] always, then select (gxlab kdd gsel: bit-exact on
+            // the console where the branchy read drew nothing)
+            shader.AddLine("vec4 v = uniforms.f[min(index, 95)];");
+            shader.AddLine("return mix(vec4(1.0), v, bvec4(index < 96));");
+        } else {
+            shader.AddLine("return index < 96 ? uniforms.f[index] : vec4(1.0);");
+        }
         --shader.scope;
         shader.AddLine("}}\n");
+        }
+
+        if (NoFma()) {
+            // nofma (renderer_gx2/vertex/glsl/cafe_forms.h)
+            for (const char* line : GX2::Vertex::Glsl::NoFmaHelpers())
+                shader.AddLine("{}", line);
+        }
 
         // Add declarations for registers
         shader.AddLine("bvec2 conditional_code = bvec2(false);");
@@ -870,10 +1015,36 @@ private:
             shader.AddLine("bool {}() {{", subroutine.GetName());
             ++shader.scope;
 
+            std::set<u32> flat_labels;
             if (labels.empty()) {
                 if (CompileRange(subroutine.begin, subroutine.end) != PROGRAM_END) {
                     shader.AddLine("return false;");
                 }
+            } else if (forms.flat_jumps && FlatLabels(program_code, subroutine.begin, subroutine.end,
+                                                       subroutine.labels, flat_labels)) {
+                // Every jump is forward and at this subroutine's top level: a block runs while
+                // jmp_to has not passed its start (jmp_to only grows), no loop or switch
+                flat_subroutine = true;
+                shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
+                for (auto it = flat_labels.begin(); it != flat_labels.end(); ++it) {
+                    const u32 label = *it;
+                    const auto next_it = std::next(it);
+                    const u32 next_label = next_it == flat_labels.end() ? subroutine.end : *next_it;
+                    if (label == next_label)
+                        continue;
+                    const bool guarded = label != subroutine.begin;
+                    if (guarded) {
+                        shader.AddLine("if (jmp_to <= {}u) {{", label);
+                        ++shader.scope;
+                    }
+                    CompileRange(label, next_label);
+                    if (guarded) {
+                        --shader.scope;
+                        shader.AddLine("}}");
+                    }
+                }
+                flat_subroutine = false;
+                shader.AddLine("return false;");
             } else {
                 labels.insert(subroutine.begin);
                 shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
@@ -917,6 +1088,40 @@ private:
     }
 
 private:
+    /// gsel: [begin1, end1) where condition holds, [begin2, end2) where not, as selects (see
+    /// StraightLine). The condition is evaluated once, first (a side's CMP may change
+    /// conditional_code)
+    void CompileSelect(u32 tag, const std::string& condition, u32 begin1, u32 end1, u32 begin2,
+                       u32 end2) {
+        const std::string outer = pred;
+        const std::string p_if = fmt::format("p{}", tag);
+        const std::string p_else = fmt::format("p{}e", tag);
+        shader.AddLine("{{");
+        ++shader.scope;
+        shader.AddLine("bool {} = {};", p_if,
+                       outer.empty() ? condition : fmt::format("{} && ({})", outer, condition));
+        if (end2 != begin2) {
+            shader.AddLine("bool {} = {};", p_else,
+                           outer.empty() ? fmt::format("!({})", condition)
+                                         : fmt::format("{} && !({})", outer, condition));
+        }
+        pred = p_if;
+        CompileRange(begin1, end1);
+        if (end2 != begin2) {
+            pred = p_else;
+            CompileRange(begin2, end2);
+        }
+        pred = outer;
+        --shader.scope;
+        shader.AddLine("}}");
+    }
+
+    /// gsel: the predicate of the code being compiled (an IF compiled as selects), empty if none
+    std::string pred;
+    /// gsel: ALU ops StraightLine walked (calls counted at each call)
+    u32 straight_ops = 0;
+
+    bool flat_subroutine = false;
     const std::set<Subroutine>& subroutines;
     const ProgramCode& program_code;
     const SwizzleData& swizzle_data;
