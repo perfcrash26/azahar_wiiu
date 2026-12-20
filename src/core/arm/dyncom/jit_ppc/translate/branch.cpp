@@ -18,7 +18,7 @@ void Compiler::ExitTo(u32 target) {
     e.Emit(0x60000000);
     SetPC(target);
     to_epilogue.push_back(e.B());
-    links.emplace_back(stub, target);
+    links.emplace_back(stub, thumb ? target | 1 : target); // a Thumb region stays in Thumb state
 }
 
 void Compiler::ExitIndirect() {

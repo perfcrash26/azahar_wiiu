@@ -132,7 +132,7 @@ void Compiler::Flush() {
 
 void Compiler::LoadReg(u32 dst, u32 r, u32 pc) {
     if (r == 15)
-        e.LoadImm(dst, pc + 8);
+        e.LoadImm(dst, PcRead(pc));
     else
         Load(r, dst);
 }

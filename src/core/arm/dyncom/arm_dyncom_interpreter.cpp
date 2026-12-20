@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/arm/dyncom/jit_ppc/emitter/code_memory.h"
+#include "core/arm/dyncom/jit_ppc/options.h"
 #include <cstdio>
 #include "common/common_types.h"
 #include "common/logging/log.h"
@@ -1741,9 +1742,9 @@ DISPATCH: {
         cpu->cache_generation = trans_cache_generation;
     }
     // P4 JIT: a compiled region runs only when the remaining budget covers all of it, so the
-    // instruction count and the stop point are the same as dyncom's
-    if (cpu->jit && !cpu->TFlag) {
-        const auto* region = cpu->jit->Lookup(cpu->Reg[15]);
+    // instruction count and the stop point are the same as dyncom's. Thumb state: key pc | 1 (jitthumb)
+    if (cpu->jit && (!cpu->TFlag || ArmJitPPC::g_thumb)) {
+        const auto* region = cpu->jit->Lookup(cpu->Reg[15] | cpu->TFlag);
         if (region && !(ArmJitPPC::g_diag & ArmJitPPC::DiagNoExec)) {
             if (num_instrs + region->n <= cpu->NumInstrsToExecute) {
                 const u64 left = cpu->NumInstrsToExecute - num_instrs;
@@ -4800,8 +4801,8 @@ void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
     InterpreterMainLoop(cpu);
     cpu->NumInstrsToExecute = budget;
     // (the JitRunOne instruction also counted as a dyncom one: take it back off)
-    if (ArmJitPPC::g_stats.interp[0])
-        ArmJitPPC::g_stats.interp[0]--;
+    if (ArmJitPPC::g_stats.interp[cpu->TFlag & 1]) // (ARM or Thumb: jitthumb hands back Thumb ones)
+        ArmJitPPC::g_stats.interp[cpu->TFlag & 1]--;
     ArmJitPPC::g_stats.one_calls[cls & 15]++;
     ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
 }

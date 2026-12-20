@@ -9,6 +9,7 @@
 #include <cstdint>
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "core/arm/dyncom/arm_dyncom_thumb.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/arm/dyncom/jit_ppc/diag/hooks.h"
 #include "core/arm/dyncom/jit_ppc/dyncom_bridge.h"
@@ -114,6 +115,7 @@ u32 HoistOrder(Memory::MemorySystem& memory, u32 start, u8 (&order)[16]) {
 struct Translated {
     u32 n = 0;
     bool ended = false; // the last instruction left the region (a branch)
+    u32 next = 0;       // the PC after the last instruction (the exit when not ended)
 };
 
 /// The region's ARM instructions from slot.pc until a branch, an unsupported instruction (its
@@ -161,6 +163,50 @@ Translated TranslateInstrs(ARMul_State& cpu, Jit::Slot& slot, Compiler& compiler
                           static_cast<std::ptrdiff_t>(Compiler::ColdRegionWords))
             break;
     }
+    t.next = pc;
+    return t;
+}
+
+/// jitthumb: the region's Thumb instructions from slot.pc & ~1, as TranslateInstrs (a 16-bit
+/// instruction each; BL / BLX prefix and suffix are two)
+Translated TranslateThumb(ARMul_State& cpu, Jit::Slot& slot, Compiler& compiler, Emitter& e,
+                          const u32* code_next) {
+    Translated t;
+    u32 pc = slot.pc & ~1u;
+    compiler.bl_prefix_pc = 0; // a BL suffix at the region start reads LR (its prefix ran earlier)
+    while (t.n < Jit::MaxRegionInstrs) {
+        const u32 word = cpu.memory.Read32(pc & ~3u);
+        compiler.cur_index = t.n;
+        u32 arm = 0;
+        Result r = compiler.ThumbInstr(word, pc, arm);
+        u32 offset = 0;
+        if (r == Result::Unsupported && g_thumb_one && arm && Compiler::ViaDyncom(arm) &&
+            JitTranslateOne(&cpu, pc, &offset)) {
+            compiler.RunViaDyncom(pc, offset, arm);
+            r = Result::Next;
+            g_stats.via_dyncom++;
+        }
+        if (r == Result::Unsupported) {
+            // stop key: the ARM equivalent's, or for Thumb-only forms the top bits | 0x300
+            const u32 th = GetThumbInstruction(word, pc);
+            const u32 key = arm ? (Bits(arm, 20, 27) << 2) | (Bit(arm, 7) << 1) | Bit(arm, 4)
+                                : 0x300 | (th >> 8);
+            slot.stop = static_cast<u16>(key ? key : 1);
+            g_stats.stop_example[slot.stop] = arm ? arm : th;
+            break;
+        }
+        t.n++;
+        pc += 2;
+        if (r == Result::Ended) {
+            t.ended = true;
+            break;
+        }
+        if ((pc & 0xfff) == 0)
+            break;
+        if (g_cold && e.Ptr() - code_next >= static_cast<std::ptrdiff_t>(Compiler::ColdRegionWords))
+            break;
+    }
+    t.next = pc;
     return t;
 }
 
@@ -188,14 +234,17 @@ bool Jit::CanCompile(Slot& slot) {
         }
     }
 #endif
-    if (!code_start || cpu.TFlag || cpu.InBigEndianMode()) {
+    // A key's Thumb bit must be the CPU's state (the hook looks up pc | T); Thumb only with jitthumb
+    const bool thumb = slot.pc & 1;
+    if (!code_start || thumb != static_cast<bool>(cpu.TFlag) || (thumb && !g_thumb) ||
+        cpu.InBigEndianMode()) {
         slot.state = 2;
         return false;
     }
     if (static_cast<std::size_t>(code_end - code_next) < MaxRegionInstrs * InstrReserveWords) {
-        const u32 pc = slot.pc;
+        const u32 key = slot.pc;
         Flush();
-        slots[(pc >> 2) & (SlotCount - 1)].pc = pc;
+        slots[SlotIndex(key)].pc = key;
         return false;
     }
     return true;
@@ -209,22 +258,25 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     const auto pages = static_cast<u32>(reinterpret_cast<std::uintptr_t>(
         cpu.memory.GetCurrentPageTable()->GetPointerArray().data()));
 
+    const bool thumb = slot.pc & 1;
     CodeMemory::BeginWrite();
     Emitter e(code_next);
     Compiler compiler(e, offsets);
     compiler.dispatcher = dispatcher;
+    compiler.thumb = thumb;
     compiler.Prologue(pages);
     RegionCode rc;
     rc.code = code_next;
     rc.pc = slot.pc;
     rc.body = e.Ptr();
     e.ADDI(BUDGET, BUDGET, 0); // -n, patched below
-    if (g_hoist && compiler.caching) {
+    if (g_hoist && compiler.caching && !thumb) { // HoistOrder decodes ARM words
         u8 order[16];
         const u32 count = HoistOrder(cpu.memory, slot.pc, order);
         compiler.Preload(order, count);
     }
-    const Translated t = TranslateInstrs(cpu, slot, compiler, e, code_next);
+    const Translated t = thumb ? TranslateThumb(cpu, slot, compiler, e, code_next)
+                               : TranslateInstrs(cpu, slot, compiler, e, code_next);
     const u32 n = t.n;
     if (n == 0) {
         // Back to execute mode: left writable, the next jump into JIT code faults (on the console,
@@ -237,7 +289,7 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     rc.n = n;
     rc.tail = e.Ptr();
     if (!t.ended)
-        compiler.ExitTo(slot.pc + 4 * n);
+        compiler.ExitTo(t.next);
     compiler.Epilogue();
     compiler.EmitCold();
     Emitter(rc.body).ADDI(BUDGET, BUDGET, -static_cast<s32>(n));
@@ -259,6 +311,7 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     g_stats.code_bytes += e.Size();
     g_stats.tier1_code += e.Size();
     g_stats.tier1_instrs += n;
+    g_stats.thumb_compiled += thumb;
     if (g_stats.compiled <= 64 || (g_stats.compiled & 0x3ff) == 0)
         Trace("[azahar jit] compile #%u pc=%08x n=%u code=%p words=%u switches=%u",
               static_cast<unsigned>(g_stats.compiled), static_cast<unsigned>(slot.pc),

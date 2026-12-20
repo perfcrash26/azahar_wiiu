@@ -95,7 +95,7 @@ void Jit::LinkExits(Slot& slot, std::vector<std::pair<u32*, u32>>& links) {
         pending.clear();
     }
     for (const auto& [stub, target] : links) {
-        const Slot& t = slots[(target >> 2) & (SlotCount - 1)];
+        const Slot& t = slots[SlotIndex(target)];
         if (t.pc == target && t.state == 1)
             Link(stub, t);
         else

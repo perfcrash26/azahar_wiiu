@@ -58,6 +58,7 @@ struct Stats {
     u64 compiled = 0, failed = 0, code_bytes = 0, runs = 0, instrs = 0, flushes = 0, flush_skips = 0, total = 0, via_dyncom = 0, links = 0;
     u64 interp[2] = {}; // dyncom-run instructions: ARM, Thumb
     u64 evicted = 0;     // compiled regions dropped by a slot-table collision (recompiled later)
+    u64 thumb_compiled = 0; // jitthumb: regions compiled from Thumb code
     u64 tier1_code = 0, tier1_instrs = 0; // bytes and ARM instructions compiled (code quality)
     u64 write_leaks = 0; // JIT code about to run with the code area still writable (a bug; repaired)
     // Time base ticks (PPC hosts): in InterpreterMainLoop, in region code (JitRunOne included),
@@ -120,7 +121,7 @@ public:
     static std::string DupReport();
 
     struct Slot {
-        u32 pc = 0xffffffff;
+        u32 pc = 0xffffffff; // the key: the PC, | 1 for a Thumb region
         u16 hits = 0;
         u8 state = 0; // 0 counting, 1 compiled, 2 not compilable
         u8 n = 0;     // instructions in the region
@@ -132,15 +133,27 @@ public:
 #endif
     };
 
-    /// dispstat: the slot state for pc without counting (0 cold, 1 compiled, 2 not compilable, 3 another pc)
-    u8 PeekState(u32 pc) const {
-        const Slot& s = slots[(pc >> 2) & (SlotCount - 1)];
-        return s.pc == pc ? s.state : 3;
+    /// A region's key: its PC, | 1 for Thumb code (ARM PCs are word-aligned). ARM keys index the
+    /// table by pc >> 2, as the inline dispatcher does; Thumb keys by pc >> 1 in the other half's
+    /// order, so ARM and Thumb code at nearby addresses rarely share a slot
+    static u32 SlotIndex(u32 key) {
+        return (key & 1 ? (key >> 1) ^ (SlotCount >> 1) : key >> 2) & (SlotCount - 1);
     }
-    /// The region for pc, compiling it once it is hot; nullptr when dyncom should run.
-    const Slot* Lookup(u32 pc) {
-        Slot& slot = slots[(pc >> 2) & (SlotCount - 1)];
-        if (slot.pc == pc) [[likely]] {
+
+    /// dispstat: the slot state for a key without counting (0 cold, 1 compiled, 2 not compilable, 3 another key)
+    u8 PeekState(u32 key) const {
+        const Slot& s = slots[SlotIndex(key)];
+        return s.pc == key ? s.state : 3;
+    }
+    /// Tests: why a key's region stopped where it did (Slot::stop), 0xffff for another key
+    u32 SlotStop(u32 key) const {
+        const Slot& s = slots[SlotIndex(key)];
+        return s.pc == key ? s.stop : 0xffff;
+    }
+    /// The region for a key (pc, | 1 in Thumb state), compiling it once it is hot; nullptr when dyncom should run.
+    const Slot* Lookup(u32 key) {
+        Slot& slot = slots[SlotIndex(key)];
+        if (slot.pc == key) [[likely]] {
             if (slot.state & 1) { // compiled region or function unit
                 if (slot.hits) [[unlikely]]
                     slot.hits = 0; // compiled: hits counts colliding lookups since the last hit
@@ -158,7 +171,7 @@ public:
             g_stats.evicted++;
         }
         slot = Slot{};
-        slot.pc = pc;
+        slot.pc = key;
         slot.hits = 1;
         return nullptr;
     }
@@ -166,6 +179,12 @@ public:
     /// Drops every region (dyncom's cache was cleared, or the code changed). Off the codegen
     /// core (gx2core2: the GPU thread) it only marks the flush; RunPendingFlush does it.
     void Flush();
+    /// Tests: drop every region and every slot mark (Flush keeps cold counters and not-compilable
+    /// marks when no code was compiled since the last flush)
+    void Clear() {
+        code_empty = nullptr;
+        Flush();
+    }
     /// The emulation thread, before running: a flush requested from another core
     void RunPendingFlush() {
         if (flush_pending) [[unlikely]]

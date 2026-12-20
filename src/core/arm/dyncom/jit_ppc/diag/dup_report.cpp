@@ -34,7 +34,7 @@ std::string Jit::DupReport() {
     u64 regions = 0, total = 0, unique = 0, outside = 0;
     for (Jit* j : g_jit_list)
         for (const Slot& s : j->slots) {
-            if (s.state != 1 || s.pc == 0xffffffff)
+            if (s.state != 1 || s.pc == 0xffffffff || (s.pc & 1)) // ARM regions only
                 continue;
             regions++;
             total += s.n;

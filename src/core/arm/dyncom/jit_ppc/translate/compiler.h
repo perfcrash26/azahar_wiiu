@@ -188,6 +188,27 @@ public:
 
     inline Result InstrBody(u32 inst, u32 pc, u32 cond);
 
+    // --- jitthumb (translate/thumb.cpp): a Thumb region. Branches are compiled here; every other
+    // instruction goes through dyncom's Thumb -> ARM table (TranslateThumbInstruction) and the ARM
+    // paths above, with Thumb's PC reads (pc + 4; word-aligned for literals) and exits keyed pc | 1
+    bool thumb = false;
+    /// PC as an operand: dyncom's CHECK_READ_REG15 (ARM pc + 8, Thumb pc + 4)
+    u32 PcRead(u32 pc) const {
+        return thumb ? (pc & ~1u) + 4 : pc + 8;
+    }
+    /// PC as a load/store base: CHECK_READ_REG15_WA (word-aligned)
+    u32 PcReadAligned(u32 pc) const {
+        return (pc & ~3u) + (thumb ? 4 : 8);
+    }
+    /// One Thumb instruction (word: the aligned word holding it). arm: its ARM equivalent when it
+    /// has one (for a hand-back to dyncom when the result is Unsupported), else 0
+    inline Result ThumbInstr(u32 word, u32 pc, u32& arm);
+    // a BL / BLX prefix just compiled (BL1): its PC and the LR it set, for a constant target
+    u32 bl_prefix_pc = 0, bl_prefix_lr = 0;
+    inline Result ThumbCondBranch(u32 cond, u32 target, u32 next);
+    inline Result ThumbBranchExchange(u32 rm, bool link, u32 pc);
+    inline Result ThumbLongBranch(u32 t, u32 pc, bool to_arm);
+
 private:
     // --- what is supported (checked before anything is emitted) ---
     static bool IsMovePC(u32 inst) {

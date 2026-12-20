@@ -42,7 +42,7 @@ void Compiler::VfpLoadStore(u32 inst, u32 pc) {
         // cached register, or a constant for PC-relative), no MADDR bookkeeping
         const s32 off = u ? static_cast<s32>(imm32) : -static_cast<s32>(imm32);
         if (rn == 15) {
-            e.LoadImm(R5, (pc & ~3u) + 8 + static_cast<u32>(off));
+            e.LoadImm(R5, PcReadAligned(pc) + static_cast<u32>(off));
         } else {
             const u32 pin_save = pinned;
             const u32 base = Fwd() ? Src(rn, pc, R5, false) : (Load(rn, R5), R5);
@@ -60,7 +60,7 @@ void Compiler::VfpLoadStore(u32 inst, u32 pc) {
         return;
     }
     if (rn == 15)
-        e.LoadImm(OLDBASE, (pc & ~3u) + 8);
+        e.LoadImm(OLDBASE, PcReadAligned(pc));
     else
         Load(rn, OLDBASE);
     e.LoadImm(R10, imm32);

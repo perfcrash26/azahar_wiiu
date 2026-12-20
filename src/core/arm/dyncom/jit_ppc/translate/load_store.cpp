@@ -58,11 +58,11 @@ bool Compiler::BlockTransferSupported(u32 inst) const {
 void Compiler::Address(u32 inst, u32 pc, bool have_offset_reg, u32 imm_offset) {
     const bool p = Bit(inst, 24), u = Bit(inst, 23), w = Bit(inst, 21);
     const u32 rn = Bits(inst, 16, 19);
-    // Rn = PC reads the word-aligned PC + 8; with jitfwd the base is Rn's cached register and
+    // Rn = PC reads the word-aligned PC (+ 8, Thumb + 4); with jitfwd the base is Rn's cached register and
     // an immediate offset (12 bits) goes into one addi
     u32 base = R4;
     if (rn == 15)
-        e.LoadImm(R4, (pc & ~3u) + 8);
+        e.LoadImm(R4, PcReadAligned(pc));
     else
         base = Src(rn, pc, R4);
     const bool imm_add = Fwd() && !have_offset_reg;

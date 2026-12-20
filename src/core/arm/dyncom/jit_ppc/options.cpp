@@ -28,6 +28,8 @@ bool g_fm_check = false; // jitfmchk=1: fastmem stubs (faults, patched hot sites
 bool g_fast_ldm = false;
 bool g_fast_excl = false;
 bool g_superblock = false;
+bool g_thumb = false;
+bool g_thumb_one = true;
 std::string g_dump;
 bool g_cold = false;
 bool g_vfp_cold = false;

@@ -53,6 +53,10 @@ extern bool g_cached_branch;
 extern bool g_sched_lookup;
 /// jitsb: a conditional branch does not end the region (superblocks)
 extern bool g_superblock;
+/// jitthumb (exp5): Thumb code compiled too (regions keyed pc | 1); off: Thumb runs in dyncom
+extern bool g_thumb;
+/// jitthumbone: inside a Thumb region, instructions without native code run through dyncom's handler (JitRunOne)
+extern bool g_thumb_one;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

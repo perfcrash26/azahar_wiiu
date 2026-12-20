@@ -1,0 +1,542 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+// ARM -> PowerPC JIT (jit_ppc) differential test: the same guest code runs from the same state in
+// dyncom alone (the oracle: the battery hashes are pinned to it) and with the JIT, and the
+// registers, flags, T bit, PC and the data pages must come out identical. Builds and runs only on
+// a 32-bit PowerPC host (big-endian Linux under qemu-ppc: the citra-ppcref image), where the JIT's
+// code can run. Case sets:
+//   arm-alu / arm-mem       random ARM blocks (data processing, conditions, multiplies, loads/stores)
+//   thumb-alu / thumb-mem   random Thumb blocks (every 16-bit format but branches and SWI)
+//   thumb-flow              Bcc x 14 conditions x 16 NZCV, B, BL, BLX to ARM and back, BX, POP {pc},
+//                           ARM -> Thumb interworking, literal loads and ADD Rd, PC at both alignments
+// Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
+// runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
+// short budget. A group fails if the JIT ran none of its code.
+
+#include <catch2/catch_test_macros.hpp>
+#include "core/arm/dyncom/jit_ppc/arm_jit.h"
+
+#if defined(CITRA_JIT_PPC32)
+
+#include <array>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+#include "common/feature_keys.h"
+#include "core/arm/dyncom/arm_dyncom_interpreter.h"
+#include "core/arm/dyncom/arm_dyncom_trans.h"
+#include "core/arm/skyeye_common/armstate.h"
+#include "core/core.h"
+#include "core/memory.h"
+
+namespace {
+
+class Keys final : public Common::FeatureKeys {
+public:
+    explicit Keys(std::map<std::string, std::string> m_) : m(std::move(m_)) {}
+    std::string Get(const char* key, const char* def) const override {
+        const auto it = m.find(key);
+        return it == m.end() ? def : it->second;
+    }
+
+private:
+    std::map<std::string, std::string> m;
+};
+
+constexpr VAddr CodeBase = 0x00100000, DataBase = 0x00200000;
+constexpr u32 CodeSize = 0x4000, DataSize = 0x4000;
+constexpr u32 DataMid = DataBase + 0x2000; // bases and SP point here (blocks move them a little)
+
+struct Rng {
+    u32 s;
+    u32 Next() {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return s;
+    }
+    u32 Below(u32 n) {
+        return Next() % n;
+    }
+    bool Coin() {
+        return Next() & 1;
+    }
+};
+
+/// The guest state a case starts from and the one it is compared by
+struct State {
+    std::array<u32, 16> reg{};
+    u32 nzcv = 0; // bits 31-28
+    bool thumb = false;
+    std::vector<u8> data;
+};
+
+struct Program {
+    std::vector<std::pair<VAddr, u32>> words; // (address, value): 4-byte ARM words / literals
+    std::vector<std::pair<VAddr, u16>> halves; // Thumb instructions
+    VAddr entry = CodeBase;
+    bool thumb = false;
+    u64 instrs = 0; // instructions to run
+};
+
+class Harness {
+public:
+    Harness() {
+        memory.MapMemoryRegion(*table, CodeBase, CodeSize, memory.GetFCRAMRef(0));
+        memory.MapMemoryRegion(*table, DataBase, DataSize, memory.GetFCRAMRef(CodeSize));
+        memory.SetCurrentPageTable(table);
+        jit = std::make_unique<ArmJitPPC::Jit>(jit_cpu);
+        jit_cpu.jit = jit.get();
+    }
+
+    /// Runs the program in both engines; empty when they agree, else what differs
+    std::string Diff(const Program& p, const State& in) {
+        const State a = Run(ref_cpu, p, in);
+        const u64 before = ArmJitPPC::g_stats.instrs;
+        const State b = Run(jit_cpu, p, in);
+        jit_instrs += ArmJitPPC::g_stats.instrs - before;
+        std::string out;
+        char buf[96];
+        for (u32 r = 0; r < 16; r++)
+            if (a.reg[r] != b.reg[r]) {
+                std::snprintf(buf, sizeof(buf), " r%u %08x/%08x", r, a.reg[r], b.reg[r]);
+                out += buf;
+            }
+        if (a.nzcv != b.nzcv) {
+            std::snprintf(buf, sizeof(buf), " nzcv %x/%x", a.nzcv >> 28, b.nzcv >> 28);
+            out += buf;
+        }
+        if (a.thumb != b.thumb)
+            out += a.thumb ? " T 1/0" : " T 0/1";
+        for (u32 i = 0; i < DataSize; i++)
+            if (a.data[i] != b.data[i]) {
+                std::snprintf(buf, sizeof(buf), " data[%x] %02x/%02x", i, a.data[i], b.data[i]);
+                out += buf;
+                break;
+            }
+        return out;
+    }
+
+    u64 jit_instrs = 0;
+    u32 EntryState(u32 key) const {
+        return jit->PeekState(key);
+    }
+    u32 EntryStop(u32 key) const {
+        return jit->SlotStop(key);
+    }
+
+private:
+    State Run(ARMul_State& cpu, const Program& p, const State& in) {
+        // a new translation generation: dyncom's block cache and the JIT's regions are dropped
+        // at the next DISPATCH (the code under test changed)
+        ResetTranslationBuffer();
+        if (&cpu == &jit_cpu)
+            jit->Clear(); // and the slot marks: every case starts cold
+        for (const auto& [a, v] : p.words)
+            memory.Write32(a, v);
+        for (const auto& [a, v] : p.halves)
+            memory.Write16(a, v);
+        for (u32 i = 0; i < DataSize; i++)
+            memory.Write8(DataBase + i, in.data[i]);
+        cpu.Reg = in.reg;
+        cpu.Reg[15] = p.entry;
+        // user mode, IRQs masked (DISPATCH stops on a pending IRQ otherwise), flags and T
+        cpu.Cpsr = 0x10 | 0x80 | (in.nzcv & 0xf0000000u) | (p.thumb ? 0x20 : 0);
+        cpu.TFlag = p.thumb;
+        cpu.NumInstrsToExecute = p.instrs;
+        InterpreterMainLoop(&cpu);
+        State out;
+        out.reg = cpu.Reg;
+        out.nzcv = cpu.Cpsr & 0xf0000000u;
+        out.thumb = (cpu.Cpsr >> 5) & 1;
+        out.data.resize(DataSize);
+        for (u32 i = 0; i < DataSize; i++)
+            out.data[i] = memory.Read8(DataBase + i);
+        return out;
+    }
+
+    Core::System system;
+    Memory::MemorySystem memory{system};
+    std::shared_ptr<Memory::PageTable> table = std::make_shared<Memory::PageTable>();
+    ARMul_State ref_cpu{system, memory, USER32MODE};
+    ARMul_State jit_cpu{system, memory, USER32MODE};
+    std::unique_ptr<ArmJitPPC::Jit> jit;
+};
+
+Harness& TheHarness() {
+    static Harness* h = new Harness; // one JIT for the run (its code slice is never returned); never destroyed
+    return *h;
+}
+
+void ApplyConfig(const std::map<std::string, std::string>& keys) {
+    ArmJitPPC::ApplyKeys(Keys(keys));
+}
+
+State RandomState(Rng& rng, bool thumb, bool memory_case) {
+    State s;
+    for (u32 r = 0; r < 15; r++) {
+        const u32 pick = rng.Below(8);
+        s.reg[r] = pick == 0 ? 0 : pick == 1 ? 0xffffffffu : pick == 2 ? 0x80000000u
+                 : pick == 3 ? 0x7fffffffu : pick == 4 ? rng.Below(64) : rng.Next();
+    }
+    if (memory_case) {
+        // r0, r1: small aligned offsets; r4-r7 and SP: bases in the data pages
+        s.reg[0] = rng.Below(16) * 4;
+        s.reg[1] = rng.Below(16) * 4;
+        for (u32 r = 4; r < 8; r++)
+            s.reg[r] = DataMid - 0x400 + rng.Below(0x200) * 4;
+        s.reg[13] = DataMid + 0x800;
+    }
+    s.nzcv = rng.Next() & 0xf0000000u;
+    s.thumb = thumb;
+    s.data.resize(DataSize);
+    for (auto& b : s.data)
+        b = static_cast<u8>(rng.Next());
+    return s;
+}
+
+// --- Thumb encodings -----------------------------------------------------------------------
+
+u16 ThumbB(VAddr at, VAddr target) {
+    const u32 imm = (target - (at + 4)) >> 1;
+    return static_cast<u16>(0xe000 | (imm & 0x7ff));
+}
+
+/// A random Thumb instruction that neither branches nor touches memory (any of r0-r12, r14)
+u16 ThumbAlu(Rng& rng) {
+    const u32 rd = rng.Below(8), rs = rng.Below(8), rn = rng.Below(8);
+    switch (rng.Below(9)) {
+    case 0: // LSL / LSR / ASR #imm
+        return static_cast<u16>((rng.Below(3) << 11) | (rng.Below(32) << 6) | (rs << 3) | rd);
+    case 1: // ADD / SUB register or imm3
+        return static_cast<u16>(0x1800 | (rng.Below(4) << 9) | (rn << 6) | (rs << 3) | rd);
+    case 2: // MOV / CMP / ADD / SUB #imm8
+        return static_cast<u16>(0x2000 | (rng.Below(4) << 11) | (rd << 8) | rng.Below(256));
+    case 3:
+    case 4: // ALU ops (incl. register shifts, ADC, SBC, MUL)
+        return static_cast<u16>(0x4000 | (rng.Below(16) << 6) | (rs << 3) | rd);
+    case 5: { // high-register ADD / CMP / MOV (no PC, no SP)
+        static constexpr u32 regs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14};
+        const u32 hd = regs[rng.Below(14)], hs = regs[rng.Below(14)];
+        return static_cast<u16>(0x4400 | (rng.Below(3) << 8) | ((hd & 8) << 4) | (hs << 3) | (hd & 7));
+    }
+    case 6: // SXTH SXTB UXTH UXTB
+        return static_cast<u16>(0xb200 | (rng.Below(4) << 6) | (rs << 3) | rd);
+    case 7: { // REV REV16 REVSH
+        static constexpr u32 ops[] = {0, 1, 3};
+        return static_cast<u16>(0xba00 | (ops[rng.Below(3)] << 6) | (rs << 3) | rd);
+    }
+    default: // ADD Rd, SP / PC, #imm8
+        return static_cast<u16>((rng.Coin() ? 0xa800 : 0xa000) | (rd << 8) | rng.Below(256));
+    }
+}
+
+/// A random Thumb load/store: bases r4-r7 / SP, offsets r0-r1, loaded values into r2-r3
+u16 ThumbMem(Rng& rng) {
+    const u32 rb = 4 + rng.Below(4), ro = rng.Below(2), rt = 2 + rng.Below(2);
+    switch (rng.Below(8)) {
+    case 0: { // register offset: STR STRH STRB LDRSB LDR LDRH LDRB LDRSH
+        const u32 op = rng.Below(8);
+        const u32 rd = op < 3 ? rng.Below(4) : rt;
+        return static_cast<u16>(0x5000 | (op << 9) | (ro << 6) | (rb << 3) | rd);
+    }
+    case 1:
+    case 2: { // STR LDR STRB LDRB #imm5
+        const u32 op = rng.Below(4);
+        const u32 rd = (op & 1) ? rt : rng.Below(4);
+        return static_cast<u16>(0x6000 | (op << 11) | (rng.Below(32) << 6) | (rb << 3) | rd);
+    }
+    case 3: { // STRH LDRH #imm5
+        const bool load = rng.Coin();
+        return static_cast<u16>(0x8000 | (load << 11) | (rng.Below(32) << 6) | (rb << 3) |
+                                (load ? rt : rng.Below(4)));
+    }
+    case 4: { // STR LDR [SP, #imm8]
+        const bool load = rng.Coin();
+        return static_cast<u16>(0x9000 | (load << 11) | ((load ? rt : rng.Below(4)) << 8) |
+                                rng.Below(256));
+    }
+    case 5: // LDR Rd, [PC, #imm8] (a literal in the code pages)
+        return static_cast<u16>(0x4800 | (rt << 8) | rng.Below(256));
+    case 6: { // PUSH {list, lr?} / POP {r2, r3}
+        if (rng.Coin())
+            return static_cast<u16>(0xb400 | (rng.Coin() << 8) | (rng.Below(255) + 1));
+        return static_cast<u16>(0xbc00 | ((rng.Below(3) + 1) << 2));
+    }
+    default: { // STMIA rb!, {r0-r3} / LDMIA rb!, {r2, r3}
+        if (rng.Coin())
+            return static_cast<u16>(0xc000 | (rb << 8) | (rng.Below(15) + 1));
+        return static_cast<u16>(0xc800 | (rb << 8) | ((rng.Below(3) + 1) << 2));
+    }
+    }
+}
+
+/// count random instructions from gen, then B back to the start; runs `loops` times plus a
+/// random part of one more
+Program ThumbLoop(Rng& rng, u32 count, const std::function<u16(Rng&)>& gen, u32 loops) {
+    Program p;
+    p.thumb = true;
+    p.entry = CodeBase + 2 * rng.Below(2); // both word alignments
+    VAddr at = p.entry;
+    for (u32 i = 0; i < count; i++, at += 2)
+        p.halves.emplace_back(at, gen(rng));
+    p.halves.emplace_back(at, ThumbB(at, p.entry));
+    p.instrs = static_cast<u64>(count + 1) * loops + rng.Below(count + 1);
+    return p;
+}
+
+// --- ARM encodings --------------------------------------------------------------------------
+
+u32 ArmB(VAddr at, VAddr target, u32 cond = 0xe) {
+    return (cond << 28) | 0x0a000000 | (((target - (at + 8)) >> 2) & 0xffffff);
+}
+
+/// A random ARM data-processing or multiply instruction (r0-r12, r14; any condition). rd >= 0:
+/// that destination, data processing only
+u32 ArmAlu(Rng& rng, bool multiply = true, int rd = -1) {
+    static constexpr u32 regs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14};
+    const auto reg = [&] { return regs[rng.Below(14)]; };
+    const u32 cond = rng.Below(4) == 0 ? rng.Below(15) : 0xe;
+    if (multiply && rd < 0 && rng.Below(8) == 0) { // MUL / MLA (S)
+        return (cond << 28) | (rng.Coin() << 21) | (rng.Coin() << 20) | (reg() << 16) |
+               (reg() << 12) | (reg() << 8) | 0x90 | reg();
+    }
+    const u32 op = rng.Below(16), s = (op >= 8 && op <= 11) ? 1 : rng.Coin();
+    u32 operand;
+    if (rng.Coin())
+        operand = (1u << 25) | (rng.Below(16) << 8) | rng.Below(256); // rotated immediate
+    else if (rng.Below(4))
+        operand = (rng.Below(32) << 7) | (rng.Below(4) << 5) | reg(); // shift by immediate
+    else
+        operand = (reg() << 8) | (rng.Below(4) << 5) | 0x10 | reg(); // shift by register
+    const u32 dst = rd >= 0 ? static_cast<u32>(rd) : reg();
+    return (cond << 28) | (op << 21) | (s << 20) | (reg() << 16) | (dst << 12) | operand;
+}
+
+/// A random ARM LDR / STR / LDRB / STRB with an immediate offset from r4-r7 (values r0-r3)
+u32 ArmMem(Rng& rng) {
+    const bool load = rng.Coin(), byte = rng.Coin();
+    const u32 rd = load ? 2 + rng.Below(2) : rng.Below(4);
+    const u32 imm = byte ? rng.Below(256) : rng.Below(64) * 4;
+    return 0xe5000000 | (rng.Coin() << 23) | (byte << 22) | (load << 20) | ((4 + rng.Below(4)) << 16) |
+           (rd << 12) | imm;
+}
+
+Program ArmLoop(Rng& rng, u32 count, const std::function<u32(Rng&)>& gen, u32 loops) {
+    Program p;
+    VAddr at = p.entry;
+    for (u32 i = 0; i < count; i++, at += 4)
+        p.words.emplace_back(at, gen(rng));
+    p.words.emplace_back(at, ArmB(at, p.entry));
+    p.instrs = static_cast<u64>(count + 1) * loops + rng.Below(count + 1);
+    return p;
+}
+
+// --- running groups -------------------------------------------------------------------------
+
+struct Group {
+    const char* name;
+    u32 cases;
+    std::function<std::pair<Program, State>(Rng&, u32 index)> make;
+};
+
+/// Runs a group under a key set; returns the number of mismatching cases (printed). expect_jit:
+/// the JIT must have run some of the group's code
+u32 RunGroup(const Group& g, const std::map<std::string, std::string>& keys, u32 seed,
+             bool expect_jit = true) {
+    ApplyConfig(keys);
+    Harness& h = TheHarness();
+    h.jit_instrs = 0;
+    const u64 thumb_regions = ArmJitPPC::g_stats.thumb_compiled;
+    const u64 compiled0 = ArmJitPPC::g_stats.compiled, failed0 = ArmJitPPC::g_stats.failed;
+    u32 last_key = 0;
+    u32 bad = 0;
+    for (u32 c = 0; c < g.cases; c++) {
+        Rng rng{seed * 7919u + c * 104729u + 1};
+        const auto [p, in] = g.make(rng, c);
+        last_key = p.entry | p.thumb;
+        const std::string d = h.Diff(p, in);
+        if (!d.empty() && bad++ < 20) {
+            std::printf("DIFF %s case %u (seed %u):%s\n  code:", g.name, c, seed, d.c_str());
+            for (const auto& [a, v] : p.halves)
+                std::printf(" %04x", v);
+            for (const auto& [a, v] : p.words)
+                std::printf(" %08x", v);
+            std::printf("\n");
+        }
+    }
+    std::string config;
+    for (const auto& [k, v] : keys)
+        config += " " + k + "=" + v;
+    std::printf("GROUP %-11s%s: %u cases, %u differ; JIT ran %llu instrs, %llu Thumb regions "
+                "(compiled %llu failed %llu; last entry %08x state %u stop %x)\n", g.name,
+                config.c_str(), g.cases, bad, static_cast<unsigned long long>(h.jit_instrs),
+                static_cast<unsigned long long>(ArmJitPPC::g_stats.thumb_compiled - thumb_regions),
+                static_cast<unsigned long long>(ArmJitPPC::g_stats.compiled - compiled0),
+                static_cast<unsigned long long>(ArmJitPPC::g_stats.failed - failed0), last_key,
+                h.EntryState(last_key), h.EntryStop(last_key));
+    std::fflush(stdout);
+    if (expect_jit)
+        CHECK(h.jit_instrs > 0); // the group really ran JIT code
+    return bad;
+}
+
+const Group arm_alu{"arm-alu", 400, [](Rng& rng, u32) {
+                        return std::make_pair(ArmLoop(rng, 1 + rng.Below(40), [](Rng& r) { return ArmAlu(r); }, 12),
+                                              RandomState(rng, false, false));
+                    }};
+const Group arm_mem{"arm-mem", 300, [](Rng& rng, u32) {
+                        return std::make_pair(
+                            ArmLoop(rng, 1 + rng.Below(24),
+                                    [](Rng& r) { return r.Coin() ? ArmMem(r) : ArmAlu(r, false, 0); }, 12),
+                            RandomState(rng, false, true));
+                    }};
+const Group thumb_alu{"thumb-alu", 600, [](Rng& rng, u32) {
+                          return std::make_pair(ThumbLoop(rng, 1 + rng.Below(40), ThumbAlu, 12),
+                                                RandomState(rng, true, false));
+                      }};
+const Group thumb_mem{"thumb-mem", 600, [](Rng& rng, u32) {
+                          return std::make_pair(ThumbLoop(rng, 1 + rng.Below(24), ThumbMem, 12),
+                                                RandomState(rng, true, true));
+                      }};
+
+// --- Thumb control flow ---------------------------------------------------------------------
+
+/// B<cond> over a flagless ADD r0, r10, then ADD r2, r11, B back: every condition x NZCV
+std::pair<Program, State> CondCase(u32 index) {
+    const u32 cond = index % 14, nzcv = (index / 14) % 16;
+    Program p;
+    p.thumb = true;
+    const VAddr s = CodeBase;
+    p.halves = {{s, static_cast<u16>(0xd000 | (cond << 8) | 0)}, // B<cond> +0 -> s + 4
+                {s + 2, 0x4450},                                  // ADD r0, r10 (no flags)
+                {s + 4, 0x445a},                                  // ADD r2, r11
+                {s + 6, ThumbB(s + 6, s)}};
+    p.instrs = 4 * 12 + index % 4;
+    Rng rng{index + 11};
+    State st = RandomState(rng, true, false);
+    st.nzcv = nzcv << 28;
+    return {p, st};
+}
+
+/// Hand-written control-flow programs (index picks one; the state is random)
+std::pair<Program, State> FlowCase(u32 index) {
+    Rng rng{index * 31u + 5};
+    Program p;
+    p.thumb = true;
+    const VAddr s = CodeBase + 2 * (index & 1); // both alignments
+    const VAddr sub = CodeBase + 0x200, arm_sub = CodeBase + 0x400;
+    // BL / BLX prefix and suffix for a target
+    const auto bl = [&](VAddr at, VAddr target, bool to_arm) {
+        const u32 off = target - (at + 4);
+        p.halves.emplace_back(at, static_cast<u16>(0xf000 | ((off >> 12) & 0x7ff)));
+        p.halves.emplace_back(at + 2, static_cast<u16>((to_arm ? 0xe800 : 0xf800) | ((off >> 1) & 0x7ff)));
+    };
+    switch (index / 2 % 8) {
+    case 0: // BL sub; ADD r2, #1; B s.  sub: ADD r3, r1; BX LR
+        bl(s, sub, false);
+        p.halves.emplace_back(s + 4, 0x3201);
+        p.halves.emplace_back(s + 6, ThumbB(s + 6, s));
+        p.halves.emplace_back(sub, 0x185b);
+        p.halves.emplace_back(sub + 2, 0x4770);
+        break;
+    case 1: // BLX arm_sub; ADD r2, #1; B s.  arm_sub: ADD r3, r3, #5; BX LR
+        bl(s, arm_sub, true);
+        p.halves.emplace_back(s + 4, 0x3201);
+        p.halves.emplace_back(s + 6, ThumbB(s + 6, s));
+        p.words.emplace_back(arm_sub, 0xe2833005);
+        p.words.emplace_back(arm_sub + 4, 0xe12fff1e);
+        break;
+    case 2: // PUSH {r4, lr}; BL sub; POP {r4, pc} as a callee, called by BL from s
+        bl(s, sub, false);
+        p.halves.emplace_back(s + 4, ThumbB(s + 4, s));
+        p.halves.emplace_back(sub, 0xb510);      // PUSH {r4, lr}
+        p.halves.emplace_back(sub + 2, 0x3401);  // ADD r4, #1
+        p.halves.emplace_back(sub + 4, 0x1c23);  // ADDS r3, r4, #0
+        p.halves.emplace_back(sub + 6, 0xbd10);  // POP {r4, pc}
+        break;
+    case 3: // BX r5 to ARM code, which BX r6 back to Thumb (r5 = ARM | 0, r6 = s | 1)
+        p.halves.emplace_back(s, 0x3101);        // ADD r1, #1
+        p.halves.emplace_back(s + 2, 0x4728);    // BX r5
+        p.words.emplace_back(arm_sub, 0xe2822003); // ADD r2, r2, #3
+        p.words.emplace_back(arm_sub + 4, 0xe12fff16); // BX r6
+        break;
+    case 4: // BLX r7 (register) to ARM, back by BX LR
+        p.halves.emplace_back(s, 0x47b8);        // BLX r7
+        p.halves.emplace_back(s + 2, 0x3101);    // ADD r1, #1
+        p.halves.emplace_back(s + 4, ThumbB(s + 4, s));
+        p.words.emplace_back(arm_sub, 0xe2822003);
+        p.words.emplace_back(arm_sub + 4, 0xe12fff1e);
+        break;
+    case 5: // literal loads and ADD Rd, PC at this alignment, a literal pool word after
+        p.halves.emplace_back(s, 0x4a02);        // LDR r2, [PC, #8] (Align(pc + 4, 4) + 8 = CodeBase + 12)
+        p.halves.emplace_back(s + 2, 0xa301);    // ADD r3, PC, #4
+        p.halves.emplace_back(s + 4, 0x18d2);    // ADDS r2, r2, r3
+        p.halves.emplace_back(s + 6, ThumbB(s + 6, s));
+        p.words.emplace_back(CodeBase + 12, 0x12345678);
+        p.words.emplace_back(CodeBase + 16, 0x9abcdef0);
+        break;
+    case 6: // a countdown loop with BNE (taken and not taken), then an ARM-mode entry
+        p.halves.emplace_back(s, 0x2005);        // MOVS r0, #5
+        p.halves.emplace_back(s + 2, 0x1849);    // ADDS r1, r1, r1
+        p.halves.emplace_back(s + 4, 0x3801);    // SUBS r0, #1
+        p.halves.emplace_back(s + 6, 0xd1fc);    // BNE s + 2
+        p.halves.emplace_back(s + 8, ThumbB(s + 8, s));
+        break;
+    default: { // ARM entry: BX into the Thumb loop (ARM -> Thumb), a Thumb B back to the BX
+        p.thumb = false;
+        p.entry = arm_sub;
+        p.words.emplace_back(arm_sub, 0xe2811001); // ADD r1, r1, #1
+        p.words.emplace_back(arm_sub + 4, 0xe12fff16); // BX r6 (s | 1)
+        p.halves.emplace_back(s, 0x3202);        // ADD r2, #2
+        p.halves.emplace_back(s + 2, 0x4728);    // BX r5 (arm_sub)
+        break;
+    }
+    }
+    if (p.thumb)
+        p.entry = s;
+    p.instrs = 200 + rng.Below(7);
+    State st = RandomState(rng, p.thumb, true);
+    st.reg[5] = arm_sub;
+    st.reg[6] = s | 1;
+    st.reg[7] = arm_sub;
+    return {p, st};
+}
+
+const Group thumb_cond{"thumb-cond", 14 * 16 * 2, [](Rng&, u32 index) { return CondCase(index); }};
+const Group thumb_flow{"thumb-flow", 160, [](Rng&, u32 index) { return FlowCase(index); }};
+
+const std::map<std::string, std::string> defaults{};
+const std::map<std::string, std::string> thumb_on{{"jitthumb", "1"}};
+const std::map<std::string, std::string> thumb_plain{
+    {"jitthumb", "1"}, {"jitfwd", "0"}, {"jitcb", "0"}, {"jitthumbone", "0"}};
+
+} // namespace
+
+TEST_CASE("jit_ppc diff: ARM blocks", "[jit][arm]") {
+    CHECK(RunGroup(arm_alu, defaults, 1) == 0);
+    CHECK(RunGroup(arm_mem, defaults, 1) == 0);
+}
+
+TEST_CASE("jit_ppc diff: Thumb blocks (jitthumb)", "[jit][thumb]") {
+    for (const auto* keys : {&thumb_on, &thumb_plain}) {
+        CHECK(RunGroup(thumb_alu, *keys, 2) == 0);
+        CHECK(RunGroup(thumb_mem, *keys, 2) == 0);
+        CHECK(RunGroup(thumb_cond, *keys, 2) == 0);
+        CHECK(RunGroup(thumb_flow, *keys, 2) == 0);
+    }
+    CHECK(ArmJitPPC::g_stats.thumb_compiled > 0);
+}
+
+TEST_CASE("jit_ppc diff: Thumb with jitthumb off stays in dyncom", "[jit][thumb]") {
+    const u64 before = ArmJitPPC::g_stats.thumb_compiled;
+    RunGroup(thumb_alu, defaults, 3, false);
+    CHECK(ArmJitPPC::g_stats.thumb_compiled == before);
+}
+
+#endif // CITRA_JIT_PPC32
