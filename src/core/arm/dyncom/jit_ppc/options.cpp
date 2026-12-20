@@ -30,7 +30,7 @@ bool g_fast_excl = false;
 bool g_superblock = false;
 bool g_thumb = true;
 bool g_thumb_one = true;
-bool g_reg_shift = false;
+bool g_reg_shift = true;
 std::string g_dump;
 bool g_cold = false;
 bool g_vfp_cold = false;
