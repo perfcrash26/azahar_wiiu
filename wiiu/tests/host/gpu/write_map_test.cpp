@@ -143,7 +143,7 @@ TEST_CASE("write map: markexact keeps the marked bytes of a page", "[gpu][writem
     const PAddr first = buf & ~(kPage - 1);
     CHECK_FALSE(MayBeWritten(first + 0x100, 4));
     CHECK(MayBeWritten(first + 0x660, 4));
-    // a second mark on the same page widens the span (hull)
+    // a mark inside the page grows the cheaper piece (here the head: 0x5b0 bytes against 0x600)
     Mark(page + 0xa00, 0x10);
     CHECK(MayBeWritten(page + 0x800, 4));
     CHECK_FALSE(MayBeWritten(page + 0xa10, 4));
@@ -153,6 +153,36 @@ TEST_CASE("write map: markexact keeps the marked bytes of a page", "[gpu][writem
     Mark(page + 0xf00, 0x100);
     CHECK_FALSE(MayBeWritten(page, 4));
     CHECK(MayBeWritten(page + 0xf00, 4));
+    Reset();
+}
+
+TEST_CASE("write map: markexact keeps the data between two buffers on a page", "[gpu][writemap][markexact]") {
+    Reset();
+    exact = true;
+    // SM3DL: a display transfer ends 0x9a0 into the page, the next buffer starts at 0xc00, and the
+    // game reads its own data at 0x9b0-0xa1c
+    const PAddr page = kFcram + 0x900000;
+    Mark(page - 0x25800 + 0x9a0, 0x25800);
+    Mark(page + 0xc00, 0x10000);
+    CHECK(MayBeWritten(page + 0x99c, 4));
+    CHECK_FALSE(MayBeWritten(page + 0x9b0, 4));
+    CHECK_FALSE(MayBeWritten(page + 0x9b0, 0x6c));
+    CHECK_FALSE(MayBeWritten(page + 0xbfc, 4));
+    CHECK(MayBeWritten(page + 0xbfe, 4)); // straddles the start of the second
+    CHECK(MayBeWritten(page + 0x900, 0x400)); // spans the gap
+    // in the other order the record is the same
+    Clear(page, kPage);
+    Mark(page + 0xc00, 0x10000);
+    Mark(page - 0x25800 + 0x9a0, 0x25800);
+    CHECK_FALSE(MayBeWritten(page + 0x9b0, 4));
+    // a mark inside the gap grows the cheaper piece: the tail here (0xc00 - 0xb80 < 0xb90 - 0x9a0)
+    Mark(page + 0xb80, 0x10);
+    CHECK_FALSE(MayBeWritten(page + 0x9b0, 4));
+    CHECK(MayBeWritten(page + 0xb80, 4));
+    CHECK(MayBeWritten(page + 0xba0, 4)); // conservative: the tail now starts at 0xb80
+    // a whole-page mark covers everything
+    Mark(page, kPage);
+    CHECK(MayBeWritten(page + 0x9b0, 4));
     Reset();
 }
 

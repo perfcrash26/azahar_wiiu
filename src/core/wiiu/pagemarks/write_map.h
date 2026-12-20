@@ -34,10 +34,9 @@ inline std::atomic<u32> bits[Pages / 32];
 /// vrammap=1: VRAM pages too (otherwise VRAM always counts as written). They start marked: only a
 /// CPU read that waited for the GPU thread clears one (PageMarks::FlushClear)
 inline std::atomic<u32> vram_bits[VramPages / 32];
-/// markexact=1: per FCRAM page, the bytes marked [lo, hi) as lo | hi << 16 (0: none). A CPU access
+/// markexact=1: per FCRAM page, the bytes marked as two pieces (MergeSpan; 0: none). A CPU access
 /// outside them doesn't count as written (SM3DL: game data on the page where a screen buffer ends)
 inline std::atomic<u32> spans[Pages];
-constexpr u32 FullSpan = PageSize << 16;
 inline std::atomic<bool> disabled{false};
 inline bool enabled = true; // battery key flushskip=0 turns the shortcut off
 inline bool vram_map = false;
@@ -64,7 +63,7 @@ inline bool ForPages(PAddr addr, u32 size, Fn&& fn) {
     return false;
 }
 
-/// The bytes of page p (from base) that [addr, end) covers, as a span
+/// The bytes of page p (from base) that [addr, end) covers, as a range lo | hi << 16
 inline u32 PageSpan(PAddr addr, u64 end, PAddr base, u32 p) {
     const u64 ps = u64{base} + (u64{p} << PageBits);
     const u32 lo = addr > ps ? static_cast<u32>(addr - ps) : 0;
@@ -72,8 +71,30 @@ inline u32 PageSpan(PAddr addr, u64 end, PAddr base, u32 p) {
     return lo | (hi << 16);
 }
 
-inline bool SpansOverlap(u32 a, u32 b) {
-    return (a & 0xFFFF) < (b >> 16) && (b & 0xFFFF) < (a >> 16);
+/// A page's record (spans[p]) is h | t << 16: the GPU may write [0, h) and [t, PageSize). Buffers
+/// end at the start of a page or begin later on it, so two pieces keep the game data between them
+/// (SM3DL: one buffer ends 0x9a0 into a page, another starts after the data it reads at 0x9b0)
+constexpr u32 NoSpan = PageSize << 16;
+constexpr u32 FullSpan = PageSize | (PageSize << 16);
+
+/// Adds the range r (lo | hi << 16) to the record s (0: none yet). A range inside the page grows
+/// whichever piece it adds fewer bytes to
+inline u32 MergeSpan(u32 s, u32 r) {
+    if (s == 0)
+        s = NoSpan;
+    u32 h = s & 0xFFFF, t = s >> 16;
+    const u32 lo = r & 0xFFFF, hi = r >> 16;
+    const u32 head_cost = hi > h ? hi - h : 0, tail_cost = t > lo ? t - lo : 0;
+    if (lo == 0 || (hi != PageSize && head_cost <= tail_cost))
+        h = std::max(h, hi);
+    else
+        t = std::min(t, lo);
+    return h | (t << 16);
+}
+
+/// Whether the range r (lo | hi << 16) touches the bytes the record s says the GPU may write
+inline bool SpanHits(u32 s, u32 r) {
+    return (r & 0xFFFF) < (s & 0xFFFF) || (r >> 16) > (s >> 16);
 }
 
 /// A display transfer's output bytes per pixel: 4 unless markexact (then the output format, flags bits
@@ -107,15 +128,12 @@ inline void Mark(PAddr addr, u32 size, const char* why = "?") {
         for (u32 p = first; p <= last; p++) {
             if (spanned) {
                 const u32 s = PageSpan(addr, end, base, p);
-                if (s == FullSpan) {
+                if (s == (PageSize << 16)) { // the whole page: lo 0, hi PageSize
                     spans[p].store(FullSpan, std::memory_order_relaxed);
                 } else {
-                    u32 old = spans[p].load(std::memory_order_relaxed), merged;
-                    do
-                        merged = old == 0 ? s
-                                          : (std::min(old & 0xFFFF, s & 0xFFFF) |
-                                             (std::max(old >> 16, s >> 16) << 16));
-                    while (!spans[p].compare_exchange_weak(old, merged, std::memory_order_relaxed));
+                    u32 old = spans[p].load(std::memory_order_relaxed);
+                    while (!spans[p].compare_exchange_weak(old, MergeSpan(old, s), std::memory_order_relaxed)) {
+                    }
                 }
             }
             a[p / 32].fetch_or(1u << (p % 32), std::memory_order_release);
@@ -185,7 +203,7 @@ inline bool MayBeWritten(PAddr addr, u32 size) {
                     continue;
                 // markexact: a page marked before the key's spans existed has span 0: written
                 const u32 s = exact && a == bits ? spans[p].load(std::memory_order_relaxed) : 0;
-                marked = s == 0 || SpansOverlap(s, PageSpan(addr, end, base, p));
+                marked = s == 0 || SpanHits(s, PageSpan(addr, end, base, p));
             }
         }))
         return true; // VRAM without vrammap, or not expected here: be safe
