@@ -385,7 +385,7 @@ void PageMarks::FlushOffGpuThreadSlow(VAddr start, u32 size, FlushMode mode) {
 /// mode, with the guest PC and whether the write map says the GPU may write the page
 void PageMarks::InvLog(VAddr start, u32 size, u32 mode, u64 us) {
     struct Entry {
-        u32 page, mode, pc, count, bytes, gpu_may_write;
+        u32 page, mode, pc, count, bytes, gpu_may_write, lo, hi; // lo, hi: lowest offset read, highest end
         u64 us;
     };
     static std::vector<Entry> entries;
@@ -399,13 +399,15 @@ void PageMarks::InvLog(VAddr start, u32 size, u32 mode, u64 us) {
         return e.page == page && e.mode == mode;
     });
     if (it == entries.end()) {
-        entries.push_back({page, mode, 0, 0, 0, 0, 0});
+        entries.push_back({page, mode, 0, 0, 0, 0, CITRA_PAGE_SIZE, 0, 0});
         it = entries.end() - 1;
     }
     it->count++;
     it->bytes += size;
     it->us += us;
     it->gpu_may_write += may;
+    it->lo = std::min(it->lo, start - page);
+    it->hi = std::max(it->hi, start - page + size);
     it->pc = host.GetPC();
     const auto now = std::chrono::steady_clock::now();
     if (now - last < std::chrono::seconds(5))
@@ -415,8 +417,8 @@ void PageMarks::InvLog(VAddr start, u32 size, u32 mode, u64 us) {
     std::string text;
     for (size_t i = 0; i < entries.size() && i < 16; i++) {
         const Entry& e = entries[i];
-        text += fmt::format(" {:08x}/m{} n={} B={} us={} gpuw={} pc={:08x};", e.page, e.mode,
-                            e.count, e.bytes, e.us, e.gpu_may_write, e.pc);
+        text += fmt::format(" {:08x}/m{} n={} B={} us={} gpuw={} pc={:08x} off={:x}-{:x};", e.page, e.mode,
+                            e.count, e.bytes, e.us, e.gpu_may_write, e.pc, e.lo, e.hi);
     }
     LOG_INFO(HW_Memory, "INVLOG per 5 s: {} syncs {} ms, {} pages:{}", total, total_us / 1000,
              entries.size(), text);
