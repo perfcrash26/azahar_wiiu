@@ -8,6 +8,7 @@
 // a 32-bit PowerPC host (big-endian Linux under qemu-ppc: the citra-ppcref image), where the JIT's
 // code can run. Case sets:
 //   arm-alu / arm-mem       random ARM blocks (data processing, conditions, multiplies, loads/stores)
+//   arm-dual                LDRD / STRD in every addressing mode, with loads / stores / ALU (jitdual)
 //   thumb-alu / thumb-mem   random Thumb blocks (every 16-bit format but branches and SWI)
 //   thumb-flow              Bcc x 14 conditions x 16 NZCV, B, BL, BLX to ARM and back, BX, POP {pc},
 //                           ARM -> Thumb interworking, literal loads and ADD Rd, PC at both alignments
@@ -347,6 +348,23 @@ u32 ArmMem(Rng& rng) {
            (rd << 12) | imm;
 }
 
+/// A random LDRD / STRD from r4-r7 (immediate up to 255 or + / - r1, pre / post / writeback, aligned
+/// or not); pairs r2-r3, r8-r9, r10-r11 (loads) and r0-r1, r12-r13 too (stores), now and then an odd
+/// Rd or a writeback into the pair (dyncom's forms the JIT hands back)
+u32 ArmDual(Rng& rng) {
+    const bool store = rng.Coin(), p = rng.Below(3) != 0, u = rng.Coin(), imm = rng.Below(4) != 0;
+    const bool w = p && rng.Below(3) == 0;
+    const u32 rn = 4 + rng.Below(4);
+    static constexpr u32 load_pairs[] = {2, 8, 10}, store_pairs[] = {0, 2, 8, 10, 12};
+    u32 rd = store ? store_pairs[rng.Below(5)] : load_pairs[rng.Below(3)];
+    if (rng.Below(12) == 0) // an odd Rd (r9 / r11: no base in the pair); stores: the pair holds the base
+        rd = store && rng.Coin() ? (rn & ~1u) : rng.Coin() ? 9 : 11;
+    const u32 off = rng.Below(4) == 0 ? rng.Below(256) : rng.Below(32) * 8;
+    const u32 low = imm ? (((off >> 4) << 8) | (off & 0xf)) : 1;
+    return 0xe0000000 | (p << 24) | (u << 23) | (imm << 22) | (w << 21) | (rn << 16) | (rd << 12) |
+           (store ? 0xf0 : 0xd0) | low;
+}
+
 Program ArmLoop(Rng& rng, u32 count, const std::function<u32(Rng&)>& gen, u32 loops) {
     Program p;
     VAddr at = p.entry;
@@ -416,6 +434,16 @@ const Group arm_mem{"arm-mem", 300, [](Rng& rng, u32) {
                                     [](Rng& r) { return r.Coin() ? ArmMem(r) : ArmAlu(r, false, 0); }, 12),
                             RandomState(rng, false, true));
                     }};
+const Group arm_dual{"arm-dual", 500, [](Rng& rng, u32) {
+                         return std::make_pair(
+                             ArmLoop(rng, 1 + rng.Below(16),
+                                     [](Rng& r) {
+                                         const u32 k = r.Below(4);
+                                         return k < 2 ? ArmDual(r) : k == 2 ? ArmMem(r) : ArmAlu(r, false, 0);
+                                     },
+                                     12),
+                             RandomState(rng, false, true));
+                     }};
 const Group thumb_alu{"thumb-alu", 600, [](Rng& rng, u32) {
                           return std::make_pair(ThumbLoop(rng, 1 + rng.Below(40), ThumbAlu, 12),
                                                 RandomState(rng, true, false));
@@ -710,6 +738,25 @@ TEST_CASE("jit_ppc diff: VFP double precision (jitvdbl)", "[jit][vfp]") {
         i++;
     }
     CHECK(calls[1] * 4 < calls[0] * 3); // (edge inputs fall back by design)
+    ApplyConfig(defaults);
+}
+
+TEST_CASE("jit_ppc diff: LDRD / STRD (jitdual)", "[jit][dual]") {
+    // off: dyncom runs them (hand-backs); on: compiled, so the dual hand-backs must drop
+    const std::map<std::string, std::string> off{{"jitdual", "0"}};
+    const std::map<std::string, std::string> on{{"jitdual", "1"}};
+    const std::map<std::string, std::string> plain{
+        {"jitdual", "1"}, {"jitfwd", "0"}, {"jitcb", "0"}, {"jitcold", "0"}};
+    u64 calls[3];
+    int i = 0;
+    for (const auto* keys : {&off, &on, &plain}) {
+        const u64 before = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneDual];
+        CHECK(RunGroup(arm_dual, *keys, 6) == 0);
+        calls[i] = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneDual] - before;
+        std::printf("  dual hand-backs: %llu\n", static_cast<unsigned long long>(calls[i]));
+        i++;
+    }
+    CHECK(calls[1] * 4 < calls[0]); // (odd Rd / writeback into the pair stay in dyncom)
     ApplyConfig(defaults);
 }
 

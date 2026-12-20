@@ -62,6 +62,8 @@ extern bool g_thumb_one;
 extern bool g_reg_shift;
 /// jitvdbl (exp5, default on): VMUL/VNMUL.F64 and VCVT.F64.F32 / VCVT.F32.F64 natively (plain FPSCR, normal or zero operands)
 extern bool g_vfp_double;
+/// jitdual (exp5): LDRD / STRD compiled (two word accesses, as dyncom); off: handed back to dyncom
+extern bool g_dual;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

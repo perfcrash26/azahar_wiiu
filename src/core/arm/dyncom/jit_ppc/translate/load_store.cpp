@@ -14,10 +14,15 @@ bool Compiler::ExtraLoadStoreSupported(u32 inst) const {
         return false;
     const u32 sh = Bits(inst, 5, 6);
     const bool load = Bit(inst, 20);
-    if (sh == 0 || (!load && sh != 1)) // multiplies/SWP, LDRD/STRD
-        return false;
     const bool p = Bit(inst, 24), w = Bit(inst, 21), imm = Bit(inst, 22);
     const u32 rn = Bits(inst, 16, 19), rd = Bits(inst, 12, 15), rm = Bits(inst, 0, 3);
+    if (sh >= 2 && !load) { // jitdual: LDRD / STRD (Rd even, below r14; no writeback into the pair)
+        if (!g_dual || (rd & 1) || rd > 12 || (!p && w) || (!imm && rm == 15))
+            return false;
+        return (p && !w) || (rn != 15 && rn != rd && rn != rd + 1);
+    }
+    if (sh == 0 || (!load && sh != 1)) // multiplies/SWP
+        return false;
     if (!p && w)
         return false;
     if (rd == 15 || (!imm && rm == 15))
@@ -170,7 +175,28 @@ void Compiler::ExtraLoadStore(u32 inst, u32 pc) {
         Load(Bits(inst, 0, 3), R10);
         Address(inst, pc, true, 0);
     }
-    if (load) {
+    if (!load && sh >= 2) {
+        // LDRD / STRD: dyncom writes Rn back in the address step, then the words at addr and
+        // addr + 4 (two accesses, no LPAE); STRD reads Rd, Rd+1 after the writeback
+        e.MR(MADDR, R5);
+        for (u32 i = 0; i < 2; i++) {
+            if (i)
+                e.ADDI(R5, MADDR, 4);
+            if (sh == 2) {
+                const u32 v = Dst(rd + i, R8, false, false);
+                EmitRead(4, pc, v);
+                if (v == R8)
+                    StoreReg(R8, rd + i);
+            } else {
+                u32 v = R8;
+                if (Fwd())
+                    v = Src(rd + i, pc, R8, false);
+                else
+                    Load(rd + i, R8);
+                EmitWrite(4, pc, v);
+            }
+        }
+    } else if (load) {
         const u32 v = rd != 15 && Fwd() ? Dst(rd, R8) : R8;
         EmitRead(sh == 2 ? 1 : 2, pc, v);
         if (sh == 2)
