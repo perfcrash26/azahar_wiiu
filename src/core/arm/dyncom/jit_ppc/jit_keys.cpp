@@ -56,7 +56,7 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_thumb = k.On("jitthumb", true); // exp5 Thumb regions; console A/B 12-20: MH Stories +6.9 %, others flat
     g_thumb_one = k.On("jitthumbone", true); // exp5: hand-backs inside Thumb regions
     g_reg_shift = k.On("jitregshift", true); // exp5; console A/B 12-20: MH Stories +6.0 %, others flat
-    g_vfp_double = k.On("jitvdbl", false);   // exp5: MH Stories VMUL.F64 + VCVT F32<->F64 fallbacks (4 % of ARM ticks)
+    g_vfp_double = k.On("jitvdbl", true);    // exp5; console A/B 12-20: MH Stories +3.4 %, others flat
     g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
     // G3: VFP arithmetic straight on the FPU: no operand/result class checks, no inexact flag
     // (normal results identical; sticky flags, flush-to-zero and NaN details may differ)
