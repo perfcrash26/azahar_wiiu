@@ -269,6 +269,9 @@ bool Compiler::Supported(u32 inst) const {
     if (g_vfp_move && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
         o.fpscr < 32760 && VfpMoveSupported(inst))
         return true;
+    if (g_vfp_double && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
+        o.fpscr < 32760 && VfpDoubleSupported(inst))
+        return true;
     if (IsMovePC(inst))
         return true;
     if (IsMultiply(inst))
@@ -377,6 +380,10 @@ void Compiler::Body(u32 inst, u32 pc) {
     }
     if (g_vfp_cvt && Supported(inst) && VfpCvtToIntSupported(inst)) {
         VfpCvtToInt(inst);
+        return;
+    }
+    if (g_vfp_double && Supported(inst) && VfpDoubleSupported(inst)) {
+        VfpDouble(inst);
         return;
     }
     if (g_vfp_move && Supported(inst) && VfpMoveSupported(inst)) {

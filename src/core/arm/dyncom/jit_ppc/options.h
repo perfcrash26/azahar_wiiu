@@ -60,6 +60,8 @@ extern bool g_thumb_one;
 /// jitregshift (exp5): data processing with a register-specified shift (Rm, LSL Rs; Thumb LSL Rd, Rs) compiled
 /// natively; off: handed back to dyncom (JitRunOne)
 extern bool g_reg_shift;
+/// jitvdbl (exp5): VMUL/VNMUL.F64 and VCVT.F64.F32 / VCVT.F32.F64 natively (plain FPSCR, normal or zero operands)
+extern bool g_vfp_double;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

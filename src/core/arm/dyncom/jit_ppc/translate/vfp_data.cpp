@@ -519,6 +519,141 @@ void Compiler::VfpCmp(u32 inst) {
     e.Bind(done);
 }
 
+bool Compiler::VfpDoubleSupported(u32 inst) {
+    if ((inst >> 28) == 0xf)
+        return false;
+    return (inst & 0x0fb00f10) == 0x0e200b00 ||  // VMUL/VNMUL.F64
+           (inst & 0x0fbf0ed0) == 0x0eb70ac0;    // VCVT.F64.F32 (cp 10) / VCVT.F32.F64 (cp 11)
+}
+
+void Compiler::VfpDouble(u32 inst) {
+    // ExtReg holds a double as (low word, high word); the host's doubles are big-endian
+    const auto single = [this](u32 v, u32 low) { return o.extreg + static_cast<s32>(4 * ((v << 1) | low)); };
+    const auto dbl = [this](u32 v, u32 high) { return o.extreg + static_cast<s32>(8 * (v | (high << 4))); };
+    // (hi, lo) a normal double or +-0, else the returned branch (to the slow path)
+    const auto double_ok = [this](u32 hi, u32 lo) {
+        e.RLWINM(R0, hi, 0, 1, 31);
+        e.OR(R0, R0, lo, true);
+        u32* zero = e.BC(EQ, true);
+        e.RLWINM(R10, hi, 12, 21, 31);
+        e.ADDI(R10, R10, -1);
+        e.CMPLWI(0, R10, 2045);
+        u32* bad = e.BC(GT, true);
+        e.Bind(zero);
+        return bad;
+    };
+    // FPSCR[FI] of the last operation (stored at r1+80 by the caller) -> IXC
+    const auto inexact = [this] {
+        e.LWZ(R5, R1, 84);
+        e.RLWINM(R5, R5, 0, 14, 14, true);
+        u32* exact = e.BC(EQ, true);
+        e.ORI(R4, R4, 0x10); // FPSCR_IXC
+        e.STW(R4, CPU, o.fpscr);
+        e.Bind(exact);
+    };
+    e.LWZ(R4, CPU, o.fpscr);
+    e.ANDIS_(R0, R4, 0x00f7); // LEN, STRIDE, RMode
+    u32* vector = e.BC(EQ, false);
+
+    if ((inst & 0x0fb00f10) == 0x0e200b00) { // VMUL/VNMUL.F64
+        const s32 dd = dbl(Bits(inst, 12, 15), Bit(inst, 22));
+        const s32 dn = dbl(Bits(inst, 16, 19), Bit(inst, 7));
+        const s32 dm = dbl(Bits(inst, 0, 3), Bit(inst, 5));
+        e.LWZ(R5, CPU, dn + 4);
+        e.LWZ(R6, CPU, dn);
+        u32* bad_n = double_ok(R5, R6);
+        e.LWZ(R7, CPU, dm + 4);
+        e.LWZ(R8, CPU, dm);
+        u32* bad_m = double_ok(R7, R8);
+        e.STW(R5, R1, 88);
+        e.STW(R6, R1, 92);
+        e.LFD(1, R1, 88);
+        e.STW(R7, R1, 88);
+        e.STW(R8, R1, 92);
+        e.LFD(2, R1, 88);
+        e.FMUL(3, 1, 2);
+        e.MFFS(4);
+        e.STFD(4, R1, 80);
+        e.STFD(3, R1, 88);
+        e.LWZ(R9, R1, 88);
+        e.LWZ(R10, R1, 92);
+        // a zero product is exact only for a zero factor; else it underflowed (dyncom: UFC, FZ)
+        e.RLWINM(R0, R9, 0, 1, 31);
+        e.OR(R0, R0, R10, true);
+        u32* nonzero = e.BC(EQ, false);
+        e.RLWINM(R0, R5, 0, 1, 31);
+        e.OR(R0, R0, R6, true);
+        u32* zero1 = e.BC(EQ, true);
+        e.RLWINM(R0, R7, 0, 1, 31);
+        e.OR(R0, R0, R8, true);
+        u32* zero2 = e.BC(EQ, true);
+        u32* underflow = e.B();
+        e.Bind(nonzero);
+        e.RLWINM(R5, R9, 12, 21, 31); // exponent 2..2046
+        e.ADDI(R5, R5, -2);
+        e.CMPLWI(0, R5, 2044);
+        u32* bad_result = e.BC(GT, true);
+        e.Bind(zero1);
+        e.Bind(zero2);
+        if (Bit(inst, 6))
+            e.XORIS(R9, R9, 0x8000); // VNMUL: dyncom negates the rounded product (symmetric)
+        e.STW(R9, CPU, dd + 4);
+        e.STW(R10, CPU, dd);
+        inexact();
+        VfpFallback({vector, bad_n, bad_m, underflow, bad_result}, inst);
+        return;
+    }
+    if (!Bit(inst, 8)) { // VCVT.F64.F32 Dd, Sm: exact
+        const s32 dd = dbl(Bits(inst, 12, 15), Bit(inst, 22));
+        const s32 sm = single(Bits(inst, 0, 3), Bit(inst, 5));
+        e.LWZ(R5, CPU, sm);
+        e.RLWINM(R0, R5, 0, 1, 31, true);
+        u32* zero = e.BC(EQ, true);
+        e.RLWINM(R6, R5, 9, 24, 31); // exponent 1..254
+        e.ADDI(R6, R6, -1);
+        e.CMPLWI(0, R6, 253);
+        u32* bad = e.BC(GT, true);
+        e.Bind(zero);
+        e.LFS(1, CPU, sm);
+        e.STFD(1, R1, 88);
+        e.LWZ(R9, R1, 88);
+        e.LWZ(R10, R1, 92);
+        e.STW(R9, CPU, dd + 4);
+        e.STW(R10, CPU, dd);
+        VfpFallback({vector, bad}, inst);
+        return;
+    }
+    // VCVT.F32.F64 Sd, Dm: one rounding
+    const s32 sd = single(Bits(inst, 12, 15), Bit(inst, 22));
+    const s32 dm = dbl(Bits(inst, 0, 3), Bit(inst, 5));
+    e.LWZ(R5, CPU, dm + 4);
+    e.LWZ(R6, CPU, dm);
+    u32* bad_m = double_ok(R5, R6);
+    e.STW(R5, R1, 88);
+    e.STW(R6, R1, 92);
+    e.LFD(1, R1, 88);
+    e.FRSP(3, 1);
+    e.MFFS(4);
+    e.STFD(4, R1, 80);
+    e.STFS(3, R1, 88);
+    e.LWZ(R9, R1, 88);
+    e.RLWINM(R0, R9, 0, 1, 31, true);
+    u32* nonzero = e.BC(EQ, false);
+    e.RLWINM(R0, R5, 0, 1, 31);
+    e.OR(R0, R0, R6, true);
+    u32* zero = e.BC(EQ, true); // +-0 in, +-0 out
+    u32* underflow = e.B();
+    e.Bind(nonzero);
+    e.RLWINM(R7, R9, 9, 24, 31); // exponent 2..254
+    e.ADDI(R7, R7, -2);
+    e.CMPLWI(0, R7, 252);
+    u32* bad_result = e.BC(GT, true);
+    e.Bind(zero);
+    e.STW(R9, CPU, sd);
+    inexact();
+    VfpFallback({vector, bad_m, underflow, bad_result}, inst);
+}
+
 bool Compiler::VfpMoveSupported(u32 inst) {
     if ((inst >> 28) == 0xf)
         return false;

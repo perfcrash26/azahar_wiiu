@@ -11,6 +11,10 @@
 //   thumb-alu / thumb-mem   random Thumb blocks (every 16-bit format but branches and SWI)
 //   thumb-flow              Bcc x 14 conditions x 16 NZCV, B, BL, BLX to ARM and back, BX, POP {pc},
 //                           ARM -> Thumb interworking, literal loads and ADD Rd, PC at both alignments
+//   vfp-dbl                 VMUL/VNMUL.F64, VCVT F32<->F64 and single VMUL/VADD over edge values
+//                           (zero, denormal, inf/NaN, under/overflow, FLT_MIN/MAX) and FPSCR modes;
+//                           (vfprelaxed=0); VFP registers and FPSCR are compared in every group
+//   vfp-edge                directed: values rounding up to FLT_MIN / DBL_MIN under FZ, overflow
 // Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
 // runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
 // short budget. A group fails if the JIT ran none of its code.
@@ -23,6 +27,7 @@
 #include <array>
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -74,6 +79,8 @@ struct State {
     u32 nzcv = 0; // bits 31-28
     bool thumb = false;
     std::vector<u8> data;
+    std::array<u32, 64> ext{}; // VFP registers (S0-S63 / D0-D31 as dyncom keeps them)
+    u32 fpscr = 0;
 };
 
 struct Program {
@@ -113,6 +120,15 @@ public:
         }
         if (a.thumb != b.thumb)
             out += a.thumb ? " T 1/0" : " T 0/1";
+        for (u32 i = 0; i < 64; i++)
+            if (a.ext[i] != b.ext[i]) {
+                std::snprintf(buf, sizeof(buf), " s%u %08x/%08x", i, a.ext[i], b.ext[i]);
+                out += buf;
+            }
+        if (a.fpscr != b.fpscr) {
+            std::snprintf(buf, sizeof(buf), " fpscr %08x/%08x", a.fpscr, b.fpscr);
+            out += buf;
+        }
         for (u32 i = 0; i < DataSize; i++)
             if (a.data[i] != b.data[i]) {
                 std::snprintf(buf, sizeof(buf), " data[%x] %02x/%02x", i, a.data[i], b.data[i]);
@@ -145,6 +161,8 @@ private:
             memory.Write8(DataBase + i, in.data[i]);
         cpu.Reg = in.reg;
         cpu.Reg[15] = p.entry;
+        cpu.ExtReg = in.ext;
+        cpu.VFP[VFP_FPSCR] = in.fpscr;
         // user mode, IRQs masked (DISPATCH stops on a pending IRQ otherwise), flags and T
         cpu.Cpsr = 0x10 | 0x80 | (in.nzcv & 0xf0000000u) | (p.thumb ? 0x20 : 0);
         cpu.TFlag = p.thumb;
@@ -154,6 +172,8 @@ private:
         out.reg = cpu.Reg;
         out.nzcv = cpu.Cpsr & 0xf0000000u;
         out.thumb = (cpu.Cpsr >> 5) & 1;
+        out.ext = cpu.ExtReg;
+        out.fpscr = cpu.VFP[VFP_FPSCR];
         out.data.resize(DataSize);
         for (u32 i = 0; i < DataSize; i++)
             out.data[i] = memory.Read8(DataBase + i);
@@ -511,6 +531,123 @@ std::pair<Program, State> FlowCase(u32 index) {
 const Group thumb_cond{"thumb-cond", 14 * 16 * 2, [](Rng&, u32 index) { return CondCase(index); }};
 const Group thumb_flow{"thumb-flow", 160, [](Rng&, u32 index) { return FlowCase(index); }};
 
+// --- VFP double precision (jitvdbl) ----------------------------------------------------------
+
+/// A double from the classes the native paths split on: ordinary, +-0, denormal, inf/NaN, tiny
+/// (products underflow), huge (products overflow), next to the single range's ends (VCVT.F32.F64
+/// rounds to FLT_MIN / overflows), small integers (exact products)
+u64 VfpDoubleValue(Rng& rng) {
+    const u64 sign = static_cast<u64>(rng.Coin()) << 63;
+    const u64 mant = (static_cast<u64>(rng.Next()) << 32 | rng.Next()) & 0xfffffffffffffull;
+    const auto make = [&](u64 exp, u64 m) { return sign | (exp << 52) | m; };
+    switch (rng.Below(10)) {
+    case 0: return sign;
+    case 1: return make(0, mant | 1);
+    case 2: return make(2047, rng.Coin() ? 0 : mant | 1);
+    case 3: return make(1 + rng.Below(40), mant);
+    case 4: return make(2046 - rng.Below(40), mant);
+    case 5: // around FLT_MIN (2^-126) and its denormals, all-ones mantissas included
+        return make(1023 - 126 - 3 + rng.Below(5), rng.Coin() ? 0xfffffffffffffull - rng.Below(1u << 30) : mant);
+    case 6: // around FLT_MAX
+        return make(1023 + 126 + rng.Below(3), rng.Coin() ? 0xfffffffffffffull - rng.Below(1u << 30) : mant);
+    case 7: return make(1023 + rng.Below(8), static_cast<u64>(rng.Below(16)) << 48);
+    default: return make(1023 - 30 + rng.Below(60), mant);
+    }
+}
+
+u32 VfpSingleValue(Rng& rng) {
+    const u32 sign = rng.Coin() << 31, mant = rng.Next() & 0x7fffff;
+    switch (rng.Below(8)) {
+    case 0: return sign;
+    case 1: return sign | mant | 1;
+    case 2: return sign | 0x7f800000 | (rng.Coin() ? 0 : mant | 1);
+    case 3: return sign | ((1 + rng.Below(4)) << 23) | mant;
+    default: return sign | ((127 - 20 + rng.Below(40)) << 23) | mant;
+    }
+}
+
+/// VMUL/VNMUL.F64, VCVT.F64.F32 / VCVT.F32.F64, and single VMUL/VADD (the aliasing S <-> D) on
+/// D0-D7 / S0-S15 (sometimes the D/N/M bit: D16+ / odd S)
+u32 VfpDoubleOp(Rng& rng) {
+    const u32 cond = rng.Below(6) == 0 ? rng.Below(15) : 0xe;
+    const u32 d = rng.Below(8), m = rng.Below(8);
+    u32 n = rng.Below(8);
+    const u32 dbit = rng.Below(8) == 0, mbit = rng.Below(8) == 0;
+    u32 nbit = rng.Below(8) == 0;
+    u32 base;
+    switch (rng.Below(8)) {
+    case 0: case 1: case 2: base = 0x0e200b00 | (rng.Coin() << 6); break; // VMUL / VNMUL.F64
+    case 3: case 4: base = 0x0eb70ac0; n = 0; nbit = 0; break;              // VCVT.F64.F32
+    case 5: case 6: base = 0x0eb70bc0; n = 0; nbit = 0; break;              // VCVT.F32.F64
+    default: base = rng.Coin() ? 0x0e200a00 : 0x0e300a00; break;            // VMUL / VADD.F32
+    }
+    if (base == 0x0eb70ac0 || base == 0x0eb70bc0)
+        return (cond << 28) | base | (dbit << 22) | (d << 12) | (mbit << 5) | m;
+    return (cond << 28) | base | (dbit << 22) | (n << 16) | (d << 12) | (nbit << 7) | (mbit << 5) | m;
+}
+
+State VfpState(Rng& rng) {
+    State s = RandomState(rng, false, false);
+    for (u32 i = 0; i < 32; i++) {
+        if (rng.Below(3)) {
+            const u64 v = VfpDoubleValue(rng);
+            s.ext[2 * i] = static_cast<u32>(v);
+            s.ext[2 * i + 1] = static_cast<u32>(v >> 32);
+        } else {
+            s.ext[2 * i] = VfpSingleValue(rng);
+            s.ext[2 * i + 1] = VfpSingleValue(rng);
+        }
+    }
+    const u32 pick = rng.Below(10);
+    s.fpscr = pick < 5 ? 0 : pick < 7 ? 0x01000000 /* FZ */ : pick < 8 ? rng.Below(4) << 22 /* RMode */
+            : pick < 9 ? 0x03000000 /* FZ DN */ : (1 + rng.Below(3)) << 16; /* LEN */
+    s.fpscr |= rng.Next() & 0x9f; // cumulative exception bits
+    return s;
+}
+
+const Group vfp_dbl{"vfp-dbl", 800, [](Rng& rng, u32) {
+                        return std::make_pair(ArmLoop(rng, 1 + rng.Below(12), VfpDoubleOp, 12), VfpState(rng));
+                    }};
+
+/// Directed edges: VCVT.F32.F64 S0, D1 and VMUL.F64 D2, D3, D4 on values that round up to the
+/// lowest normal (FLT_MIN / DBL_MIN, which flush-to-zero treats as tiny before rounding), their
+/// neighbours, and exact / overflowing ones, under FPSCR 0, FZ and FZ+DN
+std::pair<Program, State> VfpEdgeCase(u32 index) {
+    static constexpr u64 cvt[] = {0x380ffffff0000000ull, 0x380fffffe0000000ull, 0x380fffffffffffffull,
+                                  0x3810000000000000ull, 0x3810000000000001ull, 0x47efffffe0000000ull,
+                                  0x47efffffffffffffull, 0xb80ffffff0000000ull, 0x3ff0000000000000ull,
+                                  0x36a0000000000000ull};
+    static constexpr std::pair<u64, u64> mul[] = {
+        {0x001fffffffffffffull, 0x3fe0000000000000ull}, // rounds up to DBL_MIN
+        {0x001ffffffffffffeull, 0x3fe0000000000000ull}, // exact, top of the denormals
+        {0x0020000000000000ull, 0x3fe0000000000000ull}, // DBL_MIN exactly
+        {0x8020000000000001ull, 0x3fe0000000000000ull}, // -(DBL_MIN + ulp)
+        {0x3ff0000000000001ull, 0x3ff0000000000001ull}, // inexact
+        {0x7fe0000000000000ull, 0x4000000000000000ull}, // overflow
+        {0x0000000000000000ull, 0x8000000000000001ull}, // 0 x denormal
+        {0x1ff0000000000000ull, 0x2000000000000000ull}, // 2^-512 x 2^-511: DBL_MIN... below
+    };
+    static constexpr u32 modes[] = {0, 0x01000000, 0x03000000};
+    const u32 n_cvt = std::size(cvt), n_mul = std::size(mul);
+    const u32 mode = modes[index % 3], c = (index / 3) % n_cvt, m = (index / 3 / n_cvt) % n_mul;
+    Program p;
+    p.words = {{CodeBase, 0xeeb70bc1}, {CodeBase + 4, 0xee232b04}, {CodeBase + 8, ArmB(CodeBase + 8, CodeBase)}};
+    p.instrs = 3 * 12;
+    Rng rng{index + 17};
+    State s = RandomState(rng, false, false);
+    const auto put = [&s](u32 d, u64 v) {
+        s.ext[2 * d] = static_cast<u32>(v);
+        s.ext[2 * d + 1] = static_cast<u32>(v >> 32);
+    };
+    put(1, cvt[c]);
+    put(3, mul[m].first);
+    put(4, mul[m].second);
+    s.fpscr = mode;
+    return {p, s};
+}
+
+const Group vfp_edge{"vfp-edge", 3 * 10 * 8, [](Rng&, u32 index) { return VfpEdgeCase(index); }};
+
 const std::map<std::string, std::string> defaults{};
 const std::map<std::string, std::string> thumb_on{{"jitthumb", "1"}};
 const std::map<std::string, std::string> thumb_plain{
@@ -551,6 +688,29 @@ TEST_CASE("jit_ppc diff: Thumb with jitthumb off stays in dyncom", "[jit][thumb]
     const u64 before = ArmJitPPC::g_stats.thumb_compiled;
     RunGroup(thumb_alu, {{"jitthumb", "0"}}, 3, false);
     CHECK(ArmJitPPC::g_stats.thumb_compiled == before);
+}
+
+TEST_CASE("jit_ppc diff: VFP double precision (jitvdbl)", "[jit][vfp]") {
+    // vfprelaxed=0: the single-precision fast paths exact too (the default, 3, runs VADD/VSUB/VMUL/
+    // VDIV.F32 straight on the FPU: flush-to-zero, NaN and sticky-flag details differ by design).
+    // off: the VFP state comparison over the existing paths; on: the native doubles, which must
+    // also take fewer JitVfpCdp calls than off (the fast paths really ran)
+    const std::map<std::string, std::string> off{{"jitvdbl", "0"}, {"vfprelaxed", "0"}};
+    const std::map<std::string, std::string> on{{"jitvdbl", "1"}, {"vfprelaxed", "0"}};
+    const std::map<std::string, std::string> plain{
+        {"jitvdbl", "1"}, {"vfprelaxed", "0"}, {"jitvcold", "0"}, {"jitfwd", "0"}, {"jitcb", "0"}};
+    u64 calls[3];
+    int i = 0;
+    for (const auto* keys : {&off, &on, &plain}) {
+        const u64 before = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpCdpDirect];
+        CHECK(RunGroup(vfp_dbl, *keys, 5) == 0);
+        CHECK(RunGroup(vfp_edge, *keys, 5) == 0);
+        calls[i] = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpCdpDirect] - before;
+        std::printf("  JitVfpCdp calls: %llu\n", static_cast<unsigned long long>(calls[i]));
+        i++;
+    }
+    CHECK(calls[1] * 4 < calls[0] * 3); // (edge inputs fall back by design)
+    ApplyConfig(defaults);
 }
 
 #endif // CITRA_JIT_PPC32

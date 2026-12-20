@@ -79,6 +79,7 @@ public:
     void FNMSUBS(u32 d, u32 a, u32 c, u32 b) { FMA4(30, d, a, c, b); }
     void FNEG(u32 d, u32 b) { Emit((63u << 26) | (d << 21) | (b << 11) | (40u << 1)); }
     void FMULS(u32 d, u32 a, u32 c) { Emit((59u << 26) | (d << 21) | (a << 16) | (c << 6) | (25u << 1)); }
+    void FMUL(u32 d, u32 a, u32 c) { Emit((63u << 26) | (d << 21) | (a << 16) | (c << 6) | (25u << 1)); }
     void FDIVS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (18u << 1)); }
     void MFFS(u32 d) { Emit((63u << 26) | (d << 21) | (583u << 1)); }
     void FCMPU(u32 crf, u32 a, u32 b) { Emit((63u << 26) | (crf << 23) | (a << 16) | (b << 11)); }

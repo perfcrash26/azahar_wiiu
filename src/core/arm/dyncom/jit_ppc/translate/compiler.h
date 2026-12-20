@@ -289,6 +289,16 @@ private:
 
     // VMOV Rt <-> Sn and VMRS from FPSCR (Rt, or APSR_nzcv): bit moves, as dyncom's VMOVBRS and
     // VMRS handlers do them
+    // jitvdbl: VMUL/VNMUL.F64 (dyncom's fmul/fnmul: one IEEE rounding, the sign flipped for VNMUL)
+    // and VCVT.F64.F32 (exact) / VCVT.F32.F64 (one rounding), natively for a plain FPSCR and
+    // normal or +-0 operands with a result that is +-0 by construction or normal above the lowest
+    // binade (there FZ's flush of a value that rounds up to the minimum differs); IXC from
+    // FPSCR[FI]. Anything else goes to JitVfpCdp with the inputs untouched.
+    static inline bool VfpDoubleSupported(u32 inst);
+
+    inline void VfpDouble(u32 inst);
+
+
     static inline bool VfpMoveSupported(u32 inst);
 
     inline void VfpMove(u32 inst);
