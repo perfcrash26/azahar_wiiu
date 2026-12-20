@@ -57,8 +57,13 @@ void Compiler::Multiply(u32 inst) {
 
 bool Compiler::DataProcessingSupported(u32 inst) const {
     const bool imm = Bit(inst, 25);
-    if (!imm && Bit(inst, 4)) // register-shifted operands, multiplies, extra loads/stores
-        return false;
+    if (!imm && Bit(inst, 4)) {
+        // register-shifted operands (jitregshift); bit 7 set: multiplies, extra loads/stores.
+        // dyncom reads PC as pc + 8 here (ARM says + 12): any PC operand stays in dyncom
+        if (Bit(inst, 7) || !g_reg_shift || Bits(inst, 16, 19) == 15 || Bits(inst, 8, 11) == 15 ||
+            Bits(inst, 0, 3) == 15)
+            return false;
+    }
     const u32 opcode = Bits(inst, 21, 24);
     const bool s = Bit(inst, 20);
     if (opcode >= 8 && opcode <= 11 && !s) // MRS/MSR/... live here
@@ -122,6 +127,8 @@ u32 Compiler::ShifterOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 car
         }
         return out;
     }
+    if (Bit(inst, 4))
+        return RegShiftOperand(inst, pc, out, want_carry, carry);
     const u32 type = Bits(inst, 5, 6), amount = Bits(inst, 7, 11);
     const u32 src = Src(Bits(inst, 0, 3), pc, R7);
     switch (type) {
@@ -175,6 +182,62 @@ u32 Compiler::ShifterOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 car
     return out;
 }
 
+u32 Compiler::RegShiftOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 carry) {
+    // jitregshift: dyncom's DPO(*ByRegister), branch-free. a = Rs & 0xff. PPC slw / srw / sraw
+    // take a 6-bit amount (32-63: all bits out), so amounts of 32 and up get the low 6 bits set
+    // ("saturated") and give ARM's results; a = 0 keeps Rm and the old C.
+    const u32 type = Bits(inst, 5, 6);
+    const u32 src = Src(Bits(inst, 0, 3), pc, R7);
+    const u32 rs = Src(Bits(inst, 8, 11), pc, R9);
+    if (want_carry)
+        Load(F_C, R12); // the carry when a = 0
+    e.RLWINM(R10, rs, 0, 24, 31);
+    const auto saturate = [this](u32 dst, u32 value) { // dst = value | (value & 0xe0 ? 63 : 0)
+        e.ANDI_(R0, value, 0xe0);
+        e.NEG(R0, R0);
+        e.SRWI(R0, R0, 26);
+        e.OR(dst, value, R0);
+    };
+    switch (type) {
+    case 0: saturate(R11, R10); e.SLW(out, src, R11); break;
+    case 1: saturate(R11, R10); e.SRW(out, src, R11); break;
+    case 2: saturate(R11, R10); e.SRAW(out, src, R11); break;
+    case 3: // ROR by a & 31 (rlwnm rotates left by the low 5 bits)
+        e.NEG(R0, R10);
+        e.RLWNM(out, src, R0, 0, 31);
+        break;
+    }
+    if (!want_carry)
+        return out;
+    // carry: the last bit shifted out, bit (a - 1) of Rm counted from the shift's side
+    if (type == 3) {
+        // a & 31 = 0 (a != 0): bit 31; else bit (a & 31) - 1: rotate right by (a - 1) & 31
+        e.SUBFIC(R0, R10, 1);
+        e.RLWNM(carry, src, R0, 31, 31);
+    } else {
+        e.ADDI(R11, R10, -1);
+        saturate(R11, R11); // a >= 33: LSL / LSR shift everything out (0), ASR leaves the sign
+        if (type == 0) {
+            e.SLW(carry, src, R11); // a = 32: bit 0
+            e.SRWI(carry, carry, 31);
+        } else {
+            if (type == 1)
+                e.SRW(carry, src, R11); // a = 32: bit 31
+            else
+                e.SRAW(carry, src, R11); // a >= 32: bit 31
+            e.ANDI_(carry, carry, 1);
+        }
+    }
+    // a = 0: the old C (mask m = a == 0 ? ~0 : 0; carry ^= (carry ^ C) & m)
+    e.CNTLZW(R0, R10);
+    e.SRWI(R0, R0, 5);
+    e.NEG(R0, R0);
+    e.XOR(R11, carry, R12);
+    e.AND(R11, R11, R0);
+    e.XOR(carry, carry, R11);
+    return out;
+}
+
 void Compiler::DataProcessing(u32 inst, u32 pc) {
     const u32 opcode = Bits(inst, 21, 24);
     const bool s = Bit(inst, 20);
@@ -190,7 +253,8 @@ void Compiler::DataProcessing(u32 inst, u32 pc) {
     const bool direct = Fwd() && writes_rd && rd != 15 && !(s && !logical);
     u32 res = R8;
     if (direct) {
-        const bool rd_read = (uses_rn && rd == rn) || (!Bit(inst, 25) && rd == Bits(inst, 0, 3));
+        const bool rd_read = (uses_rn && rd == rn) || (!Bit(inst, 25) && rd == Bits(inst, 0, 3)) ||
+                             (!Bit(inst, 25) && Bit(inst, 4) && rd == Bits(inst, 8, 11));
         res = Dst(rd, R8, rd_read);
     }
     // Logical S: the shifter carry goes straight into C's register

@@ -57,6 +57,9 @@ extern bool g_superblock;
 extern bool g_thumb;
 /// jitthumbone: inside a Thumb region, instructions without native code run through dyncom's handler (JitRunOne)
 extern bool g_thumb_one;
+/// jitregshift (exp5): data processing with a register-specified shift (Rm, LSL Rs; Thumb LSL Rd, Rs) compiled
+/// natively; off: handed back to dyncom (JitRunOne)
+extern bool g_reg_shift;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

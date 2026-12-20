@@ -533,9 +533,23 @@ TEST_CASE("jit_ppc diff: Thumb blocks (jitthumb)", "[jit][thumb]") {
     CHECK(ArmJitPPC::g_stats.thumb_compiled > 0);
 }
 
+TEST_CASE("jit_ppc diff: register-shift operands (jitregshift)", "[jit][regshift]") {
+    const std::map<std::string, std::string> on{{"jitregshift", "1"}};
+    const std::map<std::string, std::string> plain{
+        {"jitregshift", "1"}, {"jitfwd", "0"}, {"jitcb", "0"}, {"jitthumbone", "0"}};
+    for (const auto* keys : {&on, &plain}) {
+        const u64 before = ArmJitPPC::g_stats.via_dyncom;
+        CHECK(RunGroup(arm_alu, *keys, 4) == 0);
+        CHECK(RunGroup(arm_mem, *keys, 4) == 0);
+        CHECK(RunGroup(thumb_alu, *keys, 4) == 0);
+        std::printf("  hand-backs compiled in these groups: %llu\n",
+                    static_cast<unsigned long long>(ArmJitPPC::g_stats.via_dyncom - before));
+    }
+}
+
 TEST_CASE("jit_ppc diff: Thumb with jitthumb off stays in dyncom", "[jit][thumb]") {
     const u64 before = ArmJitPPC::g_stats.thumb_compiled;
-    RunGroup(thumb_alu, defaults, 3, false);
+    RunGroup(thumb_alu, {{"jitthumb", "0"}}, 3, false);
     CHECK(ArmJitPPC::g_stats.thumb_compiled == before);
 }
 

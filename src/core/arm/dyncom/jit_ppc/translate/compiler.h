@@ -337,6 +337,7 @@ private:
     /// Operand 2 of a data-processing instruction; returns the register holding it (`out`, or
     /// with jitfwd the cached register of an unshifted Rm)
     inline u32 ShifterOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 carry);
+    inline u32 RegShiftOperand(u32 inst, u32 pc, u32 out, bool want_carry, u32 carry);
 
     inline void DataProcessing(u32 inst, u32 pc);
 
