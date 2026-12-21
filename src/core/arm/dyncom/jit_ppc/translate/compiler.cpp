@@ -248,7 +248,7 @@ Result Compiler::InstrBody(u32 inst, u32 pc, u32 cond) {
 bool Compiler::Supported(u32 inst) const {
     const u32 op = Bits(inst, 25, 27);
     if (op == 6)
-        return g_vfp_ldst && VfpLoadStoreSupported(inst);
+        return (g_vfp_ldst && VfpLoadStoreSupported(inst)) || (g_vfp_movrr && VfpMoveRRSupported(inst));
     if (g_vfp_cdp && VfpCdpSupported(inst))
         return true;
     if (g_vfp_fast && o.extreg >= 0 && o.extreg + 4 * 64 < 32760 && o.fpscr >= 0 &&
@@ -352,6 +352,10 @@ void Compiler::Body(u32 inst, u32 pc) {
     }
     if (IsMultiply(inst)) {
         Multiply(inst);
+        return;
+    }
+    if (g_vfp_movrr && VfpMoveRRSupported(inst)) {
+        VfpMoveRR(inst);
         return;
     }
     if (Bits(inst, 25, 27) == 6) {

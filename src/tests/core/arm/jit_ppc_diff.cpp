@@ -16,6 +16,7 @@
 //                           (zero, denormal, inf/NaN, under/overflow, FLT_MIN/MAX) and FPSCR modes;
 //                           (vfprelaxed=0); VFP registers and FPSCR are compared in every group
 //   vfp-edge                directed: values rounding up to FLT_MIN / DBL_MIN under FZ, overflow
+//   vfp-mov                 VMOV Rt, Rt2 <-> Dm / Sm, Sm+1 and Rt <-> Sn among VFP and ALU ops (jitvmovrr)
 // Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
 // runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
 // short budget. A group fails if the JIT ran none of its code.
@@ -676,6 +677,30 @@ std::pair<Program, State> VfpEdgeCase(u32 index) {
 
 const Group vfp_edge{"vfp-edge", 3 * 10 * 8, [](Rng&, u32 index) { return VfpEdgeCase(index); }};
 
+/// VMOV Rt, Rt2 <-> Dm / Sm, Sm+1 (now and then Rt = Rt2, S31), VMOV Rt <-> Sn, single VADD and ALU
+/// ops on the core registers (r0-r12, r14)
+u32 VfpMoveOp(Rng& rng) {
+    static constexpr u32 regs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14};
+    const u32 t = regs[rng.Below(14)], t2 = rng.Below(10) == 0 ? t : regs[rng.Below(14)];
+    const u32 cond = rng.Below(6) == 0 ? rng.Below(15) : 0xe;
+    switch (rng.Below(6)) {
+    case 0: case 1: { // VMOV pair, single or double, either way
+        const u32 m = rng.Below(16), mbit = rng.Below(4) == 0;
+        return (cond << 28) | 0x0c400a10 | (rng.Coin() << 20) | (t2 << 16) | (t << 12) |
+               (rng.Coin() << 8) | (mbit << 5) | m;
+    }
+    case 2: // VMOV Rt <-> Sn
+        return (cond << 28) | 0x0e000a10 | (rng.Coin() << 20) | (rng.Below(16) << 16) | (t << 12) |
+               (rng.Coin() << 7);
+    case 3: return VfpDoubleOp(rng);
+    default: return ArmAlu(rng, false);
+    }
+}
+
+const Group vfp_mov{"vfp-mov", 500, [](Rng& rng, u32) {
+                        return std::make_pair(ArmLoop(rng, 1 + rng.Below(16), VfpMoveOp, 12), VfpState(rng));
+                    }};
+
 const std::map<std::string, std::string> defaults{};
 const std::map<std::string, std::string> thumb_on{{"jitthumb", "1"}};
 const std::map<std::string, std::string> thumb_plain{
@@ -757,6 +782,25 @@ TEST_CASE("jit_ppc diff: LDRD / STRD (jitdual)", "[jit][dual]") {
         i++;
     }
     CHECK(calls[1] * 4 < calls[0]); // (odd Rd / writeback into the pair stay in dyncom)
+    ApplyConfig(defaults);
+}
+
+TEST_CASE("jit_ppc diff: VMOV core pair <-> VFP (jitvmovrr)", "[jit][vmovrr]") {
+    // off: handed back; on: compiled, so the vfp-ldst class hand-backs must drop
+    const std::map<std::string, std::string> off{{"jitvmovrr", "0"}, {"vfprelaxed", "0"}};
+    const std::map<std::string, std::string> on{{"jitvmovrr", "1"}, {"vfprelaxed", "0"}};
+    const std::map<std::string, std::string> plain{
+        {"jitvmovrr", "1"}, {"vfprelaxed", "0"}, {"jitfwd", "0"}, {"jitcb", "0"}, {"jitcold", "0"}};
+    u64 calls[3];
+    int i = 0;
+    for (const auto* keys : {&off, &on, &plain}) {
+        const u64 before = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpLdSt];
+        CHECK(RunGroup(vfp_mov, *keys, 7) == 0);
+        calls[i] = ArmJitPPC::g_stats.one_calls[ArmJitPPC::OneVfpLdSt] - before;
+        std::printf("  vfp-ldst hand-backs: %llu\n", static_cast<unsigned long long>(calls[i]));
+        i++;
+    }
+    CHECK(calls[1] * 4 < calls[0]); // (Rt = Rt2 reads, S31 pairs stay in dyncom)
     ApplyConfig(defaults);
 }
 

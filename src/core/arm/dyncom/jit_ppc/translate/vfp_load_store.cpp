@@ -114,4 +114,35 @@ void Compiler::VfpLoadStore(u32 inst, u32 pc) {
     }
 }
 
+bool Compiler::VfpMoveRRSupported(u32 inst) const {
+    if ((inst >> 28) == 0xf || (inst & 0x0fe00ed0) != 0x0c400a10)
+        return false;
+    if (o.extreg < 0 || o.extreg + 4 * 64 > 32760)
+        return false;
+    const u32 t = Bits(inst, 12, 15), t2 = Bits(inst, 16, 19);
+    if (t == 15 || t2 == 15 || (Bit(inst, 20) && t == t2))
+        return false;
+    const bool single = Bits(inst, 8, 11) == 10;
+    return !single || ((Bits(inst, 0, 3) << 1) | Bit(inst, 5)) < 31;
+}
+
+void Compiler::VfpMoveRR(u32 inst) {
+    const bool single = Bits(inst, 8, 11) == 10;
+    const u32 t = Bits(inst, 12, 15), t2 = Bits(inst, 16, 19);
+    // the two words: Sm, Sm+1, or Dm's low and high word (ExtReg[2m], ExtReg[2m + 1])
+    const u32 first = single ? (Bits(inst, 0, 3) << 1) | Bit(inst, 5) : 2 * ((Bit(inst, 5) << 4) | Bits(inst, 0, 3));
+    const s32 lo = o.extreg + static_cast<s32>(4 * first), hi = lo + 4;
+    if (Bit(inst, 20)) { // to the core registers
+        e.LWZ(R4, CPU, lo);
+        StoreReg(R4, t);
+        e.LWZ(R4, CPU, hi);
+        StoreReg(R4, t2);
+    } else {
+        Load(t, R4);
+        e.STW(R4, CPU, lo);
+        Load(t2, R4);
+        e.STW(R4, CPU, hi);
+    }
+}
+
 } // namespace ArmJitPPC

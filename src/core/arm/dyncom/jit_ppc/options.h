@@ -64,6 +64,8 @@ extern bool g_reg_shift;
 extern bool g_vfp_double;
 /// jitdual (exp5): LDRD / STRD compiled (two word accesses, as dyncom); off: handed back to dyncom
 extern bool g_dual;
+/// jitvmovrr (exp5): VMOV between two core registers and a double / two singles compiled; off: handed back
+extern bool g_vfp_movrr;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

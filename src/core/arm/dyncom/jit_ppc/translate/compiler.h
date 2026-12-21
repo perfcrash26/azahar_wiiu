@@ -303,6 +303,13 @@ private:
 
     inline void VfpMove(u32 inst);
 
+    // jitvmovrr: VMOV Dm <-> Rt, Rt2 and VMOV Sm, Sm+1 <-> Rt, Rt2 (dyncom's VMOVBRRD / VMOVBRRSS:
+    // word moves; Rt, Rt2 not PC, distinct when they are written; Sm below S31)
+    inline bool VfpMoveRRSupported(u32 inst) const;
+
+    inline void VfpMoveRR(u32 inst);
+
+
     static inline u32 VfpFirstWord(u32 inst);
 
     inline void VfpLoadStore(u32 inst, u32 pc);
