@@ -62,7 +62,7 @@ extern bool g_thumb_one;
 extern bool g_reg_shift;
 /// jitvdbl (exp5, default on): VMUL/VNMUL.F64 and VCVT.F64.F32 / VCVT.F32.F64 natively (plain FPSCR, normal or zero operands)
 extern bool g_vfp_double;
-/// jitdual (exp5): LDRD / STRD compiled (two word accesses, as dyncom); off: handed back to dyncom
+/// jitdual (exp5, default on): LDRD / STRD compiled (two word accesses, as dyncom); off: handed back to dyncom
 extern bool g_dual;
 /// jitvmovrr (exp5): VMOV between two core registers and a double / two singles compiled; off: handed back
 extern bool g_vfp_movrr;
