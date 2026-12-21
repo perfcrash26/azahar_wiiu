@@ -14,6 +14,7 @@
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/arm/dyncom/jit_ppc/emitter/code_memory.h"
 #include "core/arm/dyncom/jit_ppc/options.h"
+#include "core/arm/dyncom/jit_ppc/dyncom_bridge.h"
 #include <cstdio>
 #include "common/common_types.h"
 #include "common/logging/log.h"
@@ -905,6 +906,25 @@ static int InterpreterTranslateSingle(ARMul_State* cpu, std::size_t& bb_start, u
     return KEEP_GOING;
 }
 
+void* (*g_svc_timer_hook)(ARMul_State* cpu) = nullptr;
+
+static Core::Timing::Timer& SvcTimer(ARMul_State* cpu) {
+    if (g_svc_timer_hook) [[unlikely]]
+        return *static_cast<Core::Timing::Timer*>(g_svc_timer_hook(cpu));
+    return cpu->system.GetRunningCore().GetTimer();
+}
+
+void JitSvcTick(ARMul_State* cpu, u32 executed) {
+    Core::Timing::Timer& timer = SvcTimer(cpu);
+    // as SWI_INST: the instructions since the count last restarted, then the count restarts
+    timer.AddTicks(static_cast<u64>(cpu->jit_tick_base + static_cast<s64>(executed)));
+    cpu->jit_tick_base = -static_cast<s64>(executed);
+    Kernel::FastGetSystemTick(timer, [cpu](u32 r, u32 v) { cpu->Reg[r] = v; });
+    cpu->UnsetExclusiveMemoryAddress();
+    Core::dyncom_stats.svc_fast_tick++;
+    Core::dyncom_stats.svc_fast_tick_jit++;
+}
+
 // P4 JIT: translates the one ARM instruction at pc for JitRunOne, without registering a block.
 // Returns false when it would not fit or isn't a plain (non-branching) instruction.
 bool JitTranslateOne(ARMul_State* cpu, u32 pc, u32* offset) {
@@ -1763,13 +1783,22 @@ DISPATCH: {
                     ArmJitPPC::DispStat(cpu->Reg[15], 0, false);
                     ArmJitPPC::DispRegionEnter(num_instrs);
                 }
+                const s64 base = static_cast<s64>(num_instrs);
+                cpu->jit_tick_base = base;
                 const u32 t0 = ArmJitPPC::Tick();
                 const u32 ran = region->code(cpu, budget);
                 const u32 dt = ArmJitPPC::Tick() - t0;
                 ArmJitPPC::g_stats.region_ticks += dt;
                 if (trace)
                     ArmJitPPC::TraceRun(cpu->Reg[15], nullptr, static_cast<int>(ran));
-                num_instrs += ran;
+                if (cpu->jit_tick_base != base) [[unlikely]] {
+                    // jitsvc: an SVC 0x28 in the run charged the timer (JitSvcTick); as after
+                    // SWI_INST, the budget shrinks by what was charged and the count restarts
+                    cpu->NumInstrsToExecute -= static_cast<u64>(base - cpu->jit_tick_base);
+                    num_instrs = static_cast<unsigned>(cpu->jit_tick_base + ran);
+                } else {
+                    num_instrs += ran;
+                }
                 ArmJitPPC::g_stats.runs++;
                 if (ArmJitPPC::g_dispstat) [[unlikely]]
                     ArmJitPPC::DispRegionReturn(num_instrs);
@@ -4021,13 +4050,13 @@ SUB_INST: {
 SWI_INST: {
     if (inst_base->cond == ConditionCode::AL || CondPassed(cpu, inst_base->cond)) {
         swi_inst* const inst_cream = (swi_inst*)inst_base->component;
-        cpu->system.GetRunningCore().GetTimer().AddTicks(num_instrs);
+        SvcTimer(cpu).AddTicks(num_instrs);
         cpu->NumInstrsToExecute =
             num_instrs >= cpu->NumInstrsToExecute ? 0 : cpu->NumInstrsToExecute - num_instrs;
         num_instrs = 0;
         if (ArmJitPPC::g_svc_tick && (inst_cream->num & 0xFFFF) == 0x28) {
             // svctick: GetSystemTick as the HLE path leaves it (svc_fast.h), without the call
-            Kernel::FastGetSystemTick(cpu->system.GetRunningCore().GetTimer(),
+            Kernel::FastGetSystemTick(SvcTimer(cpu),
                                       [cpu](u32 r, u32 v) { cpu->Reg[r] = v; });
             Core::dyncom_stats.svc_fast_tick++;
         } else {

@@ -69,6 +69,9 @@ extern bool g_vfp_movrr;
 /// svctick (exp5, default on): SVC 0x28 GetSystemTick answered in the interpreter's SWI (timer charge + r0/r1
 /// as the HLE path) without SVCContext, the kernel lock and the host clock reads; off: the HLE call
 extern bool g_svc_tick;
+/// jitsvc (exp5, default off; needs svctick): an unconditional SVC 0x28 inside a region calls JitSvcTick (the
+/// timer charged for the instructions run so far, as dyncom's SWI) instead of ending the region there
+extern bool g_jit_svc;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 

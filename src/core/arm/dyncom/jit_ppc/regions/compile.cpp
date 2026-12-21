@@ -295,6 +295,8 @@ const Jit::Slot* Jit::Compile(Slot& slot) {
     Emitter(rc.body).ADDI(BUDGET, BUDGET, -static_cast<s32>(n));
     for (const auto& [at, ran] : compiler.budget_fixups) // jitsb: taken exits give back the rest
         Emitter(at).ADDI(BUDGET, BUDGET, static_cast<s32>(n - ran));
+    for (const auto& [at, upto] : compiler.svc_fixups) // jitsvc: run so far = BUDGET0 - BUDGET - n + upto
+        Emitter(at).ADDI(R4, R4, static_cast<s32>(upto) - static_cast<s32>(n));
     // The flush below must cover every word written (a short flush leaves stale instructions on
     // the console, which Cemu cannot show)
     ASSERT_MSG(e.Ptr() == code_next + e.Size() / 4, "JIT: flush range does not end at the emit pointer");

@@ -87,6 +87,10 @@ void Compiler::Epilogue() {
 }
 
 Result Compiler::Instr(u32 inst, u32 pc) {
+    if (inst == 0xef000028 && g_jit_svc) { // jitsvc: SVC 0x28 (GetSystemTick), unconditional
+        SvcTick();
+        return Result::Next;
+    }
     const u32 cond = inst >> 28;
     const bool ends = (inst & 0x0e000000) == 0x0a000000 ||
                       (inst & 0x0ffffff0) == 0x012fff10 || (inst & 0x0ffffff0) == 0x012fff30 ||

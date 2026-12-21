@@ -95,4 +95,16 @@ void Compiler::RunViaDyncom(u32 pc, u32 offset, u32 inst) {
     LoadFixed(); // C5: dyncom ran on the CPU state in memory
 }
 
+void Compiler::SvcTick() {
+    // BUDGET was lowered by the region's n at its start: what this run (of linked regions) has
+    // run through this SVC is BUDGET0 - BUDGET - n + index + 1
+    Flush();
+    e.MR(R3, CPU);
+    e.SUBF(R4, BUDGET, BUDGET0);
+    svc_fixups.emplace_back(e.Ptr(), cur_index + 1);
+    e.ADDI(R4, R4, 0); // patched in Compile
+    e.CallAbs(reinterpret_cast<const void*>(&JitSvcTick));
+    LoadFixed(); // C5: r0 / r1 written in memory
+}
+
 } // namespace ArmJitPPC

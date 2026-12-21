@@ -68,7 +68,9 @@ static void MaybeLogStats() {
             top += fmt::format(" {:02x}:{}ms/{}", best, s.svc_num_us[best] / 1000, s.svc_num_calls[best]);
             s.svc_num_us[best] = 0;
         }
-        LOG_INFO(Core_ARM11, "SVCTIME{}; 28 fast {}", top, s.svc_fast_tick);
+        LOG_INFO(Core_ARM11, "SVCTIME{}; 28 fast {} (in regions {})", top, s.svc_fast_tick,
+                 s.svc_fast_tick_jit);
+        s.svc_fast_tick_jit = 0;
         s.svc_fast_tick = 0;
     }
     ArmJitPPC::ReportFastmemWindow();

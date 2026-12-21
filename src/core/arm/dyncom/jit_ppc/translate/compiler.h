@@ -164,6 +164,11 @@ public:
 
     inline void RunViaDyncom(u32 pc, u32 offset, u32 inst);
 
+    /// jitsvc: SVC 0x28 inside the region: JitSvcTick(cpu, instructions run so far, this one included)
+    inline void SvcTick();
+    // jitsvc: the addi after each SVC's subf (patched to index + 1 - n once n is known)
+    std::vector<std::pair<u32*, u32>> svc_fixups;
+
     /// Emits one ARM instruction at pc, or nothing when it isn't supported.
     inline Result Instr(u32 inst, u32 pc);
 

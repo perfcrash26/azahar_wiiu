@@ -506,6 +506,7 @@ struct DynComStats {
     u64 svc_num_us[128] = {};   // per SVC number
     u32 svc_num_calls[128] = {};
     u32 svc_fast_tick = 0; // svctick: SVC 0x28 calls answered without the HLE call
+    u32 svc_fast_tick_jit = 0; // jitsvc: of those, from inside a region (JitSvcTick)
     int clear_reason = 0;
 };
 extern DynComStats dyncom_stats;

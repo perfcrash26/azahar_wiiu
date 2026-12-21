@@ -21,3 +21,8 @@ void JitRunFast(ARMul_State* cpu, u32 inst, u32 cls);
 void JitVfpCdp(ARMul_State* cpu, u32 inst);
 /// All-normal VMLA family: dyncom's steps in plain C (exact)
 bool JitVmlaNormal(ARMul_State* state, u32 inst);
+
+/// jitsvc: SVC 0x28 GetSystemTick from inside a region, as dyncom's SWI with svctick: the timer is
+/// charged cpu->jit_tick_base + executed (executed: instructions this run of linked regions has
+/// run, the SVC included), r0 / r1 = the ticks, exclusive state cleared
+void JitSvcTick(ARMul_State* cpu, u32 executed);

@@ -17,6 +17,8 @@
 //                           (vfprelaxed=0); VFP registers and FPSCR are compared in every group
 //   vfp-edge                directed: values rounding up to FLT_MIN / DBL_MIN under FZ, overflow
 //   vfp-mov                 VMOV Rt, Rt2 <-> Dm / Sm, Sm+1 and Rt <-> Sn among VFP and ALU ops (jitvmovrr)
+//   svc-tick                SVC 0x28 (GetSystemTick) among ALU ops, some conditional, from timer bases
+//                           around 2^32: r0 / r1, the timer and the returned count compared (jitsvc)
 // Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
 // runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
 // short budget. A group fails if the JIT ran none of its code.
@@ -39,6 +41,7 @@
 #include "core/arm/dyncom/arm_dyncom_trans.h"
 #include "core/arm/skyeye_common/armstate.h"
 #include "core/core.h"
+#include "core/core_timing.h"
 #include "core/memory.h"
 
 namespace {
@@ -83,6 +86,9 @@ struct State {
     std::vector<u8> data;
     std::array<u32, 64> ext{}; // VFP registers (S0-S63 / D0-D31 as dyncom keeps them)
     u32 fpscr = 0;
+    u64 tick_base = 0; // in: the timer's start (SVC 0x28 reads it)
+    u64 ticks = 0;     // out: the timer after the run
+    u32 ran = 0;       // out: what InterpreterMainLoop returned (instructions since the last SWI)
 };
 
 struct Program {
@@ -101,7 +107,11 @@ public:
         memory.SetCurrentPageTable(table);
         jit = std::make_unique<ArmJitPPC::Jit>(jit_cpu);
         jit_cpu.jit = jit.get();
+        // SVC 0x28 charges and reads a timer per engine (no cores here)
+        g_svc_timer_hook = [](ARMul_State* cpu) -> void* { return TimerOf(cpu); };
     }
+
+    static Core::Timing::Timer* TimerOf(ARMul_State* cpu);
 
     /// Runs the program in both engines; empty when they agree, else what differs
     std::string Diff(const Program& p, const State& in) {
@@ -129,6 +139,12 @@ public:
             }
         if (a.fpscr != b.fpscr) {
             std::snprintf(buf, sizeof(buf), " fpscr %08x/%08x", a.fpscr, b.fpscr);
+            out += buf;
+        }
+        if (a.ticks != b.ticks || a.ran != b.ran) {
+            std::snprintf(buf, sizeof(buf), " ticks %llx+%u/%llx+%u",
+                          static_cast<unsigned long long>(a.ticks), a.ran,
+                          static_cast<unsigned long long>(b.ticks), b.ran);
             out += buf;
         }
         for (u32 i = 0; i < DataSize; i++)
@@ -169,8 +185,12 @@ private:
         cpu.Cpsr = 0x10 | 0x80 | (in.nzcv & 0xf0000000u) | (p.thumb ? 0x20 : 0);
         cpu.TFlag = p.thumb;
         cpu.NumInstrsToExecute = p.instrs;
-        InterpreterMainLoop(&cpu);
+        auto& timer = &cpu == &jit_cpu ? jit_timer : ref_timer;
+        timer = std::make_unique<Core::Timing::Timer>(static_cast<s64>(in.tick_base));
+        const u32 ran = InterpreterMainLoop(&cpu);
         State out;
+        out.ticks = timer->GetTicks();
+        out.ran = ran;
         out.reg = cpu.Reg;
         out.nzcv = cpu.Cpsr & 0xf0000000u;
         out.thumb = (cpu.Cpsr >> 5) & 1;
@@ -188,11 +208,17 @@ private:
     ARMul_State ref_cpu{system, memory, USER32MODE};
     ARMul_State jit_cpu{system, memory, USER32MODE};
     std::unique_ptr<ArmJitPPC::Jit> jit;
+    std::unique_ptr<Core::Timing::Timer> ref_timer, jit_timer;
 };
 
 Harness& TheHarness() {
     static Harness* h = new Harness; // one JIT for the run (its code slice is never returned); never destroyed
     return *h;
+}
+
+Core::Timing::Timer* Harness::TimerOf(ARMul_State* cpu) {
+    Harness& h = TheHarness();
+    return cpu == &h.jit_cpu ? h.jit_timer.get() : h.ref_timer.get();
 }
 
 void ApplyConfig(const std::map<std::string, std::string>& keys) {
@@ -701,6 +727,32 @@ const Group vfp_mov{"vfp-mov", 500, [](Rng& rng, u32) {
                         return std::make_pair(ArmLoop(rng, 1 + rng.Below(16), VfpMoveOp, 12), VfpState(rng));
                     }};
 
+/// SVC 0x28 (now and then under a condition, which jitsvc leaves to dyncom) among ALU ops that
+/// read and write r0 / r1
+u32 SvcTickOp(Rng& rng) {
+    switch (rng.Below(6)) {
+    case 0: return 0xef000028;
+    case 1: return rng.Below(3) == 0 ? (rng.Below(14) << 28) | 0x0f000028 : 0xef000028;
+    default: return ArmAlu(rng);
+    }
+}
+
+State SvcTickState(Rng& rng) {
+    State s = RandomState(rng, false, false);
+    switch (rng.Below(4)) { // r1 = the high word: carries across 2^32 too
+    case 0: s.tick_base = 0xffffff00u + rng.Below(0x200); break;
+    case 1: s.tick_base = (static_cast<u64>(rng.Below(16)) << 32) | rng.Next(); break;
+    case 2: s.tick_base = rng.Below(1000); break;
+    default: s.tick_base = 0xfffffffffff00000ull >> rng.Below(24); break;
+    }
+    return s;
+}
+
+const Group svc_tick{"svc-tick", 400, [](Rng& rng, u32) {
+                         return std::make_pair(ArmLoop(rng, 1 + rng.Below(12), SvcTickOp, 12),
+                                               SvcTickState(rng));
+                     }};
+
 const std::map<std::string, std::string> defaults{};
 const std::map<std::string, std::string> thumb_on{{"jitthumb", "1"}};
 const std::map<std::string, std::string> thumb_plain{
@@ -801,6 +853,32 @@ TEST_CASE("jit_ppc diff: VMOV core pair <-> VFP (jitvmovrr)", "[jit][vmovrr]") {
         i++;
     }
     CHECK(calls[1] * 4 < calls[0]); // (Rt = Rt2 reads, S31 pairs stay in dyncom)
+    ApplyConfig(defaults);
+}
+
+TEST_CASE("jit_ppc diff: SVC 0x28 inside regions (jitsvc)", "[jit][svc]") {
+    // off: the region ends at the SVC and dyncom's SWI answers it; on: JitSvcTick from the region,
+    // which must charge the timer exactly as dyncom (r0 / r1, the timer, the returned count).
+    // c5=3 keeps r0 / r1 in fixed host registers (reloaded after the call); jitsb: taken exits
+    // give back budget after an SVC charged
+    const std::map<std::string, std::string> off{{"jitsvc", "0"}};
+    const std::map<std::string, std::string> on{{"jitsvc", "1"}};
+    const std::map<std::string, std::string> plain{
+        {"jitsvc", "1"}, {"jitfwd", "0"}, {"jitcb", "0"}, {"jitcold", "0"}};
+    const std::map<std::string, std::string> fixed{{"jitsvc", "1"}, {"c5", "3"}};
+    const std::map<std::string, std::string> sb{{"jitsvc", "1"}, {"jitsb", "1"}};
+    u64 calls[5];
+    int i = 0;
+    for (const auto* keys : {&off, &on, &plain, &fixed, &sb}) {
+        const u32 before = Core::dyncom_stats.svc_fast_tick_jit;
+        CHECK(RunGroup(svc_tick, *keys, 8) == 0);
+        calls[i] = Core::dyncom_stats.svc_fast_tick_jit - before;
+        std::printf("  SVC 0x28 from regions: %llu\n", static_cast<unsigned long long>(calls[i]));
+        i++;
+    }
+    CHECK(calls[0] == 0);
+    for (int k = 1; k < 5; k++)
+        CHECK(calls[k] > 0);
     ApplyConfig(defaults);
 }
 
