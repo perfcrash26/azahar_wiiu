@@ -59,7 +59,7 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_vfp_double = k.On("jitvdbl", true);    // exp5; console A/B 12-20: MH Stories +3.4 %, others flat
     g_dual = k.On("jitdual", true);          // exp5; console A/B 12-20: MH Stories +1.7 %, others flat
     g_vfp_movrr = k.On("jitvmovrr", true);  // exp5; console A/B 12-20: MH Stories +1.7 %, others flat
-    g_svc_tick = k.On("svctick", false);     // exp5: SVC 0x28 GetSystemTick without the HLE call
+    g_svc_tick = k.On("svctick", true);      // exp5; console A/B 12-21 (with markwords): MH Stories +7.3 %
     g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
     // G3: VFP arithmetic straight on the FPU: no operand/result class checks, no inexact flag
     // (normal results identical; sticky flags, flush-to-zero and NaN details may differ)

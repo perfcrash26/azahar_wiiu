@@ -259,8 +259,8 @@ void ApplyDiagKeys(const Common::FeatureKeys& k) {
     // gx2core2: CPU reads skip the GPU-thread wait where the GPU never writes (battery key
     // flushskip=0 turns that off; core/wiiu/pagemarks/write_map.h)
     VideoCore::GpuWriteMap::enabled = k.On("flushskip", true);
-    // markwords (exp5, default off): Mark sets the write map 32 pages at a time, skips what is set
-    VideoCore::GpuWriteMap::mark_words = k.On("markwords", false);
+    // markwords (exp5, default on; console A/B 12-21 with svctick): Mark sets the write map 32 pages at a time, skips what is set
+    VideoCore::GpuWriteMap::mark_words = k.On("markwords", true);
     // Decoded shader interpreter (default on): fastvs=0 turns it off
     Pica::Shader::g_decoded_interpreter = k.On("fastvs", true);
     LOG_INFO(Render, "Decoded shader interpreter {}",

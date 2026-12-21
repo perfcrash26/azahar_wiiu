@@ -120,7 +120,7 @@ inline void WatchMark(PAddr addr, u32 size, const char* why) {
 /// all set already and a span that wouldn't change (MarkTargets marks two 4 MB targets, 2048 pages,
 /// for every queued list). The map left is the same as page at a time; a word with a changed span
 /// is still or'ed (release), so a reader that sees the bit sees the span
-inline bool mark_words = false;
+inline bool mark_words = true;
 inline void MarkWords(PAddr addr, u32 size) {
     ForPages(addr, size, [&](std::atomic<u32>* a, PAddr base, u32 first, u32 last, u64 end) {
         const bool spanned = exact && a == bits;
