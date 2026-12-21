@@ -205,3 +205,114 @@ TEST_CASE("write map: markexact display transfer bytes per pixel", "[gpu][writem
     CHECK(TransferBytesPerPixel((2u << 12) | 8) == 4); // texture-copy mode: generous
     Reset();
 }
+
+// markwords (exp5): Mark sets the map a 32-page word at a time and skips words / spans already set.
+// The map it leaves must equal the per-page path's for any sequence of marks.
+namespace {
+struct Snapshot {
+    std::vector<u32> fcram, vram, span;
+    bool operator==(const Snapshot&) const = default;
+};
+Snapshot Take() {
+    Snapshot s;
+    for (auto& w : bits)
+        s.fcram.push_back(w.load());
+    for (auto& w : vram_bits)
+        s.vram.push_back(w.load());
+    for (auto& w : spans)
+        s.span.push_back(w.load());
+    return s;
+}
+struct MarkOp {
+    PAddr addr;
+    u32 size;
+};
+// Random marks: render-target sized, page-straddling, sub-page, word-edge and region-edge ranges
+std::vector<MarkOp> RandomMarks(u32 seed, u32 count) {
+    u32 x = seed * 2654435761u + 1;
+    const auto next = [&] {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return x;
+    };
+    std::vector<MarkOp> ops;
+    for (u32 i = 0; i < count; i++) {
+        const u32 kind = next() % 8;
+        const bool vram = next() % 3 == 0;
+        const PAddr base = vram ? kVram : kFcram;
+        const u32 span = vram ? VramSize : 0x01000000; // FCRAM: the first 16 MB is enough
+        PAddr addr = base + next() % span;
+        u32 size;
+        switch (kind) {
+        case 0: size = 4u << 20; break;                                  // a render target
+        case 1: size = 400 * 240 * 2; break;                             // a screen buffer
+        case 2: size = 1 + next() % kPage; break;                        // inside a page or two
+        case 3: addr = base + (next() % (span / kPage / 32)) * 32 * kPage; // word start
+                size = (1 + next() % 64) * kPage; break;
+        case 4: addr = base + ((next() % (span / kPage / 32)) * 32 + 31) * kPage + next() % kPage;
+                size = 1 + next() % (3 * kPage); break;                  // across a word edge
+        case 5: addr = base + span - 1 - next() % (2 * kPage); size = 1 + next() % (8 * kPage); break; // region end
+        case 6: size = 0; break;
+        default: size = 1 + next() % (40 * kPage); break;
+        }
+        ops.push_back({addr, size});
+    }
+    return ops;
+}
+Snapshot RunMarks(const std::vector<MarkOp>& ops, bool words, bool exact_on, bool vram_on) {
+    Reset();
+    exact = exact_on;
+    vram_map = vram_on;
+    mark_words = words;
+    for (const auto& op : ops)
+        Mark(op.addr, op.size);
+    Snapshot s = Take();
+    mark_words = false;
+    Reset();
+    return s;
+}
+} // namespace
+
+TEST_CASE("write map: markwords leaves the same map as page-at-a-time marks", "[gpu][writemap][markwords]") {
+    u32 runs = 0;
+    for (u32 seed = 1; seed <= 24; seed++) {
+        const auto ops = RandomMarks(seed, 60);
+        for (u32 mode = 0; mode < 4; mode++) {
+            const bool ex = mode & 1, vr = mode & 2;
+            INFO("seed " << seed << " exact " << ex << " vrammap " << vr);
+            const Snapshot ref = RunMarks(ops, false, ex, vr);
+            const Snapshot got = RunMarks(ops, true, ex, vr);
+            CHECK(got.fcram == ref.fcram);
+            CHECK(got.vram == ref.vram);
+            CHECK(got.span == ref.span);
+            runs++;
+        }
+    }
+    CHECK(runs == 96);
+}
+
+TEST_CASE("write map: markwords directed word edges", "[gpu][writemap][markwords]") {
+    // one page, a whole word, a word and one page each side, the last page of FCRAM
+    const std::vector<MarkOp> ops{{kFcram + 31 * kPage, kPage},       {kFcram + 32 * kPage, 32 * kPage},
+                                  {kFcram + 95 * kPage, 34 * kPage},  {kFcram + FcramSize - kPage, kPage},
+                                  {kFcram + 0x10, 0x20},              {kFcram + 0x800, 3 * kPage},
+                                  {kFcram + 0x800, 3 * kPage}};       // again: already set
+    for (u32 mode = 0; mode < 4; mode++) {
+        const Snapshot ref = RunMarks(ops, false, mode & 1, mode & 2);
+        const Snapshot got = RunMarks(ops, true, mode & 1, mode & 2);
+        CHECK(got == ref);
+    }
+    // and it marks what it should: page 31 through 128, not 30 or 129
+    Reset();
+    mark_words = true;
+    Mark(kFcram + 31 * kPage, kPage);
+    Mark(kFcram + 32 * kPage, 32 * kPage);
+    Mark(kFcram + 95 * kPage, 34 * kPage);
+    CHECK(MayBeWritten(kFcram + 31 * kPage, 4));
+    CHECK(MayBeWritten(kFcram + 128 * kPage + kPage - 4, 4));
+    CHECK_FALSE(MayBeWritten(kFcram + 30 * kPage, 4));
+    CHECK_FALSE(MayBeWritten(kFcram + 129 * kPage, 4));
+    mark_words = false;
+    Reset();
+}

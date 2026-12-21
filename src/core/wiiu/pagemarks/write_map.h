@@ -116,6 +116,49 @@ inline void WatchMark(PAddr addr, u32 size, const char* why) {
     }
 }
 
+/// markwords (exp5): Mark sets the bits a 32-page word at a time and skips a word whose bits are
+/// all set already and a span that wouldn't change (MarkTargets marks two 4 MB targets, 2048 pages,
+/// for every queued list). The map left is the same as page at a time; a word with a changed span
+/// is still or'ed (release), so a reader that sees the bit sees the span
+inline bool mark_words = false;
+inline void MarkWords(PAddr addr, u32 size) {
+    ForPages(addr, size, [&](std::atomic<u32>* a, PAddr base, u32 first, u32 last, u64 end) {
+        const bool spanned = exact && a == bits;
+        for (u32 p = first; p <= last;) {
+            const u32 w = p / 32;
+            const u32 stop = std::min(last, w * 32 + 31);
+            bool span_changed = false;
+            if (spanned) {
+                for (u32 q = p; q <= stop; q++) {
+                    const u32 s = PageSpan(addr, end, base, q);
+                    u32 old = spans[q].load(std::memory_order_relaxed);
+                    if (s == (PageSize << 16)) {
+                        if (old != FullSpan) {
+                            spans[q].store(FullSpan, std::memory_order_relaxed);
+                            span_changed = true;
+                        }
+                        continue;
+                    }
+                    for (;;) {
+                        const u32 merged = MergeSpan(old, s);
+                        if (merged == old)
+                            break;
+                        if (spans[q].compare_exchange_weak(old, merged, std::memory_order_relaxed)) {
+                            span_changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            const u32 n = stop - p + 1;
+            const u32 mask = (n == 32 ? ~0u : ((1u << n) - 1)) << (p % 32);
+            if (span_changed || (a[w].load(std::memory_order_relaxed) & mask) != mask)
+                a[w].fetch_or(mask, std::memory_order_release);
+            p = stop + 1;
+        }
+    });
+}
+
 /// Marks a physical range the GPU may write (other memory needs no mark). markexact: the FCRAM
 /// span first, then the bit (release), so a reader that sees the bit sees the span
 inline void Mark(PAddr addr, u32 size, const char* why = "?") {
@@ -123,6 +166,10 @@ inline void Mark(PAddr addr, u32 size, const char* why = "?") {
         return;
     if (mark_watch) [[unlikely]]
         WatchMark(addr, size, why);
+    if (mark_words) {
+        MarkWords(addr, size);
+        return;
+    }
     ForPages(addr, size, [&](std::atomic<u32>* a, PAddr base, u32 first, u32 last, u64 end) {
         const bool spanned = exact && a == bits;
         for (u32 p = first; p <= last; p++) {
