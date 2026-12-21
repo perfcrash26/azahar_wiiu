@@ -1783,15 +1783,18 @@ DISPATCH: {
                     ArmJitPPC::DispStat(cpu->Reg[15], 0, false);
                     ArmJitPPC::DispRegionEnter(num_instrs);
                 }
+                // jitsvc only (key off: nothing added to the region run)
+                const bool svc_in = ArmJitPPC::g_jit_svc;
                 const s64 base = static_cast<s64>(num_instrs);
-                cpu->jit_tick_base = base;
+                if (svc_in) [[unlikely]]
+                    cpu->jit_tick_base = base;
                 const u32 t0 = ArmJitPPC::Tick();
                 const u32 ran = region->code(cpu, budget);
                 const u32 dt = ArmJitPPC::Tick() - t0;
                 ArmJitPPC::g_stats.region_ticks += dt;
                 if (trace)
                     ArmJitPPC::TraceRun(cpu->Reg[15], nullptr, static_cast<int>(ran));
-                if (cpu->jit_tick_base != base) [[unlikely]] {
+                if (svc_in && cpu->jit_tick_base != base) [[unlikely]] {
                     // jitsvc: an SVC 0x28 in the run charged the timer (JitSvcTick); as after
                     // SWI_INST, the budget shrinks by what was charged and the count restarts
                     cpu->NumInstrsToExecute -= static_cast<u64>(base - cpu->jit_tick_base);

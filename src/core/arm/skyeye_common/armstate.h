@@ -303,10 +303,6 @@ public:
     ArmJitPPC::Jit* jit = nullptr;
     // JitRunOne: 1 + the translation-buffer offset of the one instruction to run, or 0
     u32 jit_single = 0;
-    // jitsvc: dyncom's instruction count when the running region chain was entered; JitSvcTick charges
-    // the timer from it and leaves minus the instructions run so far (the count restarts at an SWI)
-    s64 jit_tick_base = 0;
-
     // Direct-mapped front for instruction_cache, looked up at every block dispatch (the
     // unordered_map's bucket modulo is a slow divide on the Wii U's PPC 750). An entry counts
     // only when its epoch matches; InvalidateBlockLookup() must follow every change to
@@ -339,6 +335,14 @@ private:
     bool exclusive_state;
     u32 exclusive_address = 0; // as given to LDREX
     u64 exclusive_value = 0;   // what LDREX read
+
+public:
+    // jitsvc: dyncom's instruction count when the running region chain was entered; JitSvcTick charges
+    // the timer from it and leaves minus the instructions run so far (the count restarts at an SWI). At
+    // the end so the fields read at every dispatch keep their offsets (audit 12-21)
+    s64 jit_tick_base = 0;
+
+private:
 
 #ifdef ENABLE_GDBSTUB
     GDBStub::BreakpointAddress last_bkpt{};
