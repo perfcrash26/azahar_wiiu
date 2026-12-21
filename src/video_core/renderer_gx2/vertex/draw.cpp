@@ -383,6 +383,17 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
              fetch_shaders, c.inplace_arrays, c.repacked_arrays, c.repacked_bytes, Pica::not_accelerated,
              Pica::not_accelerated_vertices, c.cpu_gs, c.cpu_lighting, c.cpu_shadow, c.pair_cpu);
     c.draws = c.vertices = c.fallbacks = c.pending = c.too_large = c.gathered = c.addr_cpu = c.nest_cpu = c.pred_cpu = 0;
+    {
+        const auto& r = Pica::cpu_draw_reason;
+        const auto& t = Pica::cpu_draw_topology;
+        if (Pica::not_accelerated)
+            LOG_INFO(Render, "HWVS CPU draw reasons: gs {} hwshader-off {} assembler-not-empty {} list-count {} other {}; topology list {} strip {} fan {} shader {}",
+                     r[1], r[2], r[3], r[4], r[0], t[0], t[1], t[2], t[3]);
+        for (auto& v : Pica::cpu_draw_reason)
+            v = 0;
+        for (auto& v : Pica::cpu_draw_topology)
+            v = 0;
+    }
     Pica::not_accelerated = Pica::not_accelerated_vertices = 0;
     c.cpu_gs = c.cpu_lighting = c.cpu_shadow = c.pair_cpu = 0;
     c.inplace_arrays = c.repacked_arrays = c.repacked_bytes = 0;

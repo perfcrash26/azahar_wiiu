@@ -1148,11 +1148,14 @@ void PicaCore::DrawArrays(bool is_indexed) {
         debug_context->OnEvent(DebugContext::Event::IncomingPrimitiveBatch, nullptr);
     }
 
-    const bool accelerate_draw = [this] {
+    u32 cpu_reason = 0; // Wii U diag (HWVS line): why the CPU path, see PicaDiag::DrawPath
+    const bool accelerate_draw = [this, &cpu_reason] {
         // Geometry shaders cannot be accelerated due to register preservation.
         if (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
+            cpu_reason = 1;
             return false;
         }
+        cpu_reason = !Settings::values.use_hw_shader ? 2 : !primitive_assembler.IsEmpty() ? 3 : 0;
 
         // TODO (wwylele): for Strip/Fan topology, if the primitive assember is not restarted
         // after this draw call, the buffered vertex from this draw should "leak" to the next
@@ -1166,6 +1169,8 @@ void PicaCore::DrawArrays(bool is_indexed) {
         if (topology == PipelineRegs::TriangleTopology::Shader ||
             topology == PipelineRegs::TriangleTopology::List) {
             accelerate_draw = accelerate_draw && (regs.internal.pipeline.num_vertices % 3) == 0;
+            if (!cpu_reason && (regs.internal.pipeline.num_vertices % 3) != 0)
+                cpu_reason = 4;
         }
         return accelerate_draw;
     }();
@@ -1179,7 +1184,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
     WiiUMeas::Draw(skip);
     if (skip)
         return;
-    PicaDiag::DrawPath(regs.internal, accelerate_draw); // Wii U diag: HWVS line
+    PicaDiag::DrawPath(regs.internal, accelerate_draw, cpu_reason); // Wii U diag: HWVS line
 
     // Attempt to use hardware vertex shaders if possible.
     if (accelerate_draw) {

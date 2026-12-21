@@ -25,6 +25,10 @@ void SetListRep(bool on);
 
 // Debug (GX2 HWVS line): draws the PICA side kept off the hardware vertex path, and their vertices
 extern u64 not_accelerated, not_accelerated_vertices;
+/// Why a draw took the CPU vertex path (diag, HWVS line): 1 geometry shader, 2 hardware shaders off,
+/// 3 primitive assembler not empty, 4 list count not a multiple of 3, 5 AccelerateDrawBatch refused;
+/// and the topology of CPU draws (0 list, 1 strip, 2 fan, 3 shader)
+extern u64 cpu_draw_reason[6], cpu_draw_topology[4];
 
 namespace PicaDiag {
 
@@ -47,10 +51,12 @@ private:
 void ListBegin(PicaCore& pica, Memory::MemorySystem& memory, PAddr addr, const u32* words,
                u32 count, bool jump);
 /// A drawn (not frameskipped) draw: the HWVS line's CPU-shaded draws
-inline void DrawPath(const RegsInternal& regs, bool accelerate) {
+inline void DrawPath(const RegsInternal& regs, bool accelerate, u32 reason = 0) {
     if (!accelerate) {
         not_accelerated++;
         not_accelerated_vertices += regs.pipeline.num_vertices;
+        cpu_draw_reason[reason < 6 ? reason : 0]++;
+        cpu_draw_topology[static_cast<u32>(regs.pipeline.triangle_topology.Value()) & 3]++;
     }
 }
 

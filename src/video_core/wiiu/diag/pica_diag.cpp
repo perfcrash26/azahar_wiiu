@@ -12,6 +12,7 @@
 namespace Pica {
 
 u64 not_accelerated = 0, not_accelerated_vertices = 0;
+u64 cpu_draw_reason[6] = {}, cpu_draw_topology[4] = {};
 
 namespace {
 
