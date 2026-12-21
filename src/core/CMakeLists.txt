@@ -231,6 +231,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/kernel/shared_page.h
     hle/kernel/svc.cpp
     hle/kernel/svc.h
+    hle/kernel/svc_fast.h
     hle/kernel/svc_wrapper.h
     hle/kernel/thread.cpp
     hle/kernel/thread.h

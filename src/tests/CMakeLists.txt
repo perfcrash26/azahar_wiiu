@@ -5,6 +5,7 @@ add_executable(tests
     core/core_timing.cpp
     core/file_sys/path_parser.cpp
     core/hle/kernel/hle_ipc.cpp
+    core/hle/kernel/svc_fast.cpp
     core/memory/memory.cpp
     core/memory/vm_manager.cpp
     core/arm/jit_ppc_diff.cpp

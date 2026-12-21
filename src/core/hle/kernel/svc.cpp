@@ -44,6 +44,7 @@
 #include "core/hle/kernel/thread.h"
 #include "core/hle/kernel/timer.h"
 #include "core/hle/kernel/vm_manager.h"
+#include "core/hle/kernel/svc_fast.h"
 #include "core/hle/kernel/wait_object.h"
 #include "core/hle/result.h"
 #include "core/hle/service/plgldr/plgldr.h"
@@ -417,6 +418,7 @@ private:
     Memory::MemorySystem& memory;
 
     friend class SVCWrapper<SVC>;
+    friend u32 SvcCycles(u32 id);
 
     // ARM interfaces
 
@@ -2436,6 +2438,10 @@ const SVC::FunctionDef* SVC::GetSVCInfo(u32 func_num) {
         return nullptr;
     }
     return &SVC_Table[func_num];
+}
+
+u32 SvcCycles(u32 id) {
+    return id < SVC::SVC_Table.size() ? SVC::SVC_Table[id].cycles : 0;
 }
 
 MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));

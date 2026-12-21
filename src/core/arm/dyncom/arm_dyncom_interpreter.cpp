@@ -35,6 +35,7 @@
 #include "core/gdbstub/gdbstub.h"
 #endif
 #include "core/hle/kernel/svc.h"
+#include "core/hle/kernel/svc_fast.h"
 #include "core/memory.h"
 
 #define RM BITS(sht_oper, 0, 3)
@@ -4024,7 +4025,12 @@ SWI_INST: {
         cpu->NumInstrsToExecute =
             num_instrs >= cpu->NumInstrsToExecute ? 0 : cpu->NumInstrsToExecute - num_instrs;
         num_instrs = 0;
-        {
+        if (ArmJitPPC::g_svc_tick && (inst_cream->num & 0xFFFF) == 0x28) {
+            // svctick: GetSystemTick as the HLE path leaves it (svc_fast.h), without the call
+            Kernel::FastGetSystemTick(cpu->system.GetRunningCore().GetTimer(),
+                                      [cpu](u32 r, u32 v) { cpu->Reg[r] = v; });
+            Core::dyncom_stats.svc_fast_tick++;
+        } else {
             // ARM time = loop time minus SVCs (HLE services, GPU commands, rasterizer)
             const auto svc_start = std::chrono::steady_clock::now();
             if (ArmJitPPC::g_thread_time) [[unlikely]]

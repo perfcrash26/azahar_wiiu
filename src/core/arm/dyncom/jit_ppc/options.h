@@ -66,6 +66,9 @@ extern bool g_vfp_double;
 extern bool g_dual;
 /// jitvmovrr (exp5, default on): VMOV between two core registers and a double / two singles compiled; off: handed back
 extern bool g_vfp_movrr;
+/// svctick (exp5, default off): SVC 0x28 GetSystemTick answered in the interpreter's SWI (timer charge + r0/r1
+/// as the HLE path) without SVCContext, the kernel lock and the host clock reads; off: the HLE call
+extern bool g_svc_tick;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them
 extern std::string g_dump;
 
