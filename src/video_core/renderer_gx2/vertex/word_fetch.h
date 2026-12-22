@@ -70,6 +70,19 @@ struct Stream {
     bool swapped;         // gx2_s16swap: a byte-swapped 16-bit stream (always repacked)
 };
 
+/// A word-fetched stream's GX2 fields
+struct Fetch {
+    std::uint32_t offset; // the aligned word
+    std::uint32_t format; // 8_8_8_8 with the stream's flags
+    std::uint32_t mask;   // destination selects
+};
+
+/// The fields of a stream the plan word-fetches (For(...).ok), from its destination selects
+constexpr Fetch Rewrite(const Stream& s, std::uint32_t mask) {
+    const Select sel = For(s.format, s.bytes, s.offset);
+    return {sel.offset, WideFormat(s.format), Mask(mask, s.bytes, sel.first)};
+}
+
 /// A loader's plan: repack (as before), or not; word = the streams (bits) fetched by word
 struct Plan {
     bool repack = false;

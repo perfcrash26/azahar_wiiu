@@ -7,6 +7,7 @@
 // Latte's alignment), the default attributes, and the fetch shader for the stream layout.
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <gx2/draw.h>
 #include <gx2/mem.h>
@@ -237,13 +238,15 @@ inline void RasterizerGX2::PlanWordFetch(HwDraw& d, LoaderLayout& l, u32 byte_co
         if (!(plan.word & (1u << i)))
             continue;
         GX2AttribStream& s = d.streams[l.first_stream + i];
-        const auto sel = WordFetch::For(in[i].format, in[i].bytes, in[i].offset);
-        s.offset = sel.offset;
-        s.format = static_cast<GX2AttribFormat>(WordFetch::WideFormat(in[i].format));
-        s.mask = WordFetch::Mask(s.mask, in[i].bytes, sel.first);
-        g_count.word_streams++;
+        const WordFetch::Fetch f = WordFetch::Rewrite(in[i], s.mask);
+        s.offset = f.offset;
+        s.format = static_cast<GX2AttribFormat>(f.format);
+        s.mask = f.mask;
     }
-    g_count.word_arrays++;
+    if constexpr (Vertex::kLogCounts) {
+        g_count.word_streams += static_cast<u32>(std::popcount(plan.word));
+        g_count.word_arrays++;
+    }
 }
 
 inline bool RasterizerGX2::BindLoaderArray(HwDraw& d, const Pipeline& pipeline, u32 li, bool place) {

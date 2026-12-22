@@ -277,6 +277,12 @@ void FetchNew(Fetcher& f, const Layout& l, const u8* vtx, const Plan& plan, Muta
             if (m == MDropInteger)
                 fmt &= ~FlagInteger;
             mask = Mask(l.mask[i], m == MOneLane ? 1 : s.bytes, first);
+            // MNone: arrays.cpp's step (Rewrite) gives the same fields
+            if (m == MNone && sel.ok) {
+                const GX2::WordFetch::Fetch w = Rewrite(s, l.mask[i]);
+                if (w.offset != off || w.format != fmt || w.mask != mask)
+                    f.illegal++;
+            }
         }
         out[i] = f.Fetch(vtx, l.stride, fmt, off, mask);
     }
@@ -370,6 +376,11 @@ TEST_CASE("gx2 word fetch: NSMB2 layouts and edge cases", "[gx2][wordfetch]") {
     CHECK(WideFormat(u2) == (FlagInteger | Type8_8_8_8));
     CHECK(Mask(AttribMasksInt[2], 2, 2) == 0x02030404u); // x = z, y = w, z = 0, w = 0 (shader w = 1)
     CHECK(Mask(AttribMasks[2], 2, 2) == 0x02030405u);
+    // the stream as arrays.cpp rewrites it (Rewrite)
+    const GX2::WordFetch::Fetch w = Rewrite(ns.s[5], ns.mask[5]);
+    CHECK(w.offset == 36);
+    CHECK(w.format == (FlagInteger | Type8_8_8_8));
+    CHECK(w.mask == 0x02030404u);
     // vtxwordfetch=0: today's plan (repack)
     const Plan p0 = PlanLoader(ns.stride, false, ns.s, ns.n, true, false, false);
     CHECK(p0.repack);

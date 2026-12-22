@@ -84,6 +84,14 @@ struct Stats {
 };
 extern Stats g_stats;
 
+/// Counts and timings that only feed log lines added since Exp5 (gsgpu, vtxwordfetch): compiled out
+/// of the Exp release build (CITRA_WIIU_RELEASE), whose log lines are compiled out too
+#ifdef CITRA_WIIU_RELEASE
+constexpr bool kLogCounts = false;
+#else
+constexpr bool kLogCounts = true;
+#endif
+
 /// The VSPATH line (with SHSTAT), when anything changed since the last one
 void LogStats();
 

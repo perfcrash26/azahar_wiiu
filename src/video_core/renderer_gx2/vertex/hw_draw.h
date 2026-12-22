@@ -40,7 +40,7 @@ struct HwOptions {
     // bytes and shorts tightly (NSMB2's bone indices and weights: the intro's Koopalings fell apart
     // on the console), so such loaders get a repacked copy with every attribute 4-byte aligned
     bool vertex_align = true;
-    // vtxwordfetch (default 1 via keys.cpp): with vtxalign, an unaligned byte attribute whose bytes lie in one
+    // vtxwordfetch (default 1, keys.cpp): with vtxalign, an unaligned byte attribute whose bytes lie in one
     // aligned word is fetched as 8_8_8_8 from that word (the mask selects its bytes), so the
     // loader needs no repack (NSMB2 u2@38) and I4 can place it (vertex/word_fetch.h)
     bool word_fetch = false;
@@ -82,8 +82,9 @@ struct HwCounters {
     u64 cpu_gs, cpu_lighting, cpu_shadow; // why draws stay on the CPU
     u64 addr_cpu, nest_cpu, pred_cpu, pair_cpu;
     u64 repacked_arrays, repacked_bytes, inplace_arrays; // repacked: copies made (once per array)
-    u64 word_arrays, word_streams; // vtxwordfetch: loader plans with word-fetched streams
     u64 vip_draws, vip_fallbacks, vip_idx_placed, vip_gather_saved;
+    // Counted only with kLogCounts (vertex_path.h):
+    u64 word_arrays, word_streams; // vtxwordfetch: loader plans with word-fetched streams
     // gsgpu: geometry-shader draws on the GPU (and their points), and why the others stayed on the
     // CPU (by GsGpu::Reason; also counted in cpu_gs)
     u64 gs_gpu, gs_points;
@@ -95,8 +96,10 @@ extern HwCounters g_count;
 /// so depthpair does not record that geometry (route.cpp)
 extern bool g_pipeline_pending;
 
-/// The HWVS (and VTXIP, LUTRING) lines, every 2 s (draw.cpp)
+/// The HWVS (and VTXIP, VTXWF, LUTRING) lines, every 2 s (draw.cpp)
 void LogSummaryEvery2s(std::size_t fetch_shaders);
+/// Its HWVS gs line (gsgpu, gs_draw.cpp)
+void LogGsCounts();
 
 } // namespace GX2::Vertex
 
