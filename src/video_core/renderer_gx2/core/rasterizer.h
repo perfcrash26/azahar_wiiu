@@ -36,6 +36,10 @@ class CustomTexManager;
 class RendererBase;
 } // namespace VideoCore
 
+namespace GX2::VsDirect {
+struct GsShader;
+}
+
 namespace GX2 {
 
 /// Per-frame stream buffer for vertices and uniform blocks
@@ -171,6 +175,8 @@ private:
     enum class HwPrep { Draw, Nothing, TooLarge };
     bool HwProgramOnCpu(const Pipeline& compiled, Pica::ShaderSetup& setup, u64 vs_hash);
     HwPrep PrepareHwDraw(HwDraw& d);
+    bool ReadDrawRange(HwDraw& d);
+    HwPrep CheckCopySize(const HwDraw& d);
     void PlanCopies(HwDraw& d);
     void PlanGather(HwDraw& d);
     static const std::vector<u32>& GatherCompact();
@@ -186,7 +192,7 @@ private:
     void BindArrayWhereItIs(HwDraw& d, const LoaderLayout& l, u8* in_place, u32 byte_count);
     void CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count);
     void CopyArray(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count);
-    void BindDefaultAttributes(HwDraw& d, const Pipeline& pipeline);
+    void BindDefaultAttributes(HwDraw& d, const Pipeline& pipeline, bool instanced = false);
     void BindFetchShader(const HwDraw& d);
     void UploadPicaUniforms(const Pipeline& pipeline);
     void ConvertPicaUniforms(const Pica::ShaderSetup& setup);
@@ -197,8 +203,9 @@ private:
     // gsgpu (vertex/gs_draw.cpp, same translation unit as the hardware-vertex draw)
     bool DrawGsOnGpu(bool is_indexed);
     HwPrep PrepareGsDraw(HwDraw& d);
-    void BindGsDefaultAttributes(HwDraw& d, const Pipeline& pipeline);
+    void BindGsVertices(HwDraw& d, const Pipeline& pipeline);
     void UploadGsUniforms();
+    void IssueGsDraw(const VsDirect::GsShader& pair, u32 instances);
     static void FindPipelineLocations(Pipeline& pipeline);
     static std::span<const VertexAttrib> PipelineAttribs();
     void ApplyDrawState(const Framebuffer& framebuffer);

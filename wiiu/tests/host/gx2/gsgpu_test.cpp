@@ -7,6 +7,7 @@
 // refusals pass through), the program key, the per-instance vertex list, the gs_pica_data block and
 // the GS state left as the CPU path leaves it. The compiler's GS execution tests are in gxlab
 // (i9test G1-G5, branch citra-b2gs).
+#include <array>
 #include <bit>
 #include <cstring>
 #include <fstream>
@@ -190,6 +191,18 @@ TEST_CASE("gsgpu route: the MHST registers take the GPU path; each rule gives it
     CHECK(Route(m, true, false) == Reason::NotPoint);
     for (u32 k = 0; k < static_cast<u32>(Reason::Count); k++)
         CHECK(std::string(GX2::GsGpu::Name(static_cast<Reason>(k))) != "?");
+}
+
+TEST_CASE("gsgpu reasons: the HWVS gs line's tail names each counted reason, in enum order", "[gx2][gsgpu]") {
+    std::array<u64, 16> counts{};
+    u64 total = 99;
+    CHECK(GX2::GsGpu::CpuReasons(counts.data(), total).empty());
+    CHECK(total == 0);
+    counts[static_cast<u32>(Reason::NotCovered)] = 5;
+    counts[static_cast<u32>(Reason::Topology)] = 2;
+    counts[static_cast<u32>(Reason::Count)] = 7; // past Count: not a reason, not counted
+    CHECK(GX2::GsGpu::CpuReasons(counts.data(), total) == ", topology 2, not covered 5");
+    CHECK(total == 7);
 }
 
 TEST_CASE("gsgpu compile: the MHST pair from Azahar's registers is covered (4 corners, 0 1 2 1 3 2)", "[gx2][gsgpu]") {

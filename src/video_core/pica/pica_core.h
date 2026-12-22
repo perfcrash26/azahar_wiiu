@@ -124,7 +124,7 @@ private:
     }
 };
 
-/// Wii U gsgpu (default off, renderer_gx2 keys.cpp): geometry-shader draws first ask the rasterizer
+/// Wii U gsgpu (default on, renderer_gx2 keys.cpp): geometry-shader draws first ask the rasterizer
 /// to draw them on the GPU (RasterizerInterface::AccelerateGsDraw); off = only this flag is tested
 extern bool g_gs_gpu;
 

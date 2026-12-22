@@ -4,7 +4,7 @@
 
 #pragma once
 
-// gsgpu (B3, default 0): geometry-shader draws on the GPU (design notes not
+// gsgpu (default 1, keys.cpp): geometry-shader draws on the GPU (design notes not
 // included). The PICA VS and a straight-line point-mode GS compile into one
 // GX2 vertex shader (r700/picavs.h CompileGs), drawn instanced: one instance per point, the vertex id
 // is the corner (the EMIT whose outputs it takes), the index list is the compiler's GsTopology.
@@ -26,6 +26,7 @@
 // - The primitive assembler: Shader topology, each prim emit sends three vertices, so an empty
 //   assembler (required) stays empty, its winding flag cleared.
 
+#include <string>
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/renderer_gx2/vertex/gx2_direct/r700/picavs.h"
@@ -58,7 +59,10 @@ enum class Reason : u8 {
     NoData,     // no vertex data, or too large
     Count
 };
+/// Log lines only (not in the Exp release build): a reason's name, and the HWVS gs line's tail for
+/// counts by reason (Count entries): ", <name> <n>" for each one counted; total = their sum
 const char* Name(Reason why);
+std::string CpuReasons(const u64* counts, u64& total);
 
 /// The register rule: Gpu when this GS draw may take the GPU path (the compiler decides the rest)
 Reason Route(const Pica::RegsInternal& regs, bool on, bool assembler_empty);

@@ -15,7 +15,6 @@
 #include <coreinit/time.h>
 #include <gx2/draw.h>
 #include <gx2/mem.h>
-#include <fmt/format.h>
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/wiiu_perf.h"
@@ -24,7 +23,6 @@
 #include "video_core/renderer_gx2/diag/draw_counters.h"
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
-#include "video_core/renderer_gx2/vertex/gx2_direct/gs_route.h"
 #include "video_core/renderer_gx2/vertex/hw_draw.h"
 #include "video_core/renderer_gx2/vertex/hw_options.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
@@ -193,9 +191,17 @@ bool RasterizerGX2::DrawHardwareVertices(bool is_indexed) {
 }
 
 inline RasterizerGX2::HwPrep RasterizerGX2::PrepareHwDraw(HwDraw& d) {
+    if (!ReadDrawRange(d))
+        return HwPrep::Nothing;
+    PlanCopies(d);
+    return CheckCopySize(d);
+}
+
+inline bool RasterizerGX2::ReadDrawRange(HwDraw& d) {
+    // The vertex range, the vertex count and the guest's indices (false: nothing to draw)
     const auto info = AnalyzeVertexArray(d.is_indexed);
     if (info.Invalid())
-        return HwPrep::Nothing;
+        return false;
     d.index_min = info.vs_input_index_min;
     d.index_max = info.vs_input_index_max;
     d.input_size = info.vs_input_size;
@@ -206,7 +212,10 @@ inline RasterizerGX2::HwPrep RasterizerGX2::PrepareHwDraw(HwDraw& d) {
     d.index_source = d.is_indexed ? memory.GetPhysicalPointer(d.base_address + regs.pipeline.index_array.offset,
                                                               d.count * (d.index_u16 ? 2 : 1))
                                   : nullptr;
-    PlanCopies(d);
+    return true;
+}
+
+inline RasterizerGX2::HwPrep RasterizerGX2::CheckCopySize(const HwDraw& d) {
     const u64 input_size = static_cast<u64>(d.input_size) * d.copied / d.vertex_count;
     // Draws spanning over 1 MB stay on the CPU. (Before the big-endian index fix in
     // AnalyzeVertexArray, MK7's and NSMB2's skinned models looked like this; their real spans are
@@ -385,21 +394,7 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
              fetch_shaders, c.inplace_arrays, c.repacked_arrays, c.repacked_bytes, Pica::not_accelerated,
              Pica::not_accelerated_vertices, c.cpu_gs, c.cpu_lighting, c.cpu_shadow, c.pair_cpu);
     c.draws = c.vertices = c.fallbacks = c.pending = c.too_large = c.gathered = c.addr_cpu = c.nest_cpu = c.pred_cpu = 0;
-    {
-        // gsgpu: geometry-shader draws on the GPU and the reasons of those left on the CPU
-        std::string why;
-        u64 cpu = 0;
-        for (u32 k = 0; k < static_cast<u32>(GsGpu::Reason::Count); k++) {
-            if (c.gs_cpu[k])
-                why += fmt::format(", {} {}", GsGpu::Name(static_cast<GsGpu::Reason>(k)), c.gs_cpu[k]);
-            cpu += c.gs_cpu[k];
-        }
-        if (c.gs_gpu || cpu)
-            LOG_INFO(Render, "HWVS gs: gpu draws {} ({} points), cpu draws {}{}", c.gs_gpu,
-                     c.gs_points, cpu, why);
-        c.gs_gpu = c.gs_points = 0;
-        c.gs_cpu.fill(0);
-    }
+    LogGsCounts(); // HWVS gs (gs_draw.cpp)
     {
         const auto& r = Pica::cpu_draw_reason;
         const auto& t = Pica::cpu_draw_topology;

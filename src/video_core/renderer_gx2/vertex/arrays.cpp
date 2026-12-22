@@ -368,8 +368,10 @@ inline void RasterizerGX2::CopyArray(HwDraw& d, const LoaderLayout& l, u32 data_
     GX2SetAttribBuffer(d.buffer_index, l.data_size + 16, byte_count, data);
 }
 
-inline void RasterizerGX2::BindDefaultAttributes(HwDraw& d, const Pipeline& pipeline) {
-    // Default (constant) attributes for the inputs no loader fills: one per-instance float4 each
+inline void RasterizerGX2::BindDefaultAttributes(HwDraw& d, const Pipeline& pipeline, bool instanced) {
+    // Default (constant) attributes for the inputs no loader fills: one float4 each, the same for
+    // every vertex: per instance (a draw is one instance), or for instanced draws (gsgpu) per
+    // vertex with stride 0
     const auto& attributes = regs.pipeline.vertex_attributes;
     constexpr u32 default_buffer = 15;
     std::array<float, 64> defaults{};
@@ -393,8 +395,8 @@ inline void RasterizerGX2::BindDefaultAttributes(HwDraw& d, const Pipeline& pipe
         stream.buffer = default_buffer;
         stream.offset = default_count * 16;
         stream.format = GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32;
-        stream.type = GX2_ATTRIB_INDEX_PER_INSTANCE;
-        stream.aluDivisor = 1;
+        stream.type = instanced ? GX2_ATTRIB_INDEX_PER_VERTEX : GX2_ATTRIB_INDEX_PER_INSTANCE;
+        stream.aluDivisor = instanced ? 0 : 1;
         stream.mask = Vertex::AttribMasks[4];
         stream.endianSwap = GX2_ENDIAN_SWAP_DEFAULT;
         default_count++;
@@ -405,7 +407,7 @@ inline void RasterizerGX2::BindDefaultAttributes(HwDraw& d, const Pipeline& pipe
     u8* data = this->stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT);
     std::memcpy(data, defaults.data(), size);
     StreamBuffer::Commit(data, size, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
-    GX2SetAttribBuffer(default_buffer, size, 16, data);
+    GX2SetAttribBuffer(default_buffer, size, instanced ? 0 : 16, data);
 }
 
 inline void RasterizerGX2::BindFetchShader(const HwDraw& d) {

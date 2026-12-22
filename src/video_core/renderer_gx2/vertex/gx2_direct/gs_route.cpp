@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <fmt/format.h>
 #include "common/hash.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/pica/shader_setup.h"
@@ -17,6 +18,7 @@ namespace GX2::GsGpu {
 
 using Pica::PipelineRegs;
 
+#ifndef CITRA_WIIU_RELEASE // log lines only (compiled out of the Exp release build)
 const char* Name(Reason why) {
     static constexpr const char* names[] = {
         "gpu",        "off",      "not point mode", "topology",   "vs outputs",
@@ -26,6 +28,18 @@ const char* Name(Reason why) {
     const auto i = static_cast<std::size_t>(why);
     return i < std::size(names) ? names[i] : "?";
 }
+
+std::string CpuReasons(const u64* counts, u64& total) {
+    std::string why;
+    total = 0;
+    for (u32 k = 0; k < static_cast<u32>(Reason::Count); k++) {
+        if (counts[k])
+            why += fmt::format(", {} {}", Name(static_cast<Reason>(k)), counts[k]);
+        total += counts[k];
+    }
+    return why;
+}
+#endif
 
 Reason Route(const Pica::RegsInternal& regs, bool on, bool assembler_empty) {
     if (!on)
@@ -47,10 +61,11 @@ Reason Route(const Pica::RegsInternal& regs, bool on, bool assembler_empty) {
     return Reason::Gpu;
 }
 
-void FillInputs(const Pica::RegsInternal& regs, const Pica::ShaderSetup& vs,
-                const Pica::ShaderSetup& gs, const u8 load_flags[16], bool sanitize_mul,
-                i9::VsInput& vin, i9::GsInput& gin) {
-    // The VS as VsDirect compiles it, outputs in output-mask order (ShaderUnit::WriteOutput)
+namespace {
+
+// The VS as VsDirect compiles it, outputs in output-mask order (ShaderUnit::WriteOutput)
+void FillVsInput(const Pica::RegsInternal& regs, const Pica::ShaderSetup& vs, const u8 load_flags[16],
+                 bool sanitize_mul, i9::VsInput& vin) {
     vin = i9::VsInput{};
     vin.code = vs.GetProgramCode().data();
     vin.codeWords = static_cast<u32>(vs.GetProgramCode().size());
@@ -66,19 +81,10 @@ void FillInputs(const Pica::RegsInternal& regs, const Pica::ShaderSetup& vs,
     std::memset(vin.semAttr, 255, sizeof(vin.semAttr)); // the GS's are used
     std::memset(vin.semComp, 0, sizeof(vin.semComp));
     vin.sanitizeMul = sanitize_mul;
+}
 
-    // The GS: inputs by the GS unit's attribute map (GeometryPipeline_Point -> ShaderUnit::LoadInput),
-    // outputs by its output mask (GeometryEmitter::Emit), semantics of the rasterizer's attributes
-    gin = i9::GsInput{};
-    gin.code = gs.GetProgramCode().data();
-    gin.codeWords = static_cast<u32>(gs.GetProgramCode().size());
-    gin.swizzle = gs.GetSwizzleData().data();
-    gin.swizzleWords = static_cast<u32>(gs.GetSwizzleData().size());
-    gin.mainOffset = regs.gs.main_offset;
-    gin.numInputs = static_cast<u8>(regs.gs.max_input_attribute_index + 1);
-    for (u32 a = 0; a < 16; a++)
-        gin.inputMap[a] = static_cast<u8>(regs.gs.GetRegisterForAttribute(a));
-    gin.outputMask = static_cast<u16>(regs.gs.output_mask);
+// The rasterizer's attribute semantics (vs_output_attributes: 4 per output, up to 7 outputs)
+void FillGsSemantics(const Pica::RegsInternal& regs, i9::GsInput& gin) {
     std::memset(gin.semAttr, 255, sizeof(gin.semAttr));
     std::memset(gin.semComp, 0, sizeof(gin.semComp));
     const u32 total = std::min<u32>(regs.rasterizer.vs_output_total, 7);
@@ -92,7 +98,32 @@ void FillInputs(const Pica::RegsInternal& regs, const Pica::ShaderSetup& vs,
             }
         }
     }
+}
+
+// The GS: inputs by the GS unit's attribute map (GeometryPipeline_Point -> ShaderUnit::LoadInput),
+// outputs by its output mask (GeometryEmitter::Emit), semantics of the rasterizer's attributes
+void FillGsInput(const Pica::RegsInternal& regs, const Pica::ShaderSetup& gs, i9::GsInput& gin) {
+    gin = i9::GsInput{};
+    gin.code = gs.GetProgramCode().data();
+    gin.codeWords = static_cast<u32>(gs.GetProgramCode().size());
+    gin.swizzle = gs.GetSwizzleData().data();
+    gin.swizzleWords = static_cast<u32>(gs.GetSwizzleData().size());
+    gin.mainOffset = regs.gs.main_offset;
+    gin.numInputs = static_cast<u8>(regs.gs.max_input_attribute_index + 1);
+    for (u32 a = 0; a < 16; a++)
+        gin.inputMap[a] = static_cast<u8>(regs.gs.GetRegisterForAttribute(a));
+    gin.outputMask = static_cast<u16>(regs.gs.output_mask);
+    FillGsSemantics(regs, gin);
     gin.pointMode = regs.pipeline.gs_config.mode == PipelineRegs::GSMode::Point;
+}
+
+} // namespace
+
+void FillInputs(const Pica::RegsInternal& regs, const Pica::ShaderSetup& vs,
+                const Pica::ShaderSetup& gs, const u8 load_flags[16], bool sanitize_mul,
+                i9::VsInput& vin, i9::GsInput& gin) {
+    FillVsInput(regs, vs, load_flags, sanitize_mul, vin);
+    FillGsInput(regs, gs, gin);
 }
 
 u64 Key(const Pica::RegsInternal& regs, u64 vs_code, u64 vs_swizzle, u64 gs_code, u64 gs_swizzle,

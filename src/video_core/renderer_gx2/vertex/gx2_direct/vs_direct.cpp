@@ -179,39 +179,59 @@ const GsShader* FindGs(u64 key, bool& known) {
     return known ? it->second : nullptr;
 }
 
-const GsShader* AddGs(u64 key, const i9::VsInput& vs, const i9::GsInput& gs, u64 vs_program,
-                      u64 gs_program) {
-    static std::vector<u8> code(64 * 1024);
-    const u64 start = WiiUPerf::Now();
-    i9::VsOutput out;
-    out.prog.code = code.data();
-    out.prog.cap = static_cast<u32>(code.size());
-    i9::GsTopology topo;
-    const char* const reason = SharedCompiler().CompileGs(vs, gs, out, topo);
-    const u64 now = WiiUPerf::Now();
-    const u64 us = now > start ? OSTicksToMicroseconds(now - start) : 0;
+namespace {
+
+// The pair's per-instance index list, once, in GPU memory (GX2_INDEX_TYPE_U16: host order)
+u16* UploadGsIndices(const i9::GsTopology& topo) {
+    auto* const indices =
+        static_cast<u16*>(AllocGPU(GX2_VERTEX_BUFFER_ALIGNMENT, GX2_VERTEX_BUFFER_ALIGNMENT));
+    std::memset(indices, 0, GX2_VERTEX_BUFFER_ALIGNMENT);
+    for (u32 k = 0; k < topo.numIndices; k++)
+        indices[k] = topo.index[k];
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, indices, GX2_VERTEX_BUFFER_ALIGNMENT);
+    return indices;
+}
+
+// VSDIRECT gs lines and the VSPATH line's gs counts (diag builds only: kLogCounts)
+[[maybe_unused]] void CountGsCompile(u64 key, u64 vs_program, u64 gs_program, u64 start, const char* reason,
+                    const i9::VsOutput& out, const i9::GsTopology& topo) {
+    const u64 now = WiiUPerf::Now(); // (Cemu: the time base sometimes steps back a few ticks)
+    [[maybe_unused]] const u64 us = now > start ? OSTicksToMicroseconds(now - start) : 0;
     if (reason) {
-        gs_pairs.emplace(key, nullptr);
         gs_fallbacks[reason]++;
         LOG_INFO(Render, "VSDIRECT gs {:016x} vs program {:016x} gs program {:016x} not covered: {} ({:.1f} ms)",
                  key, vs_program, gs_program, reason, us / 1000.0);
-        return nullptr;
+        return;
     }
-    auto* const pair = new GsShader{Create(code, out, true), nullptr, topo.numIndices, topo.corners};
-    // the per-instance index list, once (GX2_INDEX_TYPE_U16: host order)
-    pair->indices = static_cast<u16*>(AllocGPU(GX2_VERTEX_BUFFER_ALIGNMENT, GX2_VERTEX_BUFFER_ALIGNMENT));
-    std::memset(pair->indices, 0, GX2_VERTEX_BUFFER_ALIGNMENT);
-    for (u32 k = 0; k < topo.numIndices; k++)
-        pair->indices[k] = topo.index[k];
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pair->indices, GX2_VERTEX_BUFFER_ALIGNMENT);
-    gs_pairs.emplace(key, pair);
-    shaders.emplace(key, pair->shader); // the vertex stage of this key's pipelines (Get)
     gs_compiles++;
     LOG_INFO(Render,
              "VSDIRECT gs {:016x} vs program {:016x} gs program {:016x} in {:.1f} ms: {} bytes, {} gprs, "
              "{} corners, {} indices",
              key, vs_program, gs_program, us / 1000.0, out.prog.size, out.prog.gprs, topo.corners,
              topo.numIndices);
+}
+
+} // namespace
+
+const GsShader* AddGs(u64 key, const i9::VsInput& vs, const i9::GsInput& gs,
+                      [[maybe_unused]] u64 vs_program, [[maybe_unused]] u64 gs_program) {
+    static std::vector<u8> code(64 * 1024);
+    const u64 start = Vertex::kLogCounts ? WiiUPerf::Now() : 0;
+    i9::VsOutput out;
+    out.prog.code = code.data();
+    out.prog.cap = static_cast<u32>(code.size());
+    i9::GsTopology topo;
+    const char* const reason = SharedCompiler().CompileGs(vs, gs, out, topo);
+    if constexpr (Vertex::kLogCounts)
+        CountGsCompile(key, vs_program, gs_program, start, reason, out, topo);
+    if (reason) {
+        gs_pairs.emplace(key, nullptr);
+        return nullptr;
+    }
+    auto* const pair = new GsShader{Create(code, out, true), nullptr, topo.numIndices, topo.corners};
+    pair->indices = UploadGsIndices(topo);
+    gs_pairs.emplace(key, pair);
+    shaders.emplace(key, pair->shader); // the vertex stage of this key's pipelines (Get)
     return pair;
 }
 
@@ -222,9 +242,11 @@ CompileStats GetCompileStats() {
         stats.reasons += fmt::format("{}{} {}", stats.reasons.empty() ? ": " : ", ", reason, n);
         stats.fallbacks += n;
     }
-    for (const auto& [reason, n] : gs_fallbacks) {
-        stats.gs_reasons += fmt::format("{}{} {}", stats.gs_reasons.empty() ? ": " : ", ", reason, n);
-        stats.gs_fallbacks += n;
+    if constexpr (Vertex::kLogCounts) {
+        for (const auto& [reason, n] : gs_fallbacks) {
+            stats.gs_reasons += fmt::format("{}{} {}", stats.gs_reasons.empty() ? ": " : ", ", reason, n);
+            stats.gs_fallbacks += n;
+        }
     }
     return stats;
 }
