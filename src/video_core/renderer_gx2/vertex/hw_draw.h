@@ -79,6 +79,10 @@ struct HwCounters {
     u64 addr_cpu, nest_cpu, pred_cpu, pair_cpu;
     u64 repacked_arrays, repacked_bytes, inplace_arrays;
     u64 vip_draws, vip_fallbacks, vip_idx_placed, vip_gather_saved;
+    // gsgpu: geometry-shader draws on the GPU (and their points), and why the others stayed on the
+    // CPU (by GsGpu::Reason; also counted in cpu_gs)
+    u64 gs_gpu, gs_points;
+    std::array<u64, 16> gs_cpu;
 };
 extern HwCounters g_count;
 

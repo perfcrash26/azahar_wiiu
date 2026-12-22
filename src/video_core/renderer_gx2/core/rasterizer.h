@@ -76,6 +76,8 @@ public:
     void DrawTriangles() override;
     static void SetDirectVertices(bool on);
     bool AccelerateDrawBatch(bool is_indexed) override;
+    /// gsgpu: covered geometry-shader draws on the GPU (vertex/gs_draw.cpp)
+    bool AccelerateGsDraw(bool is_indexed) override;
     /// Hardware vertex shaders on GX2 (P2); off = every vertex is shaded on the CPU
     static void SetHardwareShaders(bool on);
     static bool HardwareShaders();
@@ -191,6 +193,11 @@ private:
     void DrawIndexedInPlace(HwDraw& d, GX2PrimitiveMode mode);
     void DrawIndexedRebased(HwDraw& d, GX2PrimitiveMode mode);
     void LogProgramDraw(const HwDraw& d);
+    // gsgpu (vertex/gs_draw.cpp, same translation unit as the hardware-vertex draw)
+    bool DrawGsOnGpu(bool is_indexed);
+    HwPrep PrepareGsDraw(HwDraw& d);
+    void BindGsDefaultAttributes(HwDraw& d, const Pipeline& pipeline);
+    void UploadGsUniforms();
     static void FindPipelineLocations(Pipeline& pipeline);
     static std::span<const VertexAttrib> PipelineAttribs();
     void ApplyDrawState(const Framebuffer& framebuffer);

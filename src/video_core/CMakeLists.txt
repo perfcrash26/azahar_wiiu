@@ -175,6 +175,9 @@ if (ENABLE_WIIU AND NOT CITRA_WIIU_REF)
         renderer_gx2/vertex/glsl/cf_split.h
         renderer_gx2/vertex/glsl/path.cpp
         renderer_gx2/vertex/glsl/pred_scan.h
+        renderer_gx2/vertex/gs_draw.cpp
+        renderer_gx2/vertex/gx2_direct/gs_route.cpp
+        renderer_gx2/vertex/gx2_direct/gs_route.h
         renderer_gx2/vertex/gx2_direct/path.cpp
         renderer_gx2/vertex/gx2_direct/r700/backend.cpp
         renderer_gx2/vertex/gx2_direct/r700/backend.h
@@ -320,6 +323,7 @@ set_source_files_properties(
     renderer_gx2/vertex/draw.cpp
     renderer_gx2/vertex/arrays.cpp
     renderer_gx2/vertex/route.cpp
+    renderer_gx2/vertex/gs_draw.cpp
     renderer_gx2/vertex/program_scan.cpp
     renderer_gx2/vertex/hw_options.cpp
     renderer_gx2/diag/vertex_debug.cpp

@@ -9,6 +9,7 @@
 #include "video_core/renderer_gx2/vertex/draw.cpp"
 #include "video_core/renderer_gx2/vertex/arrays.cpp"
 #include "video_core/renderer_gx2/vertex/route.cpp"
+#include "video_core/renderer_gx2/vertex/gs_draw.cpp"
 #include "video_core/renderer_gx2/vertex/program_scan.cpp"
 #include "video_core/renderer_gx2/vertex/hw_options.cpp"
 #include "video_core/renderer_gx2/diag/vertex_debug.cpp"

@@ -11,6 +11,10 @@
 namespace Pica {
 struct ShaderSetup;
 }
+namespace i9 {
+struct VsInput;
+struct GsInput;
+} // namespace i9
 namespace Pica::Shader::Generator {
 struct ExtraVSConfig;
 struct PicaVSConfigState;
@@ -32,6 +36,23 @@ GX2VertexShader* Get(u64 hash, const Pica::Shader::Generator::PicaVSConfigState&
                      const Pica::Shader::Generator::ExtraVSConfig& extra,
                      const Pica::ShaderSetup& setup);
 
+/// gsgpu: the PICA VS and a point-mode GS in one shader (gs_route.h), drawn instanced with its
+/// index list (corners, u16 in GPU memory); uniform block 2 = gs_pica_data
+struct GsShader {
+    GX2VertexShader* shader;
+    u16* indices;
+    u32 num_indices;
+    u32 corners;
+};
+constexpr u32 GsPicaBlock = 2;
+
+/// A pair compiled before (known = true; nullptr: not covered), or known = false
+const GsShader* FindGs(u64 key, bool& known);
+/// Compiles the pair now and keeps it, also as the vertex stage of `key` for Get (pipelines);
+/// nullptr: not covered (the reason goes to the VSPATH line)
+const GsShader* AddGs(u64 key, const i9::VsInput& vs, const i9::GsInput& gs, u64 vs_program,
+                      u64 gs_program);
+
 /// The compiler's totals for the VSPATH line (vertex_path.h)
 struct CompileStats {
     u32 compiles;   // programs compiled
@@ -39,6 +60,8 @@ struct CompileStats {
     u64 compile_us, compile_max_us;
     u32 fallbacks;  // configurations not covered
     std::string reasons; // ": <reason> <n>, ..." or empty
+    u32 gs_compiles, gs_fallbacks; // gsgpu: VS + GS pairs compiled / not covered
+    std::string gs_reasons;
 };
 CompileStats GetCompileStats();
 

@@ -124,6 +124,10 @@ private:
     }
 };
 
+/// Wii U gsgpu (default off, renderer_gx2 keys.cpp): geometry-shader draws first ask the rasterizer
+/// to draw them on the GPU (RasterizerInterface::AccelerateGsDraw); off = only this flag is tested
+extern bool g_gs_gpu;
+
 class PicaCore {
 public:
     explicit PicaCore(Memory::MemorySystem& memory, std::shared_ptr<DebugContext> debug_context_);
@@ -135,6 +139,11 @@ public:
     u32 frameskip = 0, game_frames = 0;
 
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
+
+    /// Wii U gsgpu: no vertices of an earlier draw wait in the primitive assembler
+    bool PrimitiveAssemblerEmpty() const {
+        return primitive_assembler.IsEmpty();
+    }
 
     /// Wii U D6 (d6=1, wiiu/gpu_thread/pica_d6.cpp): this instance only decodes command lists; draws
     /// and special register writes go to the draw thread's instance as packets (GpuThread::D6*)

@@ -42,6 +42,9 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     const Vertex::PathChoice vs_path = Vertex::ResolvePath(k, gx2, k.On("gx2_psshare", true));
     SetHardwareVertexShaders(vs_path.hardware);
     SetHardwareLit(k.On("hwlit", true));
+    // gsgpu (B3, default 0): covered geometry-shader draws (point mode, straight-line GS) on the GPU,
+    // VS + GS in one shader drawn instanced (vertex/gs_draw.cpp); 0 = all of them on the CPU as before
+    Pica::g_gs_gpu = gx2 && k.On("gsgpu", false);
     SetDirectVertices(k.On("vtxdirect", true));
     SetZeroLines(k.On("vtxzero", true));
     SetStreamZero(k.On("strzero", true));

@@ -25,6 +25,8 @@ namespace Pica {
 
 MICROPROFILE_DEFINE(GPU_Drawing, "GPU", "Drawing", MP_RGB(50, 50, 240));
 
+bool g_gs_gpu = false;
+
 using namespace DebugUtils;
 
 // Class representing implementation details of each internal register
@@ -1183,6 +1185,11 @@ void PicaCore::DrawArrays(bool is_indexed) {
     const bool skip = (skip_draws || ffwd) && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No;
     WiiUMeas::Draw(skip);
     if (skip)
+        return;
+    // Wii U gsgpu: covered geometry-shader draws on the GPU (renderer_gx2 vertex/gs_draw.cpp);
+    // false = the CPU path below, as with gsgpu=0
+    if (g_gs_gpu && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes &&
+        rasterizer->AccelerateGsDraw(is_indexed))
         return;
     PicaDiag::DrawPath(regs.internal, accelerate_draw, cpu_reason); // Wii U diag: HWVS line
 

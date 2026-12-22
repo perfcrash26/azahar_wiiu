@@ -46,6 +46,15 @@ std::unordered_set<u32> sizes;
 std::map<std::string, u32> fallbacks; // by reason
 u32 compiles = 0;
 u64 compile_us = 0, compile_max_us = 0;
+// gsgpu: VS + GS pairs by key (nullptr: not covered), the not-covered reasons
+std::unordered_map<u64, GsShader*> gs_pairs;
+std::map<std::string, u32> gs_fallbacks;
+u32 gs_compiles = 0;
+
+i9::Compiler& SharedCompiler() {
+    static const auto compiler = std::make_unique<i9::Compiler>(); // 1.5 MB
+    return *compiler;
+}
 
 const char* Compile(const Pica::Shader::Generator::PicaVSConfigState& state,
                     const Pica::Shader::Generator::ExtraVSConfig& extra,
@@ -74,16 +83,18 @@ const char* Compile(const Pica::Shader::Generator::PicaVSConfigState& state,
     in.geometryShader = extra.use_geometry_shader != 0;
     in.clipPlanes = extra.use_clip_planes != 0;
 
-    static const auto compiler = std::make_unique<i9::Compiler>(); // 1.5 MB
     out.prog.code = code.data();
     out.prog.cap = static_cast<u32>(code.size());
-    return compiler->Compile(in, out);
+    return SharedCompiler().Compile(in, out);
 }
 
-GX2VertexShader* Create(const std::vector<u8>& code, const i9::VsOutput& out) {
-    const u64 key = Common::HashCombine(Common::ComputeHash64(code.data(), out.prog.size),
-                                        Common::ComputeHash64(&out.regs, sizeof(out.regs)),
-                                        u64{out.inputs});
+// gs: the VS + GS program of gsgpu (a third uniform block, gs_pica_data)
+GX2VertexShader* Create(const std::vector<u8>& code, const i9::VsOutput& out, bool gs = false) {
+    u64 key = Common::HashCombine(Common::ComputeHash64(code.data(), out.prog.size),
+                                  Common::ComputeHash64(&out.regs, sizeof(out.regs)),
+                                  u64{out.inputs});
+    if (gs)
+        key = Common::HashCombine(key, u64{GsPicaBlock});
     if (const auto it = by_code.find(key); it != by_code.end())
         return it->second;
 
@@ -114,11 +125,12 @@ GX2VertexShader* Create(const std::vector<u8>& code, const i9::VsOutput& out) {
             shader->attribVars[shader->attribVarCount++] = {names[reg], GX2_SHADER_VAR_TYPE_FLOAT4,
                                                             0, reg};
     }
-    static GX2UniformBlock blocks[2] = {
+    static GX2UniformBlock blocks[3] = {
         {"vs_pica_data", 0, sizeof(Pica::Shader::Generator::VSPicaUniformData)},
-        {"vs_data", 1, sizeof(Pica::Shader::Generator::VSUniformData)}};
+        {"vs_data", 1, sizeof(Pica::Shader::Generator::VSUniformData)},
+        {"gs_pica_data", GsPicaBlock, sizeof(Pica::Shader::Generator::VSPicaUniformData)}};
     shader->uniformBlocks = blocks;
-    shader->uniformBlockCount = 2;
+    shader->uniformBlockCount = gs ? 3 : 2;
     // What LOOP_START_DX10 counts with (CafeGLSL sets the same on every shader): without it the
     // console skips the loops, Cemu runs them
     static GX2LoopVar loop{0, 0x1000FFF};
@@ -161,11 +173,58 @@ GX2VertexShader* Get(u64 hash, const Pica::Shader::Generator::PicaVSConfigState&
     return shader;
 }
 
+const GsShader* FindGs(u64 key, bool& known) {
+    const auto it = gs_pairs.find(key);
+    known = it != gs_pairs.end();
+    return known ? it->second : nullptr;
+}
+
+const GsShader* AddGs(u64 key, const i9::VsInput& vs, const i9::GsInput& gs, u64 vs_program,
+                      u64 gs_program) {
+    static std::vector<u8> code(64 * 1024);
+    const u64 start = WiiUPerf::Now();
+    i9::VsOutput out;
+    out.prog.code = code.data();
+    out.prog.cap = static_cast<u32>(code.size());
+    i9::GsTopology topo;
+    const char* const reason = SharedCompiler().CompileGs(vs, gs, out, topo);
+    const u64 now = WiiUPerf::Now();
+    const u64 us = now > start ? OSTicksToMicroseconds(now - start) : 0;
+    if (reason) {
+        gs_pairs.emplace(key, nullptr);
+        gs_fallbacks[reason]++;
+        LOG_INFO(Render, "VSDIRECT gs {:016x} vs program {:016x} gs program {:016x} not covered: {} ({:.1f} ms)",
+                 key, vs_program, gs_program, reason, us / 1000.0);
+        return nullptr;
+    }
+    auto* const pair = new GsShader{Create(code, out, true), nullptr, topo.numIndices, topo.corners};
+    // the per-instance index list, once (GX2_INDEX_TYPE_U16: host order)
+    pair->indices = static_cast<u16*>(AllocGPU(GX2_VERTEX_BUFFER_ALIGNMENT, GX2_VERTEX_BUFFER_ALIGNMENT));
+    std::memset(pair->indices, 0, GX2_VERTEX_BUFFER_ALIGNMENT);
+    for (u32 k = 0; k < topo.numIndices; k++)
+        pair->indices[k] = topo.index[k];
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pair->indices, GX2_VERTEX_BUFFER_ALIGNMENT);
+    gs_pairs.emplace(key, pair);
+    shaders.emplace(key, pair->shader); // the vertex stage of this key's pipelines (Get)
+    gs_compiles++;
+    LOG_INFO(Render,
+             "VSDIRECT gs {:016x} vs program {:016x} gs program {:016x} in {:.1f} ms: {} bytes, {} gprs, "
+             "{} corners, {} indices",
+             key, vs_program, gs_program, us / 1000.0, out.prog.size, out.prog.gprs, topo.corners,
+             topo.numIndices);
+    return pair;
+}
+
 CompileStats GetCompileStats() {
-    CompileStats stats{compiles, static_cast<u32>(by_code.size()), compile_us, compile_max_us, 0, {}};
+    CompileStats stats{compiles, static_cast<u32>(by_code.size()), compile_us, compile_max_us, 0, {},
+                       gs_compiles, 0, {}};
     for (const auto& [reason, n] : fallbacks) {
         stats.reasons += fmt::format("{}{} {}", stats.reasons.empty() ? ": " : ", ", reason, n);
         stats.fallbacks += n;
+    }
+    for (const auto& [reason, n] : gs_fallbacks) {
+        stats.gs_reasons += fmt::format("{}{} {}", stats.gs_reasons.empty() ? ": " : ", ", reason, n);
+        stats.gs_fallbacks += n;
     }
     return stats;
 }

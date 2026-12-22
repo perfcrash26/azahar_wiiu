@@ -76,6 +76,11 @@ public:
         return false;
     }
 
+    /// Wii U gsgpu: a geometry-shader draw on the GPU (false: the CPU path draws it)
+    virtual bool AccelerateGsDraw([[maybe_unused]] bool is_indexed) {
+        return false;
+    }
+
     virtual void LoadDefaultDiskResources(
         [[maybe_unused]] const std::atomic_bool& stop_loading,
         [[maybe_unused]] const DiskResourceLoadCallback& callback) {}

@@ -79,6 +79,7 @@ const std::string& CpuPassThroughGlsl();
 /// Draws by the path that shaded their vertices, and when a vertex shader was last compiled
 struct Stats {
     u64 direct_draws, glsl_draws, cpu_draws;
+    u64 gs_draws; // gsgpu: geometry-shader draws on the GPU (VS + GS shaders)
     u64 last_vs_ms; // system time of the last vertex compile, either compiler
 };
 extern Stats g_stats;
