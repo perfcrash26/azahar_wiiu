@@ -58,5 +58,8 @@ void SetVerticesInPlace(bool on);
 /// I4 gx2_vtxinplace: indexed draws with every array bound in place at vertex 0 (no rebase, no
 /// gather); indices_in_place: u16 indices read in place (GX2_INDEX_TYPE_U16_LE), else swapped copies
 void SetIndexedInPlace(bool on, bool indices_in_place);
+/// gsgpuskip=1 (test only, with gsgpu=1): covered GS draws are routed and counted but not drawn
+/// (negative control: which hashed frames see the GS draws)
+extern bool g_gs_gpu_skip;
 
 } // namespace GX2

@@ -45,6 +45,7 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     // gsgpu (B3, default 0): covered geometry-shader draws (point mode, straight-line GS) on the GPU,
     // VS + GS in one shader drawn instanced (vertex/gs_draw.cpp); 0 = all of them on the CPU as before
     Pica::g_gs_gpu = gx2 && k.On("gsgpu", false);
+    g_gs_gpu_skip = Pica::g_gs_gpu && k.On("gsgpuskip", false); // test only: no GX2 draw call
     SetDirectVertices(k.On("vtxdirect", true));
     SetZeroLines(k.On("vtxzero", true));
     SetStreamZero(k.On("strzero", true));

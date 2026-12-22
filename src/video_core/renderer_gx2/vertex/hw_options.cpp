@@ -24,6 +24,7 @@ HwCounters g_count{};
 using Vertex::g_opt;
 
 int g_dbg_draw = 0;
+bool g_gs_gpu_skip = false;
 
 namespace {
 // <hex>[,<hex>...]; zero entries kept or skipped

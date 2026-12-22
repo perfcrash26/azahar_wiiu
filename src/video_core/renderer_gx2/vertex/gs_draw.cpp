@@ -115,7 +115,7 @@ bool RasterizerGX2::DrawGsOnGpu(bool is_indexed) {
     UploadGsUniforms();
     if (hw_debug_invalidate)
         stream.InvalidateAll();
-    {
+    if (!g_gs_gpu_skip) { // gsgpuskip=1 (test only): everything but the draw call
         WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
         GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, pair->num_indices, GX2_INDEX_TYPE_U16,
                          pair->indices, 0, d.count);
