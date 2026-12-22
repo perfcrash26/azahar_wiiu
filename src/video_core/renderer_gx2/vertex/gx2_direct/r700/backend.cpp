@@ -1,4 +1,4 @@
-// Copy of gxlab core/r700/backend.cpp at d1f0b22 (branch citra-i9), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
+// Copy of gxlab core/r700/backend.cpp at d2f6961 (branch citra-b2gs), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
 // R700 vertex program back end (see backend.h).
 #include "backend.h"
 
@@ -13,7 +13,7 @@ int gMutant = 0;
 
 namespace {
 inline bool IsUni(u32 sel) { return sel >= kUni; }
-inline u32 UniLine(u32 sel) { return ((sel >> 8 & 1) << 4) | (sel >> 4 & 15); }
+inline u32 UniLine(u32 sel) { return ((sel >> 8 & 3) << 4) | (sel >> 4 & 15); }
 inline u32 Reg(u32 gpr, u32 chan) { return gpr * 4 + chan; }
 inline bool IsMarker(u32 op) { return op >= IR_IF && op != IR_FETCH; }
 
@@ -432,14 +432,14 @@ u32 Builder::Allocate(Export *exports, u32 numExports, u32 fixedGprs) {
 }
 
 // ------------------------------------------------------------------------------------------------ packing
-bool Builder::Windows(u32 lines, KcLock kc[2]) {
+bool Builder::Windows(uint64_t lines, KcLock kc[2]) {
     kc[0] = kc[1] = KcLock();
     for (int k = 0; lines; k++) {
         if (k == 2) return false;
-        const u32 l = u32(__builtin_ctz(lines));
+        const u32 l = u32(__builtin_ctzll(lines));
         const bool two = (l & 15) != 15 && (lines >> (l + 1) & 1);
         kc[k].bank = u8(l >> 4); kc[k].addr = u8(l & 15); kc[k].mode = two ? 2 : 1;
-        lines &= ~((two ? 3u : 1u) << l);
+        lines &= ~((two ? 3ull : 1ull) << l);
     }
     return true;
 }
@@ -530,7 +530,8 @@ bool Builder::TryGroup(u32 gi, Op &op, u16 idx) {
     }
     // constants: 4 literal dwords, 2 uniform (vec4, half) ports, 2 windows per clause
     u32 lit[4];
-    u32 nlit = g.nlit, ncf = g.ncf, lines = cl.lines;
+    u32 nlit = g.nlit, ncf = g.ncf;
+    uint64_t lines = cl.lines;
     u16 cfile[2] = {g.cfile[0], g.cfile[1]};
     std::memcpy(lit, g.lit, sizeof lit);
     const int n = NumSrc(op.op);
@@ -551,7 +552,7 @@ bool Builder::TryGroup(u32 gi, Op &op, u16 idx) {
                 if (ncf == 2) return false;
                 cfile[ncf++] = key;
             }
-            lines |= 1u << UniLine(s.sel);
+            lines |= 1ull << UniLine(s.sel);
         }
     }
     KcLock kc[2];
@@ -794,7 +795,7 @@ void Builder::EmitClauses(u32 first) {
                         while (g.lit[i] != o.lit) i++;
                         r.chan = i;
                     } else if (IsUni(r.sel)) {
-                        const u32 bank = r.sel >> 8 & 1, v = r.sel & 0xFF;
+                        const u32 bank = r.sel >> 8 & 3, v = r.sel & 0xFF;
                         const int w = kc[0].mode && kc[0].bank == bank && v / 16 >= kc[0].addr && v / 16 < u32(kc[0].addr + kc[0].mode) ? 0 : 1;
                         r.sel = u16((w ? SEL_KC1 : SEL_KC0) + v - 16 * kc[w].addr);
                     } else if (IsGpr(r.sel) && prev) {

@@ -1,4 +1,4 @@
-// Copy of gxlab guests/3ds/i9/picavs.cpp at d1f0b22 (branch citra-i9), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
+// Copy of gxlab guests/3ds/i9/picavs.cpp at d2f6961 (branch citra-b2gs), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
 // PICA200 vertex program -> R700 operations (see picavs.h).
 #include "picavs.h"
 
@@ -17,7 +17,7 @@ enum PicaOp : u32 {
     P_EMIT = 0x2A, P_SETEMIT = 0x2B, P_JMPC = 0x2C, P_JMPU = 0x2D, P_CMP = 0x2E, P_CMP2 = 0x2F, P_MADI = 0x30, P_MAD = 0x38,
 };
 constexpr u32 kOne = 0x3F800000, kNoLabel = 0xFFFFFFFF;
-constexpr u32 kPicaBlock = 0, kUniInt = 1, kUniFloat = 5;  // vs_pica_data in vec4s: b, i[4], f[96]
+constexpr u32 kPicaBlock = 0, kGsBlock = 2, kUniInt = 1, kUniFloat = 5;  // vs_pica_data / gs_pica_data in vec4s: b, i[4], f[96]
 constexpr u32 kPicaFetchBuffer = 128, kFirstVarying = 138;
 constexpr u32 kMaxVisits = 4096, kMaxCalls = 12, kMaxNest = 32;
 
@@ -122,7 +122,7 @@ void Compiler::Source(u32 reg, u32 areg, u32 desc, int which, u32 comps, Src v[4
             const Src lim = Put(MIN_INT, idx, KLit, {}, 95);
             const Src in = Put(SETGT_INT, KLit, idx, {}, 96);
             const Src at = Put(ADD_INT, lim, KLit, {}, kUniFloat);
-            b_.Fetch(int(fetchGpr_ + k), 15, at.sel, at.chan, kPicaFetchBuffer + kPicaBlock);
+            b_.Fetch(int(fetchGpr_ + k), 15, at.sel, at.chan, kPicaFetchBuffer + block_);
             fetch_[k].base = int(base);
             fetch_[k].areg = u8(areg);
             fetch_[k].sel = 0;
@@ -133,13 +133,13 @@ void Compiler::Source(u32 reg, u32 areg, u32 desc, int which, u32 comps, Src v[4
         }
         gpr = fetchGpr_ + k;
     } else if (reg < 16) {
-        gpr = inGpr_[reg];
+        gpr = srcIn_[reg];
     } else if (reg < 32) {
         gpr = tmpGpr_[reg - 16];
     }
     for (int i = 0; i < 4; i++) {
         if (!(comps >> i & 1)) continue;
-        v[i] = reg >= 32 && !areg ? Uni(kPicaBlock, kUniFloat + reg - 32, sel[i]) : Src{u16(gpr), sel[i]};
+        v[i] = reg >= 32 && !areg ? Uni(block_, kUniFloat + reg - 32, sel[i]) : Src{u16(gpr), sel[i]};
         v[i].neg = neg && !(MUT(21) && which == 1);
     }
 }
@@ -148,7 +148,7 @@ bool Compiler::Dest(u32 dst, Src d[4]) {
     u32 g;
     if (dst < 16) {
         if (in_->outputMap[dst] >= in_->numOutputs) return false;
-        g = outGpr_[in_->outputMap[dst]];
+        g = dstOut_[in_->outputMap[dst]];
     } else {
         g = tmpGpr_[dst - 16];
     }
@@ -330,7 +330,7 @@ void Compiler::Mad(u32 w) {
     PerComp(mask, d, ADD, p, c, nullptr);
 }
 
-Src Compiler::UniBool(u32 id) { return Put(AND_INT, Uni(kPicaBlock, 0, 0), KLit, {}, 1u << id); }
+Src Compiler::UniBool(u32 id) { return Put(AND_INT, Uni(block_, 0, 0), KLit, {}, 1u << id); }
 
 Src Compiler::Cond(u32 w, bool &invert) {
     const bool ry = w >> 24 & 1, rx = w >> 25 & 1;
@@ -451,7 +451,7 @@ void Compiler::Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop) {
             if (inLoop) { Fail("nested LOOP"); return; }
             const Src cnt = loopCnt_;
             const u32 id = kUniInt + (w >> 22 & 3);
-            To(addr_[2], MOV, Uni(kPicaBlock, id, 1));
+            To(addr_[2], MOV, Uni(block_, id, 1));
             To(cnt, MOV, K0);
             b_.Loop();
             Mark();
@@ -460,8 +460,8 @@ void Compiler::Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop) {
             Range(pc + 1, dst + 1, sub, depth + 1, true);
             nf_--;
             // x + 1 runs; aL += z after each, the last one included
-            To(addr_[2], ADD_INT, addr_[2], Uni(kPicaBlock, id, 2));
-            const Src done = Put(MUT(28) ? SETGT_INT : SETGE_INT, cnt, Uni(kPicaBlock, id, 0));
+            To(addr_[2], ADD_INT, addr_[2], Uni(block_, id, 2));
+            const Src done = Put(MUT(28) ? SETGT_INT : SETGE_INT, cnt, Uni(block_, id, 0));
             To(cnt, ADD_INT, cnt, Src{SEL_1_INT});
             b_.BreakIf(done, false);
             b_.EndLoop();
@@ -528,7 +528,7 @@ void Compiler::Emit() {
     // the generator's EmitVtx: SanitizeVertex, flip_viewport, -z, min(abs(color), 1), and the seven varyings, always all
     const auto sem = [&](int s) -> Src {
         const u32 a = in_->semAttr[s];
-        return a < in_->numOutputs ? Src{outGpr_[a], in_->semComp[s]} : K1;
+        return a < in_->numOutputs ? Src{result_[a], in_->semComp[s]} : K1;
     };
     const u32 pos = fetchGpr_, col = scratch_;  // free here: scratch values are gone, fetched ones too
     const auto at = [](u32 g, u32 c) { return Src{u16(g), u8(c)}; };
@@ -605,7 +605,24 @@ const char *Compiler::Compile(const VsInput &in, VsOutput &out) {
     if (in.geometryShader) return "geometry shader";
     if (in.clipPlanes) return "clip planes";
     if (in.mainOffset >= in.codeWords) return "bad program";
+    gs_ = nullptr;
+    return Body(in, out);
+}
+
+const char *Compiler::CompileGs(const VsInput &in, const GsInput &gs, VsOutput &out, GsTopology &topo) {
+    if (in.sanitizeMul) return "accurate multiply";
+    if (in.clipPlanes) return "clip planes";
+    if (in.mainOffset >= in.codeWords) return "bad program";
+    if (const char *why = GsCheck(in, gs, topo)) return why;
+    gs_ = &gs;
+    const char *why = Body(in, out);
+    gs_ = nullptr;
+    return why;
+}
+
+const char *Compiler::Body(const VsInput &in, VsOutput &out) {
     in_ = &in; out_ = &out;
+    srcIn_ = inGpr_; dstOut_ = result_ = outGpr_; block_ = kPicaBlock;
     b_.Reset(fused);
     inputs_ = temps_ = 0;
     usesAddr_ = endPending_ = false;
@@ -614,6 +631,7 @@ const char *Compiler::Compile(const VsInput &in, VsOutput &out) {
     for (FetchSlot &f : fetch_) f.base = -1;
     Scan();
     if (b_.Failed()) return b_.Failed();
+    if (gs_) temps_ |= gsTemps_;  // GS temporaries reuse the VS's registers: written before read (GsCheck)
 
     // fixed register map: R0 (vertex id), inputs, temporaries, outputs, condition / address / loop, jump flags, the
     // exported position and color, gathered varyings, fetched uniforms, scratch
@@ -622,6 +640,15 @@ const char *Compiler::Compile(const VsInput &in, VsOutput &out) {
     firstFree_ = gpr_;
     for (u32 k = 0; k < 16; k++) if (temps_ >> k & 1) tmpGpr_[k] = u8(gpr_++);
     for (u32 k = 0; k < in.numOutputs; k++) outGpr_[k] = u8(gpr_++);
+    if (gs_) {
+        // GS inputs = VS outputs by the input map; the GS's output banks (one when it emits once); the outputs of the corner
+        std::memset(gsIn_, 0, sizeof gsIn_);
+        for (u32 a = 0; a < gs_->numInputs; a++) gsIn_[MUT(34) ? a : gs_->inputMap[a]] = outGpr_[a];
+        for (u32 b = 0; b < (corners_ > 1 ? 2u : 1u); b++)
+            for (u32 k = 0; k < gsv_.numOutputs; k++) bankGpr_[b][k] = u8(gpr_++);
+        if (corners_ <= 1) std::memcpy(bankGpr_[1], bankGpr_[0], sizeof bankGpr_[0]);
+        for (u32 k = 0; k < gsv_.numOutputs; k++) resGpr_[k] = u8(gpr_++);
+    }
     const u32 state = gpr_++;
     cc_[0] = Src{u16(state), 0}; cc_[1] = Src{u16(state), 1};
     addr_[0] = Src{u16(state), 2}; addr_[1] = Src{u16(state), 3};
@@ -653,9 +680,140 @@ const char *Compiler::Compile(const VsInput &in, VsOutput &out) {
     sub.begin = in.mainOffset; sub.end = in.codeWords;
     Range(in.mainOffset, in.codeWords, sub, 0, false);
     if (b_.Failed()) return b_.Failed();
+    if (gs_) { GsBody(); if (b_.Failed()) return b_.Failed(); }
     Emit();
     out.inputs = inputs_;
     return b_.Failed();
+}
+
+// ------------------------------------------------------------------------------------------------ geometry shader
+// Coverage and the emit simulation (see picavs.h): Azahar's GeometryEmitter writes the output registers of the current
+// bank to slot vertex_id at each EMIT, a prim emit sends slots 0-2 to the assembler (winding: 1, 0, 2), the banks swap
+const char *Compiler::GsCheck(const VsInput &in, const GsInput &gs, GsTopology &topo) {
+    if (!gs.pointMode) return "GS not Point mode";
+    if (gs.numInputs != in.numOutputs || !gs.numInputs) return "GS inputs per invocation != VS outputs";
+    if (gs.mainOffset >= gs.codeWords) return "GS bad program";
+    VsInput &v = gsv_;
+    v = VsInput();
+    v.code = gs.code; v.codeWords = gs.codeWords; v.swizzle = gs.swizzle; v.swizzleWords = gs.swizzleWords; v.mainOffset = gs.mainOffset;
+    for (u32 r = 0; r < 16; r++) v.outputMap[r] = gs.outputMask >> r & 1 ? v.numOutputs++ : 16;
+    std::memcpy(v.semAttr, gs.semAttr, sizeof v.semAttr); std::memcpy(v.semComp, gs.semComp, sizeof v.semComp);
+    std::memset(v.loadFlags, 0, sizeof v.loadFlags);
+    std::memset(need_, 0, sizeof need_);
+    for (u32 s = 0; s < 24; s++)  // what Emit() reads
+        if (s != 17 && s != 21 && gs.semAttr[s] < v.numOutputs) need_[gs.semAttr[s]] |= u8(1u << (gs.semComp[s] & 3));
+    u16 loaded = 0;
+    for (u32 a = 0; a < gs.numInputs && a < 16; a++) loaded |= u16(1u << (gs.inputMap[a] & 15));
+    u32 tw[16] = {}, ow[2][16] = {}, slot[3] = {}, slotW = 0, bank = 0, e = 0, vid = 0, n = 0;
+    bool set = false, prim = false, wind = false;
+    gsTemps_ = 0;
+    topo = GsTopology();
+    const auto desc = [&](u32 i) { return i < gs.swizzleWords ? gs.swizzle[i] : 0; };
+    // components of `reg` read through operand `which` at destination positions `pos`
+    const auto reads = [&](u32 reg, u32 areg, u32 d, int which, u32 pos) -> const char * {
+        if (areg) return "GS address register";
+        const u32 shift = which == 0 ? 5 : which == 1 ? 14 : 23;
+        u32 comps = 0;
+        for (u32 i = 0; i < 4; i++) if (pos >> i & 1) comps |= 1u << (d >> (shift + 2 * (3 - i)) & 3);
+        if (reg < 16) return loaded >> reg & 1 ? nullptr : "GS input not loaded";
+        if (reg < 32) return (tw[reg - 16] & comps) == comps ? nullptr : "GS temp read before written";
+        return nullptr;
+    };
+    const auto writes = [&](u32 dst, u32 mask, bool readsDst) -> const char * {  // RCP / RSQ keep the old value where x = 0
+        if (dst >= 16) {
+            if (readsDst && (tw[dst - 16] & mask) != mask) return "GS temp read before written";
+            tw[dst - 16] |= mask;
+            gsTemps_ |= u16(1u << (dst - 16));
+            return nullptr;
+        }
+        const u32 a = v.outputMap[dst];
+        if (a >= v.numOutputs) return nullptr;
+        if (readsDst && (ow[bank][a] & mask) != mask) return "GS output read before written";
+        ow[bank][a] |= mask;
+        return nullptr;
+    };
+    for (u32 pc = gs.mainOffset;; pc++) {
+        if (pc >= gs.codeWords) return "GS runs past the program";
+        const u32 w = gs.code[pc], op = Opcode(w);
+        const char *why = nullptr;
+        if (op >= P_MADI) {
+            const bool inv = op < P_MAD;
+            const u32 d = desc(w & 31), mask = Mask(d), ar = w >> 22 & 3;
+            why = reads(w >> 17 & 31, 0, d, 0, mask);
+            if (!why) why = reads(inv ? w >> 12 & 31 : w >> 10 & 127, inv ? 0 : ar, d, 1, mask);
+            if (!why) why = reads(inv ? w >> 5 & 127 : w >> 5 & 31, inv ? ar : 0, d, 2, mask);
+            if (!why) why = writes(w >> 24 & 31, mask, false);
+        } else if (op == P_MOVA) {
+            why = "GS address register";
+        } else if (op < 0x20 || op == P_CMP || op == P_CMP2) {
+            if (op == 0x04 || op == 0x07 || op == 0x10 || op == 0x11 || (op >= 0x14 && op <= 0x17) || op == 0x19 || (op >= 0x1C && op < 0x20)) return "GS opcode";
+            const bool inv = op == P_DPHI || op == P_SGEI || op == P_SLTI, cmp = op == P_CMP || op == P_CMP2;
+            const bool one = op == P_EX2 || op == P_LG2 || op == P_RCP || op == P_RSQ, unary = one || op == P_MOV || op == P_FLR;
+            const bool dp3 = op == P_DP3, dph = op == P_DPH || op == P_DPHI, dp = dp3 || dph || op == P_DP4;
+            const u32 d = desc(w & 127), mask = Mask(d), ar = w >> 19 & 3;
+            const u32 r1 = inv ? w >> 14 & 31 : w >> 12 & 127, r2 = inv ? w >> 7 & 127 : w >> 7 & 31;
+            why = reads(r1, inv ? 0 : ar, d, 0, cmp ? 3 : one ? 1 : dp3 || dph ? 7 : dp ? 15 : mask);
+            if (!why && !unary) why = reads(r2, inv ? ar : 0, d, 1, cmp ? 3 : dp3 ? 7 : dp ? 15 : mask);
+            if (!why && !cmp) why = writes(w >> 21 & 31, mask, op == P_RCP || op == P_RSQ);
+        } else if (op == P_END) {
+            break;
+        } else if (op == P_SETEMIT) {
+            vid = w >> 24 & 3; prim = w >> 23 & 1; wind = w >> 22 & 1; set = true;
+            if (vid == 3) why = "GS SETEMIT vertex id 3";
+        } else if (op == P_EMIT) {
+            if (!set) return "GS EMIT before SETEMIT";
+            if (e == 8) return "GS more than 8 emits";
+            for (u32 a = 0; a < v.numOutputs; a++)
+                if (need_[a] & ~ow[bank][a]) return "GS output read before written";
+            slot[vid] = MUT(37) && e ? e - 1 : e;
+            slotW |= 1u << vid;
+            if (prim) {
+                if (slotW != 7) return "GS prim emit with unwritten slots";
+                const bool wd = wind && !MUT(35);
+                topo.index[n++] = u8(slot[wd ? 1 : 0]); topo.index[n++] = u8(slot[wd ? 0 : 1]); topo.index[n++] = u8(slot[2]);
+            }
+            e++;
+            bank ^= 1;
+        } else if (op != P_NOP) {
+            why = op == P_BREAK || op == P_BREAKC || (op >= P_CALL && op <= P_LOOP) || op == P_JMPC || op == P_JMPU ? "GS flow control" : "GS opcode";
+        }
+        if (why) return why;
+    }
+    if (!n) return "GS without triangles";
+    topo.corners = u8(e); topo.numIndices = u8(n);
+    corners_ = e;
+    return nullptr;
+}
+
+// the GS after the VS, straight line: each EMIT e takes the current bank's outputs where the corner (R0.x) is e
+void Compiler::GsBody() {
+    endPending_ = ended_ = false;  // an END of the VS does not stop the GS
+    Mark();
+    in_ = &gsv_; srcIn_ = gsIn_; result_ = resGpr_; block_ = MUT(33) ? kPicaBlock : kGsBlock;
+    u32 bank = 0, e = 0;
+    dstOut_ = bankGpr_[0];
+    for (u32 pc = gsv_.mainOffset; pc < gsv_.codeWords && !b_.Failed(); pc++) {
+        const u32 w = gsv_.code[pc], op = Opcode(w);
+        out_->picaOps++;
+        if (op >= P_MADI) Mad(w);
+        else if (op < 0x20 || op == P_CMP || op == P_CMP2) Arith(w);
+        else if (op == P_END) break;
+        else if (op == P_EMIT) {
+            const Src sel = e ? Put(SETE_INT, Src{0, 0}, KLit, {}, MUT(31) ? e + 1 : e) : Src{};
+            for (u32 a = 0; a < gsv_.numOutputs; a++)
+                for (u32 c = 0; c < 4; c++) {
+                    if (!(need_[a] >> c & 1)) continue;
+                    const Src cur{bankGpr_[bank][a], u8(c)}, res{resGpr_[a], u8(c)};
+                    if (!e) To(res, MOV, cur);
+                    else if (MUT(36)) To(res, CNDE_INT, sel, cur, res);
+                    else To(res, CNDE_INT, sel, res, cur);
+                }
+            e++;
+            if (!MUT(32)) bank ^= 1;
+            dstOut_ = bankGpr_[bank];
+        }
+        // NOP, SETEMIT: no code (GsCheck made the index list)
+    }
 }
 
 }  // namespace i9

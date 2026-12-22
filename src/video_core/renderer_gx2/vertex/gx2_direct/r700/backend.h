@@ -1,4 +1,4 @@
-// Copy of gxlab core/r700/backend.h at d1f0b22 (branch citra-i9), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
+// Copy of gxlab core/r700/backend.h at d2f6961 (branch citra-b2gs), tested there (guests/3ds/i9/i9test.cpp): change it there, then copy (tabs to 4 spaces).
 // R700 vertex program back end: a structured list of scalar operations (GPR channels, IF / ELSE / LOOP markers, uniform
 // fetches) -> scheduled microcode. Guest front ends (guests/*) fill the list through Builder.
 //   dead code removal -> per straight-line block: fetch levels, earliest-group packing under the slot, read-port,
@@ -10,7 +10,7 @@
 namespace r700 {
 
 // ---- IR
-// Uniform operands before clause windows exist: kUni + block * 256 + vec4 index (block 0 / 1)
+// Uniform operands before clause windows exist: kUni + block * 256 + vec4 index (block 0-2)
 constexpr u16 kUni = 0x400;
 enum IrOp : u16 { IR_IF = 0x1000, IR_ELSE, IR_ENDIF, IR_LOOP, IR_BREAK_IF, IR_ENDLOOP, IR_FETCH };
 enum SlotKind : u8 { SK_ANY, SK_VEC, SK_TRANS };
@@ -91,7 +91,7 @@ private:
     struct Clause {
         u16 first, count;      // groups
         u16 slots;             // qwords with literals
-        u32 lines;             // uniform lines used: bit (block * 16 + line)
+        uint64_t lines;        // uniform lines used: bit (block * 16 + line)
         u8 cfop;
     };
     static constexpr u16 kNone = 0xFFFF;
@@ -114,7 +114,7 @@ private:
     void Push(bool loop);
     void Pop(bool loop);
     void PopStack();
-    static bool Windows(u32 lines, KcLock kc[2]);
+    static bool Windows(uint64_t lines, KcLock kc[2]);
 
     struct Product { Src a, b; u32 va, vb, vd; u16 depth, region; };
     bool Holds(const Src &s, Product &p) const;
