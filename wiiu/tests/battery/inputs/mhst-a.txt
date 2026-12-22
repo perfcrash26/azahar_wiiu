@@ -1,0 +1,207 @@
+# MH Stories from boot, press-A census (B, 12-22): A every 60 frames from 250 (closes "No extra data found"
+# at ~200-400 and runs the title / new game / text), START held 120 every 400 to 2800 (skips the movies, as
+# mhst-play.txt: under control at "Secret Path" ~2500). From 2700: walk the circle pad in a 480-frame loop
+# (up 160, right 100, down 60, left 100) with A every 120 (talk / text / battle commands), to 12000.
+250 press A 4
+310 press A 4
+370 press A 4
+430 press A 4
+490 press A 4
+550 press A 4
+610 press A 4
+670 press A 4
+730 press A 4
+790 press A 4
+850 press A 4
+910 press A 4
+970 press A 4
+1030 press A 4
+1090 press A 4
+1150 press A 4
+1210 press A 4
+1270 press A 4
+1330 press A 4
+1390 press A 4
+1450 press A 4
+1510 press A 4
+1570 press A 4
+1630 press A 4
+1690 press A 4
+1750 press A 4
+1810 press A 4
+1870 press A 4
+1930 press A 4
+1990 press A 4
+2050 press A 4
+2110 press A 4
+2170 press A 4
+2230 press A 4
+2290 press A 4
+2350 press A 4
+2410 press A 4
+2470 press A 4
+2530 press A 4
+2590 press A 4
+2650 press A 4
+1200 press START 120
+1600 press START 120
+2000 press START 120
+2400 press START 120
+2800 press START 120
+2700 stick 0 100 160
+2860 stick 100 0 100
+2960 stick 0 -100 60
+3020 stick -100 0 100
+3180 stick 0 100 160
+3340 stick 100 0 100
+3440 stick 0 -100 60
+3500 stick -100 0 100
+3660 stick 0 100 160
+3820 stick 100 0 100
+3920 stick 0 -100 60
+3980 stick -100 0 100
+4140 stick 0 100 160
+4300 stick 100 0 100
+4400 stick 0 -100 60
+4460 stick -100 0 100
+4620 stick 0 100 160
+4780 stick 100 0 100
+4880 stick 0 -100 60
+4940 stick -100 0 100
+5100 stick 0 100 160
+5260 stick 100 0 100
+5360 stick 0 -100 60
+5420 stick -100 0 100
+5580 stick 0 100 160
+5740 stick 100 0 100
+5840 stick 0 -100 60
+5900 stick -100 0 100
+6060 stick 0 100 160
+6220 stick 100 0 100
+6320 stick 0 -100 60
+6380 stick -100 0 100
+6540 stick 0 100 160
+6700 stick 100 0 100
+6800 stick 0 -100 60
+6860 stick -100 0 100
+7020 stick 0 100 160
+7180 stick 100 0 100
+7280 stick 0 -100 60
+7340 stick -100 0 100
+7500 stick 0 100 160
+7660 stick 100 0 100
+7760 stick 0 -100 60
+7820 stick -100 0 100
+7980 stick 0 100 160
+8140 stick 100 0 100
+8240 stick 0 -100 60
+8300 stick -100 0 100
+8460 stick 0 100 160
+8620 stick 100 0 100
+8720 stick 0 -100 60
+8780 stick -100 0 100
+8940 stick 0 100 160
+9100 stick 100 0 100
+9200 stick 0 -100 60
+9260 stick -100 0 100
+9420 stick 0 100 160
+9580 stick 100 0 100
+9680 stick 0 -100 60
+9740 stick -100 0 100
+9900 stick 0 100 160
+10060 stick 100 0 100
+10160 stick 0 -100 60
+10220 stick -100 0 100
+10380 stick 0 100 160
+10540 stick 100 0 100
+10640 stick 0 -100 60
+10700 stick -100 0 100
+10860 stick 0 100 160
+11020 stick 100 0 100
+11120 stick 0 -100 60
+11180 stick -100 0 100
+11340 stick 0 100 160
+11500 stick 100 0 100
+11600 stick 0 -100 60
+11660 stick -100 0 100
+11820 stick 0 100 160
+11980 stick 100 0 100
+12080 stick 0 -100 60
+12140 stick -100 0 100
+2760 press A 4
+2880 press A 4
+3000 press A 4
+3120 press A 4
+3240 press A 4
+3360 press A 4
+3480 press A 4
+3600 press A 4
+3720 press A 4
+3840 press A 4
+3960 press A 4
+4080 press A 4
+4200 press A 4
+4320 press A 4
+4440 press A 4
+4560 press A 4
+4680 press A 4
+4800 press A 4
+4920 press A 4
+5040 press A 4
+5160 press A 4
+5280 press A 4
+5400 press A 4
+5520 press A 4
+5640 press A 4
+5760 press A 4
+5880 press A 4
+6000 press A 4
+6120 press A 4
+6240 press A 4
+6360 press A 4
+6480 press A 4
+6600 press A 4
+6720 press A 4
+6840 press A 4
+6960 press A 4
+7080 press A 4
+7200 press A 4
+7320 press A 4
+7440 press A 4
+7560 press A 4
+7680 press A 4
+7800 press A 4
+7920 press A 4
+8040 press A 4
+8160 press A 4
+8280 press A 4
+8400 press A 4
+8520 press A 4
+8640 press A 4
+8760 press A 4
+8880 press A 4
+9000 press A 4
+9120 press A 4
+9240 press A 4
+9360 press A 4
+9480 press A 4
+9600 press A 4
+9720 press A 4
+9840 press A 4
+9960 press A 4
+10080 press A 4
+10200 press A 4
+10320 press A 4
+10440 press A 4
+10560 press A 4
+10680 press A 4
+10800 press A 4
+10920 press A 4
+11040 press A 4
+11160 press A 4
+11280 press A 4
+11400 press A 4
+11520 press A 4
+11640 press A 4
+11760 press A 4
+11880 press A 4
