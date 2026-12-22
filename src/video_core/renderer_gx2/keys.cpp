@@ -42,9 +42,10 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     const Vertex::PathChoice vs_path = Vertex::ResolvePath(k, gx2, k.On("gx2_psshare", true));
     SetHardwareVertexShaders(vs_path.hardware);
     SetHardwareLit(k.On("hwlit", true));
-    // gsgpu (B3, default 0): covered geometry-shader draws (point mode, straight-line GS) on the GPU,
+    // gsgpu (B3, default 1 since the B4 console A/B gsab 12-22: MHST intro 19.3 -> 32.7 fps steady,
+    // hashes equal): covered geometry-shader draws (point mode, straight-line GS) on the GPU,
     // VS + GS in one shader drawn instanced (vertex/gs_draw.cpp); 0 = all of them on the CPU as before
-    Pica::g_gs_gpu = gx2 && k.On("gsgpu", false);
+    Pica::g_gs_gpu = gx2 && k.On("gsgpu", true);
     g_gs_gpu_skip = Pica::g_gs_gpu && k.On("gsgpuskip", false); // test only: no GX2 draw call
     SetDirectVertices(k.On("vtxdirect", true));
     SetZeroLines(k.On("vtxzero", true));
