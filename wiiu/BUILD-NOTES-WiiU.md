@@ -2,6 +2,18 @@
 
 By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); known issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
+## Exp5 (2026-12)
+- Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Zelda: A Link Between Worlds 33.0 fps (Exp4: 17.1), Super
+  Mario 3D Land 35.4 fps (28.6), Monster Hunter Stories intro 21.2 fps (20.0; the intro's first 700 frames
+  20.4 -> 26.7 fps). Other games unchanged within ~1 %.
+- GPU write map: covers VRAM (`vrammap`), marks exact byte spans per page and exact display-transfer sizes
+  (`markexact`), 32 pages per atomic (`markwords`): CPU reads of GPU-written memory wait far less often.
+- Recompiler: Thumb code compiled (`jitthumb`), register-specified shifts (`jitregshift`), double multiply and
+  single/double conversion (`jitvdbl`), LDRD/STRD (`jitdual`), VMOV between core and VFP registers (`jitvmovrr`).
+- Kernel: GetSystemTick answered without the full HLE call (`svctick`).
+- Each change has its own key (default on, each checked on the console against off with equal frame hashes) and a
+  unit or differential test against the interpreter. `jitsvc` (the tick inside compiled regions) is in, default off.
+
 ## Exp4 (2026-12)
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Pokemon Omega Ruby title 45.4 fps (Exp3: 28.0) and 46.1 fps
   walking in gameplay; Super Mario 3D Land 28.6 fps; New Super Mario Bros. 2 53.0 fps in the first level, 50.1 fps

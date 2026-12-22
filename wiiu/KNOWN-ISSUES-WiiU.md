@@ -3,6 +3,14 @@
 By build, the latest first. See [README-WiiU.md](README-WiiU.md) for installing and settings, and
 [BENCHES-WiiU.md](BENCHES-WiiU.md) for speed.
 
+## Exp5
+
+As Exp4 (below), with these changes:
+- **Monster Hunter Stories:** faster, but the dark stretch after the intro dialogue runs at ~19 fps
+  (its geometry-shader draws are shaded on the CPU). Next to be worked on.
+- **A Link Between Worlds, Super Mario 3D Land:** faster (see [BENCHES-WiiU.md](BENCHES-WiiU.md)); still below full
+  speed.
+
 ## Exp4
 
 - **Shader compiles:** the first minutes of a new game can stutter, and objects can show with a simpler look for a

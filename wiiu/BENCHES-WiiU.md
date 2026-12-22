@@ -7,6 +7,26 @@ frame rate, 60 fps = full speed (= 100%). Free-play figures are averages over a 
 
 - Known problems per game: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)
 
+## Exp5
+
+Battery `bench5` (`wiiu/tests/battery/batteries/bench5.cfg`, the Exp4 `bench` runs) on the Exp5 diag build (15/15
+runs), with the default settings and the shader cache of earlier runs. Frame hashes equal Exp4's at every checked
+frame.
+
+| Game | Speed | Scene | Exp4 | Notes |
+|---|---|---|---|---|
+| New Super Mario Bros. 2 | 88% (52.9 fps) | first level, from a save state | 88% (53.0) | 52.9 in both runs |
+| New Super Mario Bros. 2 | 83% (49.9 fps) | longer stretch of the level | 83% (50.1) | |
+| Mario Kart 7 | 69% (41.2 fps) | race, from a save state | 69% (41.3) | 41.1 and 41.2 fps in two runs |
+| Mario Kart 7 | 79% (47.3 fps) | longer race | 79% (47.5) | |
+| Pokemon Omega Ruby | 75% (45.2 fps) | title screen | 76% (45.4) | 45.1 and 45.2 fps in two runs |
+| Pokemon Omega Ruby | 76% (45.6 fps) | walking in gameplay, from a save state | 77% (46.1) | |
+| Super Mario 3D Land | 59% (35.4 fps) | level, from a save state | 48% (28.6) | 35.4 in both runs |
+| Zelda: Ocarina of Time 3D | 99% (59.3 fps) | from a save state | 99% (59.4) | |
+| Zelda: A Link Between Worlds | 55% (33.0 fps) | from a save state | 29% (17.1) | |
+| Fire Emblem Echoes | 100% (59.8 fps) | intro video, from boot | 100% (59.8) | |
+| Monster Hunter Stories | 35% (21.2 fps) | intro video, from boot | 33% (20.0) | first 700 frames 26.7 fps (Exp4 20.4); the dark stretch after the dialogue ~19 |
+
 ## Exp4
 
 Battery `bench` (`wiiu/tests/battery/batteries/bench.cfg`) on the Exp4 diag build (15/15 runs), the Exp3 scenes and

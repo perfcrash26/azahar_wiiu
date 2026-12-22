@@ -9,13 +9,15 @@ work across a suite of Wii U emulators.
 This project only exists because of the work of the Azahar and Citra developers and everyone before them, the wut
 toolchain, Homebrew community and much more.
 
-**Version Exp4** (experimental build; based on Azahar 2126.2).
+**Version Exp5** (experimental build; based on Azahar 2126.2).
 
 See: AI / Claude Disclosure below
 
-## Status as of Exp4
+## Status as of Exp5
 
 - **Target:** full speed in New Super Mario Bros. 2 and Mario Kart 7, then Pokemon Omega Ruby / Alpha Sapphire.
+- **Exp5:** A Link Between Worlds about twice as fast and Super Mario 3D Land +24 % (fewer CPU waits on GPU-written
+  memory), Monster Hunter Stories faster (more of its code recompiled: Thumb, doubles, register shifts).
 - **Exp4:** vertex shaders compiled straight to Wii U GPU code, pixel shaders compiled in the background with
   stand-ins, freeze and graphics fixes in more games, and a splash, game titles and a loading screen in the menu.
 
@@ -29,9 +31,9 @@ See also:
 
 Requires a Wii U running the Aroma homebrew environment.
 
-1. Copy `azahar-exp4.wuhb` to `sd:/wiiu/apps/azahar/` (delete an older `azahar-exp*.wuhb`).
+1. Copy `azahar-exp5.wuhb` to `sd:/wiiu/apps/azahar/` (delete an older `azahar-exp*.wuhb`).
 2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/azahar/games/`.
-3. Launch **Azahar Exp4** from the Wii U Menu and pick a game.
+3. Launch **Azahar Exp5** from the Wii U Menu and pick a game.
 
 The first time a game shows a new effect, its pixel shader is compiled on the console in the background; a simpler
 stand-in draws meanwhile, so the first minutes of a new game can stutter. Compiled shaders are kept on the SD card.
