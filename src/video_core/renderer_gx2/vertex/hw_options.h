@@ -35,6 +35,9 @@ void SetCpuVertexShaders(const std::string& list);
 void SetCpuPrograms(const std::string& list);
 /// vtxalign: repack vertex arrays whose stride or attribute offsets aren't 4-byte aligned
 void SetVertexAlign(bool on);
+/// vtxwordfetch: unaligned byte attributes inside one aligned word fetched as 8_8_8_8 from that
+/// word (destination selects pick the bytes) instead of repacking the array (vertex/word_fetch.h)
+void SetVertexWordFetch(bool on);
 /// glsldump: write each hardware vertex shader's GLSL to <SD folder>/glsl/ (debug)
 void SetDumpVertexGlsl(bool on);
 /// glslvar=<name> (battery): hardware vertex shader overrides from glsl/<name>/ on the SD

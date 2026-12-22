@@ -40,6 +40,10 @@ struct HwOptions {
     // bytes and shorts tightly (NSMB2's bone indices and weights: the intro's Koopalings fell apart
     // on the console), so such loaders get a repacked copy with every attribute 4-byte aligned
     bool vertex_align = true;
+    // vtxwordfetch (default 0): with vtxalign, an unaligned byte attribute whose bytes lie in one
+    // aligned word is fetched as 8_8_8_8 from that word (the mask selects its bytes), so the
+    // loader needs no repack (NSMB2 u2@38) and I4 can place it (vertex/word_fetch.h)
+    bool word_fetch = false;
     // I4 gx2_vtxinplace (gxlab k5p): indexed draws bind every vertex array in place at vertex 0, so
     // the indices need no rebase and sparse draws no gather; u16 indices are read in place
     // (GX2_INDEX_TYPE_U16_LE, gx2_vtxinplace_idx=1) or copied byte-swapped, u8 ones widened. Any
@@ -77,7 +81,8 @@ struct HwCounters {
     u64 draws, vertices, fallbacks, too_large, gathered, pending;
     u64 cpu_gs, cpu_lighting, cpu_shadow; // why draws stay on the CPU
     u64 addr_cpu, nest_cpu, pred_cpu, pair_cpu;
-    u64 repacked_arrays, repacked_bytes, inplace_arrays;
+    u64 repacked_arrays, repacked_bytes, inplace_arrays; // repacked: copies made (once per array)
+    u64 word_arrays, word_streams; // vtxwordfetch: loader plans with word-fetched streams
     u64 vip_draws, vip_fallbacks, vip_idx_placed, vip_gather_saved;
     // gsgpu: geometry-shader draws on the GPU (and their points), and why the others stayed on the
     // CPU (by GsGpu::Reason; also counted in cpu_gs)

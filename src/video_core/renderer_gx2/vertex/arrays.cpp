@@ -22,9 +22,18 @@
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
 #include "video_core/renderer_gx2/vertex/hw_draw.h"
+#include "video_core/renderer_gx2/vertex/word_fetch.h"
 #include "video_core/wiiu_meas.h"
 
 namespace GX2 {
+
+static_assert(WordFetch::Type8 == GX2_ATTRIB_TYPE_8 && WordFetch::Type8_8 == GX2_ATTRIB_TYPE_8_8 &&
+              WordFetch::Type8_8_8_8 == GX2_ATTRIB_TYPE_8_8_8_8 &&
+              WordFetch::FlagInteger == GX2_ATTRIB_FLAG_INTEGER &&
+              WordFetch::FlagSigned == GX2_ATTRIB_FLAG_SIGNED &&
+              WordFetch::FlagScaled == GX2_ATTRIB_FLAG_SCALED);
+static_assert(Vertex::AttribMasks[1] >> 16 == ((0u << 8) | WordFetch::SelZero) &&
+              (Vertex::AttribMasks[1] & 0xFF) == WordFetch::SelOne);
 
 // The location of input register reg in the program (cached per pipeline)
 s32 RasterizerGX2::Pipeline::RegLocation(u32 reg) const {
@@ -181,15 +190,19 @@ inline void RasterizerGX2::AddLoaderStreams(HwDraw& d, const Pipeline& pipeline,
 inline void RasterizerGX2::PlanRepack(HwDraw& d, LoaderLayout& l, u32 byte_count) {
     // vtxalign: an unaligned stride or attribute offset gets a repacked copy (never in place)
     l.stride = byte_count;
-    if (g_opt.vertex_align) {
-        // (an in-place array also moves its streams by the base address modulo the buffer alignment)
-        l.repack = (byte_count & 3) != 0 || (g_opt.vertices_in_place && (l.data_addr & 3) != 0);
-        for (u32 s = l.first_stream; s < d.stream_count; s++)
-            l.repack |= (d.streams[s].offset & 3) != 0;
-    }
-    if (g_opt.s16_swapped_copy) [[unlikely]] {
-        for (u32 s = l.first_stream; s < d.stream_count; s++)
-            l.repack |= d.streams[s].endianSwap != Vertex::GuestSwap;
+    if (g_opt.word_fetch) [[unlikely]] {
+        PlanWordFetch(d, l, byte_count);
+    } else {
+        if (g_opt.vertex_align) {
+            // (an in-place array also moves its streams by the base address modulo the buffer alignment)
+            l.repack = (byte_count & 3) != 0 || (g_opt.vertices_in_place && (l.data_addr & 3) != 0);
+            for (u32 s = l.first_stream; s < d.stream_count; s++)
+                l.repack |= (d.streams[s].offset & 3) != 0;
+        }
+        if (g_opt.s16_swapped_copy) [[unlikely]] {
+            for (u32 s = l.first_stream; s < d.stream_count; s++)
+                l.repack |= d.streams[s].endianSwap != Vertex::GuestSwap;
+        }
     }
     if (!l.repack)
         return;
@@ -200,12 +213,37 @@ inline void RasterizerGX2::PlanRepack(HwDraw& d, LoaderLayout& l, u32 byte_count
         packed += Common::AlignUp(l.stream_bytes[s - l.first_stream], 4u);
     }
     l.stride = std::max(packed, 4u);
-    g_count.repacked_arrays++;
-    g_count.repacked_bytes += u64{l.stride} * d.copied;
     if (g_opt.dump_vertex_glsl)
         VertexDebug::LogRepack(byte_count, l.stride, d.use_gather, &d.streams[l.first_stream],
                                l.source_offset.data(), l.stream_bytes.data(),
                                d.stream_count - l.first_stream);
+}
+
+inline void RasterizerGX2::PlanWordFetch(HwDraw& d, LoaderLayout& l, u32 byte_count) {
+    // vtxwordfetch: PlanRepack's rule, with unaligned byte streams fetched as 8_8_8_8 from the
+    // aligned word that holds them (vertex/word_fetch.h) instead of a repack of the whole array
+    const u32 n = d.stream_count - l.first_stream;
+    std::array<WordFetch::Stream, 12> in{};
+    for (u32 i = 0; i < n; i++) {
+        const GX2AttribStream& s = d.streams[l.first_stream + i];
+        in[i] = {static_cast<u32>(s.format), l.stream_bytes[i], s.offset, s.endianSwap != Vertex::GuestSwap};
+    }
+    const auto plan = WordFetch::PlanLoader(byte_count, g_opt.vertices_in_place && (l.data_addr & 3) != 0,
+                                            in.data(), n, g_opt.vertex_align, g_opt.s16_swapped_copy, true);
+    l.repack = plan.repack;
+    if (!plan.word)
+        return;
+    for (u32 i = 0; i < n; i++) {
+        if (!(plan.word & (1u << i)))
+            continue;
+        GX2AttribStream& s = d.streams[l.first_stream + i];
+        const auto sel = WordFetch::For(in[i].format, in[i].bytes, in[i].offset);
+        s.offset = sel.offset;
+        s.format = static_cast<GX2AttribFormat>(WordFetch::WideFormat(in[i].format));
+        s.mask = WordFetch::Mask(s.mask, in[i].bytes, sel.first);
+        g_count.word_streams++;
+    }
+    g_count.word_arrays++;
 }
 
 inline bool RasterizerGX2::BindLoaderArray(HwDraw& d, const Pipeline& pipeline, u32 li, bool place) {
@@ -283,8 +321,11 @@ inline void RasterizerGX2::BindArrayWhereItIs(HwDraw& d, const LoaderLayout& l, 
 }
 
 inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count) {
-    // One attribute at a time into its aligned slot; the padding stays zero
+    // One attribute at a time into its aligned slot; the padding stays zero (counted here, once per
+    // copy: PlanRepack also runs in a failed I4 attempt)
     const u32 packed_size = l.stride * d.copied;
+    g_count.repacked_arrays++;
+    g_count.repacked_bytes += packed_size;
     u8* data = stream.Allocate(packed_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
     std::memset(data, 0, packed_size + 16);
     const u8* source = ArraySource(d, data_offset, byte_count, d.use_gather);

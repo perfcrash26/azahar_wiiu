@@ -181,6 +181,7 @@ private:
     bool BindLoaderArray(HwDraw& d, const Pipeline& pipeline, u32 loader, bool place);
     void AddLoaderStreams(HwDraw& d, const Pipeline& pipeline, LoaderLayout& l);
     void PlanRepack(HwDraw& d, LoaderLayout& l, u32 byte_count);
+    void PlanWordFetch(HwDraw& d, LoaderLayout& l, u32 byte_count);
     bool PlaceLoaderArray(HwDraw& d, const LoaderLayout& l);
     void BindArrayWhereItIs(HwDraw& d, const LoaderLayout& l, u8* in_place, u32 byte_count);
     void CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count);

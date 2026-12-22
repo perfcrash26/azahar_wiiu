@@ -130,6 +130,11 @@ void SetVertexAlign(bool on) {
     LOG_INFO(Render, "GX2 vertex repack for unaligned layouts {}", on ? "on" : "off");
 }
 
+void SetVertexWordFetch(bool on) {
+    g_opt.word_fetch = on;
+    LOG_INFO(Render, "GX2 unaligned byte attributes fetched from their aligned word {}", on ? "on" : "off");
+}
+
 void SetDumpVertexGlsl(bool on) {
     g_opt.dump_vertex_glsl = on;
     if (on)

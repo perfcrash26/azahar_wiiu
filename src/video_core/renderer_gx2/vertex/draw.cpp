@@ -418,6 +418,9 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
         LOG_INFO(Render, "VTXIP draws={} fallbacks={} idx_in_place={} gathers_saved={}", c.vip_draws,
                  c.vip_fallbacks, c.vip_idx_placed, c.vip_gather_saved);
     c.vip_draws = c.vip_fallbacks = c.vip_idx_placed = c.vip_gather_saved = 0;
+    if (g_opt.word_fetch)
+        LOG_INFO(Render, "VTXWF plans={} streams={}", c.word_arrays, c.word_streams);
+    c.word_arrays = c.word_streams = 0;
     LutRingLog();
     last = OSGetSystemTime();
 }
