@@ -47,6 +47,9 @@ add_library(azahar_host_src STATIC
     # direct GX2 vertex compiler and the PICA interpreter it is checked against (vsdirect/)
     ${AZAHAR_SRC}/video_core/renderer_gx2/vertex/gx2_direct/r700/backend.cpp
     ${AZAHAR_SRC}/video_core/renderer_gx2/vertex/gx2_direct/r700/picavs.cpp
+    # gsgpu: geometry-shader draws on the GPU, the pure parts (gx2/gsgpu_test.cpp)
+    ${AZAHAR_SRC}/video_core/renderer_gx2/vertex/gx2_direct/gs_route.cpp
+    ${AZAHAR_SRC}/video_core/shader/generator/shader_uniforms.cpp
     ${AZAHAR_SRC}/video_core/shader/shader_interpreter.cpp
     ${AZAHAR_SRC}/video_core/wiiu/vsh/decoded_interpreter.cpp
     ${AZAHAR_SRC}/video_core/shader/generator/shader_gen.cpp
@@ -73,6 +76,7 @@ add_executable(wiiu_host_tests
     gx2/cfsplit_test.cpp
     gx2/displaylist_test.cpp
     gx2/fbmemo_test.cpp
+    gx2/gsgpu_test.cpp
     gx2/inplace_test.cpp
     gx2/lutring_test.cpp
     gx2/standin_test.cpp

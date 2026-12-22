@@ -12,3 +12,7 @@ t1_cafe_units.txt  CafeGLSL 0.3.0's disassembly of those 74 programs, normalised
 
 Made by an exporter tool (not included) on gxlab branch
 citra-i9 at d1f0b22 with the x86 CafeGLSL 0.3.0 build; the census tool that logged the configs stays in gxlab.
+
+mhst-gs.txt        the one VS + geometry-shader program pair of Monster Hunter Stories' intro (GD4P dump of a diag build,
+                   run b0gs-6818): registers (GD4PR), code and swizzle words (GD4PC), uniforms (GD4PU). Copy of
+                   gxlab guests/3ds/i9/data/mhst-gs.txt (branch citra-b2gs, d2f6961); read by gx2/gsgpu_test.cpp.
