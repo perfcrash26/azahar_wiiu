@@ -2,7 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// vtxwordfetch (default 0): the host-independent rule of word fetch, unit tested on x86
+// vtxwordfetch (default 1): the host-independent rule of word fetch, unit tested on x86
 // (wiiu/tests/host/gx2/wordfetch_test.cpp). Latte fetches vertex data only at 4-byte aligned
 // offsets (vtxalign), so a loader with one unaligned attribute gets a repacked copy of the whole
 // array, and the I4 in-place draw falls back (NSMB2: u2@38 in a 40-byte vertex, ~0.94 MB/frame).

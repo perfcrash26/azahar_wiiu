@@ -40,7 +40,7 @@ struct HwOptions {
     // bytes and shorts tightly (NSMB2's bone indices and weights: the intro's Koopalings fell apart
     // on the console), so such loaders get a repacked copy with every attribute 4-byte aligned
     bool vertex_align = true;
-    // vtxwordfetch (default 0): with vtxalign, an unaligned byte attribute whose bytes lie in one
+    // vtxwordfetch (default 1 via keys.cpp): with vtxalign, an unaligned byte attribute whose bytes lie in one
     // aligned word is fetched as 8_8_8_8 from that word (the mask selects its bytes), so the
     // loader needs no repack (NSMB2 u2@38) and I4 can place it (vertex/word_fetch.h)
     bool word_fetch = false;

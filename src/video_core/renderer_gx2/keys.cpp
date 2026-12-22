@@ -90,8 +90,10 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     // vtxalign (default on, console pg5): Latte fetches 32-bit vertex elements only at 4-byte aligned
     // offsets; Pokemon OR's skinned models (bone weights at offsets 39/51) garbled on the console only
     SetVertexAlign(k.On("vtxalign", true));
-    // vtxwordfetch (default 0, A/B): unaligned byte attributes fetched from their aligned word, no repack
-    SetVertexWordFetch(k.On("vtxwordfetch", false));
+    // vtxwordfetch (default 1): unaligned byte attributes fetched from their aligned word, no repack.
+    // Console A/B (5da98355c): NSMB2 steady 44.4 -> 55.4 fps (+25 %), Pokemon OR + SM3DL + MK7 even;
+    // every video and audio hash equal 0/1. 0: repack as before.
+    SetVertexWordFetch(k.On("vtxwordfetch", true));
     SetDumpVertexGlsl(k.On("glsldump", false));
     SetGlslVariant(k.Get("glslvar"));
     SetIntAttributes(k.On("intattr", true));

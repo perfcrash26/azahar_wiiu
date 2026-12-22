@@ -190,7 +190,7 @@ inline void RasterizerGX2::AddLoaderStreams(HwDraw& d, const Pipeline& pipeline,
 inline void RasterizerGX2::PlanRepack(HwDraw& d, LoaderLayout& l, u32 byte_count) {
     // vtxalign: an unaligned stride or attribute offset gets a repacked copy (never in place)
     l.stride = byte_count;
-    if (g_opt.word_fetch) [[unlikely]] {
+    if (g_opt.word_fetch) {
         PlanWordFetch(d, l, byte_count);
     } else {
         if (g_opt.vertex_align) {
