@@ -7,14 +7,19 @@
 // refusals pass through), the program key, the per-instance vertex list, the gs_pica_data block and
 // the GS state left as the CPU path leaves it. The compiler's GS execution tests are in gxlab
 // (i9test G1-G5, branch citra-b2gs).
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <bit>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include "video_core/pica/regs_internal.h"
@@ -22,6 +27,10 @@
 #include "video_core/pica_types.h"
 #include "video_core/renderer_gx2/vertex/gx2_direct/gs_route.h"
 #include "video_core/shader/generator/shader_uniforms.h"
+#include "video_core/pica/output_vertex.h"
+#include "video_core/pica/shader_unit.h"
+#include "video_core/shader/shader_interpreter.h"
+#include "../vsdirect/r700_interp.h"
 
 using GX2::GsGpu::Reason;
 using Pica::PipelineRegs;
@@ -39,15 +48,16 @@ struct Pair {
     bool ok = false;
 };
 
-std::unique_ptr<Pair> LoadMhst() {
+std::unique_ptr<Pair> Load(const char* name) {
     auto p = std::make_unique<Pair>();
     std::memset(static_cast<void*>(p->regs.get()), 0, sizeof(Regs));
-    std::ifstream f(std::string(AZAHAR_HOST_TEST_DATA_VSDIRECT "/") + "mhst-gs.txt");
+    std::ifstream f(std::string(AZAHAR_HOST_TEST_DATA_VSDIRECT "/") + name);
     if (!f)
         return p;
     Regs& r = *p->regs;
-    u32 vs_map = 0;
+    u64 vs_map = 0;
     u32 fmt[16] = {}, cnt[16] = {}, nattr = 0;
+    bool def[16] = {};
     bool code = false;
     for (std::string l; std::getline(f, l);) {
         std::istringstream s(l);
@@ -67,7 +77,7 @@ std::unique_ptr<Pair> LoadMhst() {
             u.input_attribute_to_register_map_high = hi;
             u.output_mask.Assign(out);
             if (a == "vsregs")
-                vs_map = lo;
+                vs_map = static_cast<u64>(hi) << 32 | lo;
         } else if (tag == "GD4PR" && a == "gsconf") {
             u32 mode, topo, total;
             s >> x >> mode >> x >> x >> x >> x >> x >> x >> x >> topo >> x >> total;
@@ -92,7 +102,34 @@ std::unique_ptr<Pair> LoadMhst() {
                 s >> t;
                 unsigned i, fm, c;
                 if (std::sscanf(t.c_str(), "%u:%ux%u", &i, &fm, &c) == 3 && i < 16)
-                    fmt[i] = fm, cnt[i] = c;
+                    fmt[i] = fm, cnt[i] = c, def[i] = t.back() == 'd'; // "d": a default attribute
+
+            }
+        } else if (tag == "GD4PU" && (a == "vs" || a == "gs")) {
+            // uniforms: "f<n> x y z w" (hex floats), "b <bits> i x,y,z,w x4" (bits: 4 hex digits or 16 0/1)
+            auto& u = (a == "vs" ? *p->vs : *p->gs).uniforms;
+            s >> b;
+            if (b.size() > 1 && b[0] == 'f') {
+                const u32 j = static_cast<u32>(std::stoul(b.substr(1)));
+                std::string v[4];
+                s >> v[0] >> v[1] >> v[2] >> v[3];
+                if (j < u.f.size())
+                    u.f[j] = Common::MakeVec(Pica::f24::FromFloat32(std::strtof(v[0].c_str(), nullptr)),
+                                             Pica::f24::FromFloat32(std::strtof(v[1].c_str(), nullptr)),
+                                             Pica::f24::FromFloat32(std::strtof(v[2].c_str(), nullptr)),
+                                             Pica::f24::FromFloat32(std::strtof(v[3].c_str(), nullptr)));
+            } else if (b == "b") {
+                std::string bits, it;
+                s >> bits >> it;
+                for (u32 j = 0; j < 16; j++)
+                    u.b[j] = bits.size() == 16 ? bits[j] == '1' : (std::stoul(bits, nullptr, 16) >> j & 1) != 0;
+                for (u32 j = 0; j < 4; j++) {
+                    std::string q;
+                    unsigned x0 = 0, x1 = 0, x2 = 0, x3 = 0;
+                    if (s >> q && std::sscanf(q.c_str(), "%u,%u,%u,%u", &x0, &x1, &x2, &x3) == 4)
+                        u.i[j] = Common::MakeVec<u8>(static_cast<u8>(x0), static_cast<u8>(x1), static_cast<u8>(x2),
+                                                     static_cast<u8>(x3));
+                }
             }
         } else if (tag == "GD4PC") {
             s >> b;
@@ -108,9 +145,13 @@ std::unique_ptr<Pair> LoadMhst() {
         }
     }
     // renderer_gx2 FillExtraConfig (intattr=1): float as it is, UBYTE unsigned, other integers signed,
-    // fewer than 4 elements: w = 1 (MHST: attributes 0-7 load registers 0-7)
-    for (u32 a = 0; a < nattr && a < 8; a++) {
-        const u32 reg = vs_map >> (4 * a) & 15;
+    // fewer than 4 elements: w = 1; default attributes stay float (MHST: attributes 0-7 load registers 0-7)
+    for (u32 a = 0; a < nattr && a < 16; a++) {
+        const u32 reg = static_cast<u32>(vs_map >> (4 * a) & 15);
+        if (def[a]) {
+            p->flags[reg] = i9::LF_FLOAT;
+            continue;
+        }
         u8 lf = fmt[a] == 3 ? i9::LF_FLOAT : fmt[a] == 0 ? i9::LF_SINT : fmt[a] == 1 ? i9::LF_UINT : i9::LF_SINT;
         if (fmt[a] != 3 && cnt[a] < 4)
             lf |= i9::LF_ONEW;
@@ -138,6 +179,233 @@ struct Compiled {
         return c->CompileGs(vin, gin, out, topo);
     }
 };
+
+std::unique_ptr<Pair> LoadMhst() {
+    return Load("mhst-gs.txt");
+}
+
+// One vertex of the compiled pair in the R700 interpreter: R0 = (corner, 0, 0, instance 0), the
+// fetched inputs (sq_vtx_semantic) from `in`, every other GPR `fill` (a value no program writes
+// on purpose); uniform blocks 0 / 2 from the pair's VS / GS uniforms, block 1 zero
+struct Exec {
+    std::unique_ptr<r700::Vm> vm = std::make_unique<r700::Vm>();
+    bool ok = false;
+};
+
+Exec RunCorner(const Compiled& c, const Pair& p, u32 corner, u32 fill, const u32 (&in)[16][4]) {
+    Exec e;
+    r700::Vm& vm = *e.vm;
+    for (auto& g : vm.gpr)
+        for (u32& w : g)
+            w = fill;
+    vm.gpr[0][0] = corner;
+    vm.gpr[0][1] = vm.gpr[0][2] = vm.gpr[0][3] = 0;
+    const i9::VsRegs& r = c.out.regs;
+    for (u32 k = 0; k < r.num_sq_vtx_semantic && k < 32; k++) {
+        const u32 loc = r.sq_vtx_semantic[k];
+        if (loc < 16)
+            std::memcpy(vm.gpr[k + 1], in[loc], 16);
+    }
+    static VSPicaUniformData b0, b2;
+    static std::array<u32, 8> b1{};
+    b0.SetFromRegs(*p.vs);
+    b2.SetFromRegs(*p.gs);
+    vm.block[0] = reinterpret_cast<const u32*>(&b0);
+    vm.blockVec4[0] = sizeof(b0) / 16;
+    vm.block[1] = b1.data();
+    vm.blockVec4[1] = 2;
+    vm.block[2] = reinterpret_cast<const u32*>(&b2);
+    vm.blockVec4[2] = sizeof(b2) / 16;
+    e.ok = vm.Run(c.out.prog.code, c.out.prog.size);
+    return e;
+}
+
+// Inputs as the fetch shader gives them: floats in [-2, 2], or small integers for integer loads
+void MakeInputs(const Pair& p, u32 seed, u32 (&in)[16][4]) {
+    for (u32 reg = 0; reg < 16; reg++)
+        for (u32 c = 0; c < 4; c++) {
+            seed = seed * 1664525u + 1013904223u;
+            const float f = static_cast<float>(seed >> 8) / static_cast<float>(1u << 24) * 4.f - 2.f;
+            const bool integer = (p.flags[reg] & (i9::LF_SINT | i9::LF_UINT)) != 0;
+            in[reg][c] = integer ? (seed >> 24) : std::bit_cast<u32>(f);
+        }
+}
+
+// The first export word that differs between two runs ("" = none)
+std::string ExportDiff(const r700::Vm& a, const r700::Vm& b) {
+    if (a.posDone != b.posDone || a.paramMask != b.paramMask)
+        return "export set";
+    for (u32 k = 0; k < 4; k++)
+        if (a.pos[k] != b.pos[k])
+            return "pos." + std::string(1, "xyzw"[k]);
+    for (u32 n = 0; n < 32; n++)
+        for (u32 k = 0; k < 4; k++)
+            if ((a.paramMask >> n & 1) && a.param[n][k] != b.param[n][k])
+                return "param" + std::to_string(n) + "." + std::string(1, "xyzw"[k]);
+    return "";
+}
+
+// Every corner of every point: no export may depend on a GPR the program neither loads nor writes
+// (on the GPU such a register holds what the last program left there: pictures that vary run to run)
+// Azahar's CPU path for one point (as GeometryPipeline_Point): the VS on the interpreter, its
+// outputs into the GS unit's inputs, the GS; each triangle's three vertices (winding applied as the
+// rasterizer's assembler would see them: the GPU index list's order)
+struct RefTri {
+    Pica::AttributeBuffer v[3];
+};
+std::vector<RefTri> RunCpu(Pair& p, const u32 (&in)[16][4]) {
+    const Regs& r = *p.regs;
+    Pica::AttributeBuffer input{};
+    for (u32 a = 0; a <= r.vs.max_input_attribute_index; a++) {
+        const u32 reg = r.vs.GetRegisterForAttribute(a);
+        const bool integer = (p.flags[reg] & (i9::LF_SINT | i9::LF_UINT)) != 0;
+        float f[4];
+        for (u32 c = 0; c < 4; c++)
+            f[c] = integer ? static_cast<float>(in[reg][c]) : std::bit_cast<float>(in[reg][c]);
+        input[a] = Common::MakeVec(Pica::f24::FromFloat32(f[0]), Pica::f24::FromFloat32(f[1]),
+                                   Pica::f24::FromFloat32(f[2]), Pica::f24::FromFloat32(f[3]));
+    }
+    Pica::Shader::InterpreterEngine engine;
+    Pica::ShaderUnit vsu;
+    vsu.LoadInput(r.vs, input);
+    engine.SetupBatch(*p.vs, r.vs.main_offset);
+    engine.Run(*p.vs, vsu);
+    Pica::AttributeBuffer vs_out{};
+    vsu.WriteOutput(r.vs, vs_out);
+
+    std::vector<RefTri> tris;
+    std::vector<Pica::AttributeBuffer> got;
+    std::vector<bool> winds;
+    bool wind = false;
+    Pica::GeometryShaderUnit gsu;
+    // a prim emit: the winding setter (if set), then the slots 0 1 2 (PrimitiveAssembler: 1 0 2 after a winding)
+    gsu.SetVertexHandlers(
+        [&](const Pica::AttributeBuffer& v) {
+            if (got.size() % 3 == 0)
+                winds.push_back(std::exchange(wind, false));
+            got.push_back(v);
+        },
+        [&] { wind = true; });
+    gsu.ConfigOutput(r.gs);
+    gsu.LoadInput(r.gs, vs_out);
+    engine.SetupBatch(*p.gs, r.gs.main_offset);
+    engine.Run(*p.gs, gsu);
+    for (std::size_t k = 0; k + 2 < got.size(); k += 3) {
+        const bool wd = winds[k / 3];
+        tris.push_back(RefTri{{got[k + (wd ? 1 : 0)], got[k + (wd ? 0 : 1)], got[k + 2]}});
+    }
+    return tris;
+}
+
+// The value of semantic s (0-23) in an attribute buffer laid out as the rasterizer's attributes
+float Semantic(const Regs& r, const Pica::AttributeBuffer& v, u32 s, bool& found) {
+    found = false;
+    for (u32 a = 0; a < std::min<u32>(r.rasterizer.vs_output_total, 7); a++)
+        for (u32 c = 0; c < 4; c++)
+            if ((r.rasterizer.vs_output_attributes[a].raw >> (8 * c) & 0x1F) == s) {
+                found = true;
+                return v[a][c].ToFloat32();
+            }
+    return 0.f;
+}
+
+bool Close(float a, float b) {
+    if (std::isnan(a) || std::isnan(b))
+        return std::isnan(a) && std::isnan(b);
+    return std::fabs(a - b) <= 1e-3f * std::max(1.f, std::max(std::fabs(a), std::fabs(b)));
+}
+
+// The GPU pair against the CPU path, point by point: position x / y / w and colour of each corner
+// of each triangle (as the GPU's index list orders them), for random inputs. gs_shift: added to every
+// GS float uniform (both paths; the dumps' VS and GS uniforms are almost equal)
+std::string CompareWithCpu(const char* name, u32 sets, float gs_shift = 0.f) {
+    auto p = Load(name);
+    if (!p->ok)
+        return "not loaded";
+    for (auto& f : p->gs->uniforms.f)
+        f = Common::MakeVec(Pica::f24::FromFloat32(f.x.ToFloat32() + gs_shift),
+                            Pica::f24::FromFloat32(f.y.ToFloat32() + gs_shift),
+                            Pica::f24::FromFloat32(f.z.ToFloat32() + gs_shift),
+                            Pica::f24::FromFloat32(f.w.ToFloat32() + gs_shift));
+    Compiled c;
+    if (const char* why = c.Compile(*p))
+        return why;
+    const Regs& r = *p->regs;
+    for (u32 set = 0; set < sets; set++) {
+        u32 in[16][4];
+        MakeInputs(*p, 0x9E3779B9u + set * 104729u, in);
+        const std::vector<RefTri> tris = RunCpu(*p, in);
+        if (tris.size() * 3 != c.topo.numIndices)
+            return "triangles: CPU " + std::to_string(tris.size()) + ", GPU " + std::to_string(c.topo.numIndices / 3);
+        for (u32 t = 0; t < tris.size(); t++) {
+            for (u32 k = 0; k < 3; k++) {
+                const u32 corner = c.topo.index[3 * t + k];
+                const Exec e = RunCorner(c, *p, corner, 0, in);
+                if (!e.ok)
+                    return std::string("vm: ") + e.vm->err;
+                // the GPU's vertex k of triangle t against the CPU's (the order decides what culling keeps)
+                bool any = false;
+                std::string why;
+                for (u32 j = k; j == k; j++) {
+                    const auto& v = tris[t].v[j];
+                    bool f;
+                    const float x = Semantic(r, v, 0, f), y = Semantic(r, v, 1, f), w = Semantic(r, v, 3, f);
+                    const float gx = std::bit_cast<float>(e.vm->pos[0]), gy = std::bit_cast<float>(e.vm->pos[1]),
+                                gw = std::bit_cast<float>(e.vm->pos[3]);
+                    bool ok = Close(gx, x) && Close(gy, y) && Close(gw, w);
+                    for (u32 cc = 0; cc < 4 && ok; cc++) {
+                        bool has;
+                        const float col = Semantic(r, v, 8 + cc, has);
+                        if (has)
+                            ok = Close(std::bit_cast<float>(e.vm->param[1][cc]), std::min(std::fabs(col), 1.f));
+                    }
+                    for (u32 cc = 0; cc < 2 && ok; cc++) {
+                        bool has;
+                        const float tc = Semantic(r, v, 12 + cc, has);
+                        if (has)
+                            ok = Close(std::bit_cast<float>(e.vm->param[2][cc]), tc);
+                    }
+                    any = ok;
+                    if (j == k)
+                        why = "set " + std::to_string(set) + " tri " + std::to_string(t) + " vertex " +
+                              std::to_string(k) + " (corner " + std::to_string(corner) + "): GPU pos " +
+                              std::to_string(gx) + " " + std::to_string(gy) + " " + std::to_string(gw) +
+                              " col " + std::to_string(std::bit_cast<float>(e.vm->param[1][3])) + " tc " +
+                              std::to_string(std::bit_cast<float>(e.vm->param[2][0])) + " " +
+                              std::to_string(std::bit_cast<float>(e.vm->param[2][1])) + "; CPU pos " +
+                              std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(w);
+                }
+                if (!any)
+                    return why;
+            }
+        }
+    }
+    return "";
+}
+
+void CheckNoUnwrittenReads(const char* name) {
+    auto p = Load(name);
+    REQUIRE(p->ok);
+    Compiled c;
+    const char* why = c.Compile(*p);
+    INFO(name << ": " << (why ? why : ""));
+    REQUIRE(why == nullptr);
+    for (u32 set = 0; set < 8; set++) {
+        u32 in[16][4];
+        MakeInputs(*p, 0x1234567u + set * 7919u, in);
+        for (u32 corner = 0; corner < c.topo.corners; corner++) {
+            const Exec a = RunCorner(c, *p, corner, 0x00000000u, in);
+            const Exec b = RunCorner(c, *p, corner, 0x7F7FFFFFu, in); // largest finite float
+            const Exec n = RunCorner(c, *p, corner, 0xBF800000u, in); // -1.0
+            INFO(name << " set " << set << " corner " << corner << ": " << a.vm->err << b.vm->err);
+            REQUIRE(a.ok);
+            REQUIRE(b.ok);
+            REQUIRE(n.ok);
+            CHECK(ExportDiff(*a.vm, *b.vm) == "");
+            CHECK(ExportDiff(*a.vm, *n.vm) == "");
+        }
+    }
+}
 
 void Copy(Regs& d, const Regs& s) {
     std::memcpy(static_cast<void*>(&d), &s, sizeof(Regs));
@@ -316,6 +584,36 @@ TEST_CASE("gsgpu key: equal for equal inputs, different for each input", "[gx2][
     // registers the pair does not read do not change it
     CHECK(!changed([](Regs& m) { m.rasterizer.vs_output_attributes[6].raw ^= 1; })); // past vs_output_total
     CHECK(!changed([](Regs& m) { m.pipeline.num_vertices = 77; }));
+}
+
+TEST_CASE("gsgpu exec: the MHST pair's exports read no GPR it does not load or write", "[gx2][gsgpu]") {
+    CheckNoUnwrittenReads("mhst-gs.txt");
+}
+
+TEST_CASE("gsgpu exec: the Pokemon OR title pair's exports read no GPR it does not load or write", "[gx2][gsgpu]") {
+    CheckNoUnwrittenReads("pokeor-gs.txt");
+}
+
+TEST_CASE("gsgpu exec: the MHST pair draws what the CPU path draws", "[gx2][gsgpu]") {
+    CHECK(CompareWithCpu("mhst-gs.txt", 16) == "");
+}
+
+TEST_CASE("gsgpu exec: the Pokemon OR title pair draws what the CPU path draws", "[gx2][gsgpu]") {
+    CHECK(CompareWithCpu("pokeor-gs.txt", 16) == "");
+}
+
+TEST_CASE("gsgpu exec: the comparison catches the GS path's planted bugs (r700 mutants 31-37)", "[gx2][gsgpu]") {
+    // 32 (banks never swap) and 34 (input map ignored) change nothing in these pairs: both write their
+    // outputs before every EMIT and load the GS inputs in order (identity map)
+    std::string missed;
+    for (int m = 31; m <= 37; m++) {
+        r700::gMutant = m;
+        const bool caught = CompareWithCpu("mhst-gs.txt", 4, 0.25f) != "" || CompareWithCpu("pokeor-gs.txt", 4, 0.25f) != "";
+        r700::gMutant = 0;
+        if (!caught)
+            missed += " " + std::to_string(m);
+    }
+    CHECK(missed == " 32 34");
 }
 
 TEST_CASE("gsgpu instances: one per point; indexed draws read the point's index", "[gx2][gsgpu]") {
