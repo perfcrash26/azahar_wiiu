@@ -2,6 +2,21 @@
 
 By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); known issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
+## Exp6 (2026-12)
+- Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Monster Hunter Stories intro 33.4 fps (Exp5: 21.2), Pokemon
+  Omega Ruby title 48.5 fps (45.2), New Super Mario Bros. 2 from boot 55.0 fps (45.8). Other games within ~2 %.
+- Geometry shaders on the GPU (`gsgpu`, default on): point-mode geometry-shader draws with a straight-line program
+  run as one GX2 shader (vertex and geometry stages together) drawn instanced, one instance per point, instead of
+  on the CPU. 32-bit float per-instance streams are fetched from word-swapped copies, which fixed Pokemon's title
+  smoke being drawn too thick. Tested against Azahar's CPU geometry pipeline on recorded draws (host tests) and by
+  frame hashes in an emulator.
+- Vertex word fetch (`vtxwordfetch`, default on): an unaligned byte attribute inside one aligned word is fetched
+  from that word, so the array needs no repacked copy (New Super Mario Bros. 2's main vertex layout).
+- Splash: "Azahar 3DS Emulator for Wii U", the version line with the Exp level, and a credit line for the Azahar
+  team and the Citra developers.
+- Code: the geometry-shader and hardware-vertex draws split into steps that share their parts; the diag build's
+  counters are compiled out of the final build.
+
 ## Exp5 (2026-12)
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Zelda: A Link Between Worlds 33.0 fps (Exp4: 17.1), Super
   Mario 3D Land 35.4 fps (28.6), Monster Hunter Stories intro 21.2 fps (20.0; the intro's first 700 frames

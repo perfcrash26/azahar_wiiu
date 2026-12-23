@@ -7,6 +7,31 @@ frame rate, 60 fps = full speed (= 100%). Free-play figures are averages over a 
 
 - Known problems per game: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)
 
+## Exp6
+
+Battery `bench6` (`wiiu/tests/battery/batteries/bench6.cfg`: the `bench5` runs, plus Monster Hunter Stories from boot
+into the field and two Pokemon controls with `gsgpu=0`) on the Exp6 diag build (18/18 runs), with the default
+settings. Frame hashes equal Exp5's at every checked frame, except Pokemon's title at 5710 / 5800, where the
+geometry-shader draws now run on the GPU.
+
+| Game | Speed | Scene | Exp5 | Notes |
+|---|---|---|---|---|
+| New Super Mario Bros. 2 | 89% (53.3 fps) | first level, from a save state | 88% (52.9) | 53.3 and 53.2 fps in two runs |
+| New Super Mario Bros. 2 | 84% (50.3 fps) | longer stretch of the level | 83% (49.9) | from boot to frame 3850: 55.0 fps (Exp5 45.8) |
+| Mario Kart 7 | 70% (41.8 fps) | race, from a save state | 69% (41.2) | 41.6 and 42.0 fps in two runs |
+| Mario Kart 7 | 81% (48.4 fps) | longer race | 79% (47.3) | |
+| Pokemon Omega Ruby | 81% (48.5 fps) | title screen | 75% (45.2) | 48.6 and 48.4 fps; `gsgpu=0` 45.5 and 45.7 |
+| Pokemon Omega Ruby | 78% (46.6 fps) | walking in gameplay, from a save state | 76% (45.6) | |
+| Super Mario 3D Land | 60% (36.1 fps) | level, from a save state | 59% (35.4) | 36.2 and 36.1 fps in two runs |
+| Zelda: Ocarina of Time 3D | 99% (59.4 fps) | from a save state | 99% (59.3) | |
+| Zelda: A Link Between Worlds | 56% (33.5 fps) | from a save state | 55% (33.0) | |
+| Fire Emblem Echoes | 100% (59.8 fps) | intro video, from boot | 100% (59.8) | |
+| Monster Hunter Stories | 56% (33.4 fps) | intro video, from boot | 35% (21.2) | geometry-shader draws on the GPU |
+| Monster Hunter Stories | 14% (8.5 fps) | from boot into the first field (title, menus, field) | - | new run; the field itself 5.7-7.5 fps |
+
+The Pokemon title figures were measured just before the fix of its geometry-shader smoke (with `gsgpu=1` the
+smoke over Groudon was drawn too thick; fixed in Exp6, the picture now equals `gsgpu=0`'s).
+
 ## Exp5
 
 Battery `bench5` (`wiiu/tests/battery/batteries/bench5.cfg`, the Exp4 `bench` runs) on the Exp5 diag build (15/15

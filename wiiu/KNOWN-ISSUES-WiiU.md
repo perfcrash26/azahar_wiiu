@@ -3,6 +3,16 @@
 By build, the latest first. See [README-WiiU.md](README-WiiU.md) for installing and settings, and
 [BENCHES-WiiU.md](BENCHES-WiiU.md) for speed.
 
+## Exp6
+
+As Exp5 (below), with these changes:
+- **Monster Hunter Stories:** the intro is faster (its geometry-shader draws now run on the GPU, ~33 fps), but the
+  first field runs at ~6-7 fps: the GPU thread is the limit (vertex array copies and waits for the GPU). Next to be
+  worked on.
+- **Geometry shaders:** only point-mode geometry shaders with a straight-line program run on the GPU (`gsgpu`); the
+  others stay on the CPU, as before. Per-instance streams other than 32-bit floats have not been tested on the GPU
+  path yet.
+
 ## Exp5
 
 As Exp4 (below), with these changes:
