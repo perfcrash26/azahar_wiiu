@@ -65,7 +65,7 @@ void LogStatus(std::uint32_t frame, int stuck_s) {
                                              "present",  "present_wait", "gx2_compile",
                                              "gx2_submit", "gx2_wait", "readback", "gx2_upload",
                                              "gpu_wait", "gx2_fb", "gx2_tex", "gx2_pipe",
-                                             "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "none"};
+                                             "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "gx2_commit", "gpu_idle", "gx2_sync", "gpu_item", "y2r", "y2r_flush", "none"};
     const int b = emu_bucket;
     const std::uint32_t gpc = guest_pc ? *guest_pc : 0;
     char fs_now[48] = "";
