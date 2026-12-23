@@ -21,6 +21,7 @@
 #include "video_core/renderer_gx2/texture/texdec.h"
 #include "video_core/renderer_gx2/texture/texture_runtime.h"
 #include "video_core/wiiu_meas.h"
+#include "video_core/renderer_gx2/diag/census_wiiu.h"
 
 namespace VideoCore {
 template class RasterizerCache<GX2::Traits>;
@@ -384,6 +385,8 @@ void TextureRuntime::WaitIdle(WaitSite site) {
         }
         {
             WiiUPerf::Scope perf_wait(WiiUPerf::Sub::Gx2Wait);
+            ::GX2::Census::WaitScope census_wait(static_cast<::GX2::Census::WaitAt>(static_cast<u32>(::GX2::Census::WaitAt::IdleOther) + site),
+                                          site == WaitOther ? static_cast<u32>(reinterpret_cast<uintptr_t>(__builtin_return_address(0))) : 0);
             GX2DrawDone();
         }
         if (log) {

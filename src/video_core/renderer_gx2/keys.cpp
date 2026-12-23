@@ -12,6 +12,8 @@
 #include "video_core/renderer_gx2/pixel/async_compile.h"
 #include "video_core/renderer_gx2/keys.h"
 #include "video_core/renderer_gx2/diag/displaylist_api.h"
+#include "video_core/renderer_gx2/diag/census.h"
+#include "video_core/renderer_gx2/core/stream_size.h"
 #include "common/wiiu_perf.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
@@ -250,6 +252,10 @@ void ApplyDebugKeys(const Common::FeatureKeys& k, bool gx2) {
 // Measurement (meas, gpusplit, ...), frameskip, flushskip, fastvs
 void ApplyDiagKeys(const Common::FeatureKeys& k) {
     WiiUMeas::g_on = k.On("meas", false);
+    // Exp7 MHST field data pass (diag/census.h): vertex copy reasons + reuse, gx2_wait sites
+    GX2::Census::g_copies = k.On("vcensus", false);
+    GX2::Census::g_waits = k.On("wcensus", false);
+    g_stream_buffer_bytes = StreamBufferBytes(static_cast<long>(k.Num("streammb", kStreamBufferMiB)));
     WiiUMeas::g_upmeas = k.On("upmeas", false); // U1: texture upload volume, timing, repeats
     WiiUMeas::g_texskip = k.On("texskip", false); // G1 (pa28, exact): Pokemon +11%, MK7/NSMB2 hashes identical
     WiiUMeas::g_texskip_wait = k.On("texskipwait", false); // 2026-12-09 core-0 stall hunt

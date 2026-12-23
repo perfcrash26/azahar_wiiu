@@ -28,6 +28,7 @@
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/wiiu_meas.h"
+#include "video_core/renderer_gx2/diag/census.h"
 
 namespace GX2 {
 
@@ -417,6 +418,20 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
         if (g_opt.word_fetch)
             LOG_INFO(Render, "VTXWF plans={} streams={}", c.word_arrays, c.word_streams);
         c.word_arrays = c.word_streams = 0;
+    }
+    if (Census::g_copies || Census::g_waits) {
+        static u32 census_last_frame = 0;
+        const u32 now = Census::g_frames.load(std::memory_order_relaxed);
+        const u32 frames = now - census_last_frame;
+        census_last_frame = now;
+        if (Census::g_copies) {
+            LOG_INFO(Render, "{} reuse_entries={}", Census::g_copy_window.Line(frames), Census::g_reuse.Size());
+            Census::g_copy_window = {};
+        }
+        if (Census::g_waits) {
+            LOG_INFO(Render, "{}", Census::g_wait_window.Line(frames));
+            Census::g_wait_window = {};
+        }
     }
     LutRingLog();
     last = OSGetSystemTime();

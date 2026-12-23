@@ -18,6 +18,7 @@
 #include "video_core/renderer_gx2/texture/lut.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
 #include "video_core/wiiu_meas.h"
+#include "video_core/renderer_gx2/diag/census_wiiu.h"
 
 namespace GX2 {
 
@@ -46,6 +47,7 @@ struct Gx2Clock { // InPlace::FenceRing's GPU: GX2 timestamps
     void Flush() { GX2Flush(); }
     void Wait(s64 t) {
         WiiUPerf::Scope perf_wait(WiiUPerf::Sub::Gx2Wait);
+        Census::WaitScope census_wait(Census::WaitAt::LutRing);
         GX2WaitTimeStamp(t);
     }
 };

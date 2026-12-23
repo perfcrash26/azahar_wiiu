@@ -27,6 +27,7 @@
 #include "video_core/renderer_gx2/pixel/shared_shaders.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/renderer_gx2/core/util.h"
+#include "video_core/renderer_gx2/diag/census_wiiu.h"
 
 namespace GX2 {
 
@@ -62,6 +63,7 @@ u8* StreamBuffer::Allocate(u32 size, u32 alignment) {
         // Everything behind us may still be queued for the GPU
         {
             WiiUPerf::Scope perf_wait(WiiUPerf::Sub::Gx2Wait);
+            Census::WaitScope census_wait(Census::WaitAt::Ring);
             GX2DrawDone();
         }
         start = 0;

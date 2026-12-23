@@ -73,6 +73,7 @@ target_compile_options(azahar_host_src PRIVATE -w)
 add_executable(wiiu_host_tests
     app/battery_config_test.cpp
     app/title_text_test.cpp
+    gx2/census_test.cpp
     gx2/cfsplit_test.cpp
     gx2/displaylist_test.cpp
     gx2/fbmemo_test.cpp
