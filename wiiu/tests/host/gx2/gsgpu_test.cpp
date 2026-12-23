@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <fmt/format.h>
 #include "video_core/pica/regs_internal.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/pica_types.h"
@@ -253,7 +254,8 @@ std::string ExportDiff(const r700::Vm& a, const r700::Vm& b) {
 struct RefTri {
     Pica::AttributeBuffer v[3];
 };
-std::vector<RefTri> RunCpu(Pair& p, const u32 (&in)[16][4]) {
+std::vector<RefTri> RunCpu(Pair& p, const u32 (&in)[16][4], Pica::ShaderUnit* keep_vs = nullptr,
+                           Pica::GeometryShaderUnit* keep_gs = nullptr) {
     const Regs& r = *p.regs;
     Pica::AttributeBuffer input{};
     for (u32 a = 0; a <= r.vs.max_input_attribute_index; a++) {
@@ -266,7 +268,8 @@ std::vector<RefTri> RunCpu(Pair& p, const u32 (&in)[16][4]) {
                                    Pica::f24::FromFloat32(f[2]), Pica::f24::FromFloat32(f[3]));
     }
     Pica::Shader::InterpreterEngine engine;
-    Pica::ShaderUnit vsu;
+    Pica::ShaderUnit fresh_vs;
+    Pica::ShaderUnit& vsu = keep_vs ? *keep_vs : fresh_vs;
     vsu.LoadInput(r.vs, input);
     engine.SetupBatch(*p.vs, r.vs.main_offset);
     engine.Run(*p.vs, vsu);
@@ -277,7 +280,8 @@ std::vector<RefTri> RunCpu(Pair& p, const u32 (&in)[16][4]) {
     std::vector<Pica::AttributeBuffer> got;
     std::vector<bool> winds;
     bool wind = false;
-    Pica::GeometryShaderUnit gsu;
+    Pica::GeometryShaderUnit fresh_gs;
+    Pica::GeometryShaderUnit& gsu = keep_gs ? *keep_gs : fresh_gs;
     // a prim emit: the winding setter (if set), then the slots 0 1 2 (PrimitiveAssembler: 1 0 2 after a winding)
     gsu.SetVertexHandlers(
         [&](const Pica::AttributeBuffer& v) {
@@ -405,6 +409,124 @@ void CheckNoUnwrittenReads(const char* name) {
             CHECK(ExportDiff(*a.vm, *n.vm) == "");
         }
     }
+}
+
+// The dump's real points (GD4PL "v0v1": the first two vertices of each loader, float attributes) and
+// default attributes (GD4PD), as the registers the VS loads (attribute -> register by the VS map)
+bool RealInputs(const char* name, u32 point, u32 (&in)[16][4]) {
+    std::ifstream f(std::string(AZAHAR_HOST_TEST_DATA_VSDIRECT "/") + name);
+    u64 vs_map = 0;
+    u32 cnt[16] = {};
+    bool any = false;
+    std::memset(in, 0, sizeof(in));
+    for (std::string l; std::getline(f, l);) {
+        std::istringstream s(l);
+        std::string tag, a, x;
+        s >> tag >> a;
+        if (tag == "GD4PR" && a == "vsregs") {
+            u32 inb, lo, hi;
+            s >> x >> std::hex >> inb >> x >> lo >> hi;
+            vs_map = static_cast<u64>(hi) << 32 | lo;
+        } else if (tag == "GD4PR" && a == "attrs") {
+            u32 n;
+            s >> n;
+            for (u32 k = 0; k < n; k++) {
+                std::string t;
+                unsigned i, fm, c;
+                s >> t;
+                if (std::sscanf(t.c_str(), "%u:%ux%u", &i, &fm, &c) == 3 && i < 16)
+                    cnt[i] = c;
+            }
+        } else if (tag == "GD4PL") {
+            // "loader <n> offset <hex> bytes <n> comps <a> [<a> ...] | v0v1 <hex>"
+            u32 bytes = 0;
+            std::vector<u32> comps;
+            std::string hex;
+            s >> x >> x >> x >> x >> std::dec >> bytes >> x;
+            for (std::string t; s >> t && t != "|";)
+                comps.push_back(static_cast<u32>(std::stoul(t)));
+            s >> x >> hex;
+            u32 off = 0;
+            for (u32 attr : comps) {
+                const u32 reg = static_cast<u32>(vs_map >> (4 * attr) & 15);
+                for (u32 c = 0; c < 4; c++) {
+                    float v = c == 3 ? 1.f : 0.f;
+                    if (c < cnt[attr]) {
+                        const std::size_t at = 2 * (point * bytes + off + 4 * c);
+                        u32 w = 0;
+                        for (u32 b = 0; b < 4 && at + 2 * b + 2 <= hex.size(); b++)
+                            w |= static_cast<u32>(std::stoul(hex.substr(at + 2 * b, 2), nullptr, 16)) << (8 * b);
+                        v = std::bit_cast<float>(w);
+                    }
+                    in[reg][c] = std::bit_cast<u32>(v);
+                }
+                off += 4 * cnt[attr];
+                any = true;
+            }
+        } else if (tag == "GD4PD") {
+            u32 attr;
+            s >> std::dec >> attr;
+            const u32 reg = static_cast<u32>(vs_map >> (4 * attr) & 15);
+            for (u32 c = 0; c < 4; c++) {
+                std::string v;
+                s >> v;
+                if (attr < 9)
+                    in[reg][c] = std::bit_cast<u32>(std::strtof(v.c_str(), nullptr));
+            }
+        }
+    }
+    return any;
+}
+
+// Every semantic the rasterizer reads, GPU export against the CPU path's vertex (OutputVertex rules:
+// colour min(|c|, 1)); "" = all equal
+std::string CompareAllSemantics(const char* name, const u32 (&in)[16][4]) {
+    auto p = Load(name);
+    if (!p->ok)
+        return "not loaded";
+    Compiled c;
+    if (const char* why = c.Compile(*p))
+        return why;
+    const Regs& r = *p->regs;
+    const std::vector<RefTri> tris = RunCpu(*p, in);
+    if (tris.size() * 3 != c.topo.numIndices)
+        return "triangle count";
+    std::string all;
+    for (u32 t = 0; t < tris.size(); t++)
+        for (u32 k = 0; k < 3; k++) {
+            const Exec e = RunCorner(c, *p, c.topo.index[3 * t + k], 0, in);
+            if (!e.ok)
+                return std::string("vm: ") + e.vm->err;
+            const auto gpu = [&](u32 s) -> float {
+                const auto P = [&](u32 n, u32 cc) { return std::bit_cast<float>(e.vm->param[n][cc]); };
+                switch (s) {
+                case 0: return std::bit_cast<float>(e.vm->pos[0]);
+                case 1: return std::bit_cast<float>(e.vm->pos[1]);
+                case 2: return -std::bit_cast<float>(e.vm->pos[2]);
+                case 3: return std::bit_cast<float>(e.vm->pos[3]);
+                case 4: case 5: case 6: case 7: return P(0, s - 4);
+                case 8: case 9: case 10: case 11: return P(1, s - 8);
+                case 12: case 13: return P(2, s - 12);
+                case 16: return P(3, 0);
+                case 14: case 15: return P(4, s - 14);
+                case 22: case 23: return P(5, s - 22);
+                case 18: case 19: case 20: return P(6, s - 18);
+                default: return 0.f;
+                }
+            };
+            for (u32 s = 0; s < 24; s++) {
+                bool has;
+                float cpu = Semantic(r, tris[t].v[k], s, has);
+                if (!has || s == 17 || s == 21)
+                    continue;
+                if (s >= 8 && s <= 11)
+                    cpu = std::min(std::fabs(cpu), 1.f);
+                if (!Close(gpu(s), cpu))
+                    all += "tri " + std::to_string(t) + " v" + std::to_string(k) + " sem " + std::to_string(s) +
+                           " gpu " + std::to_string(gpu(s)) + " cpu " + std::to_string(cpu) + "\n";
+            }
+        }
+    return all;
 }
 
 void Copy(Regs& d, const Regs& s) {
@@ -600,6 +722,47 @@ TEST_CASE("gsgpu exec: the MHST pair draws what the CPU path draws", "[gx2][gsgp
 
 TEST_CASE("gsgpu exec: the Pokemon OR title pair draws what the CPU path draws", "[gx2][gsgpu]") {
     CHECK(CompareWithCpu("pokeor-gs.txt", 16) == "");
+}
+
+TEST_CASE("gsgpu exec: the Pokemon OR title pair, real points: every semantic as the CPU path", "[gx2][gsgpu]") {
+    for (u32 point = 0; point < 2; point++) {
+        u32 in[16][4];
+        REQUIRE(RealInputs("pokeor-gs.txt", point, in));
+        // loader 0 (position, register 0), loader 2 (colour, register 3), default attribute 5 (register 1)
+        CHECK(std::fabs(std::bit_cast<float>(in[0][0]) - (point ? 1.0f : 168.9f)) < (point ? 1e9f : 0.1f));
+        CHECK(std::bit_cast<float>(in[3][0]) == 1.0f);
+        CHECK(std::bit_cast<float>(in[1][0]) == 150.0f);
+        for (u32 reg = 0; reg < 16; reg++)
+            UNSCOPED_INFO("in r" << reg << " " << std::bit_cast<float>(in[reg][0]) << " " << std::bit_cast<float>(in[reg][1])
+                                 << " " << std::bit_cast<float>(in[reg][2]) << " " << std::bit_cast<float>(in[reg][3]));
+        INFO("point " << point);
+        CHECK(CompareAllSemantics("pokeor-gs.txt", in) == "");
+    }
+}
+
+TEST_CASE("gsgpu exec: the Pokemon OR title pair, CPU path: a point after another as a point alone", "[gx2][gsgpu]") {
+    auto p = Load("pokeor-gs.txt");
+    REQUIRE(p->ok);
+    u32 a[16][4], b[16][4];
+    REQUIRE(RealInputs("pokeor-gs.txt", 0, a));
+    REQUIRE(RealInputs("pokeor-gs.txt", 1, b));
+    Pica::ShaderUnit vsu;
+    Pica::GeometryShaderUnit gsu;
+    RunCpu(*p, a, &vsu, &gsu);
+    const auto chained = RunCpu(*p, b, &vsu, &gsu);
+    const auto alone = RunCpu(*p, b);
+    REQUIRE(chained.size() == alone.size());
+    std::string diff;
+    for (u32 t = 0; t < alone.size(); t++)
+        for (u32 k = 0; k < 3; k++)
+            for (u32 s = 0; s < 24; s++) {
+                bool h1, h2;
+                const float x = Semantic(*p->regs, chained[t].v[k], s, h1), y = Semantic(*p->regs, alone[t].v[k], s, h2);
+                if (h1 && !Close(x, y))
+                    diff += "tri " + std::to_string(t) + " v" + std::to_string(k) + " sem " + std::to_string(s) +
+                            " chained " + std::to_string(x) + " alone " + std::to_string(y) + "\n";
+            }
+    CHECK(diff == "");
 }
 
 TEST_CASE("gsgpu exec: the comparison catches the GS path's planted bugs (r700 mutants 31-37)", "[gx2][gsgpu]") {
