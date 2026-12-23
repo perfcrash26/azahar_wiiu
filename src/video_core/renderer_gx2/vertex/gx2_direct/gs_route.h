@@ -87,4 +87,27 @@ void PackUniforms(const Pica::ShaderSetup& gs, Pica::Shader::Generator::VSPicaUn
 /// The GS state the CPU path leaves after `invocations` GS invocations: b15 set
 void AfterDraw(Pica::ShaderSetup& gs, u32 invocations);
 
+// Per-instance loader streams (gsfix 12-22). A per-instance FLOAT_32 stream (one component)
+// fetched with endian swap NONE from the guest's little-endian words gives wrong values on the
+// console and in Cemu (Pokemon OR title: thick orange smoke over Groudon); the same values as
+// big-endian words fetched 8IN32 give the CPU path's picture (also NONE as FLOAT_32_32_32_32, or
+// NONE for the 3-component streams alone). The mechanism is unknown. GS draws therefore fetch
+// every 32-bit float stream 8IN32 from a word-swapped copy (arrays.cpp: the repacked copy).
+constexpr u32 kSwap8In32 = 2; // GX2_ENDIAN_SWAP_8_IN_32
+/// FLOAT_32, FLOAT_32_32, FLOAT_32_32_32, FLOAT_32_32_32_32 (GX2AttribFormat)
+constexpr bool IsFloat32Format(u32 format) {
+    return format == 0x806 || format == 0x80d || format == 0x811 || format == 0x813;
+}
+/// The endian swap of a loader stream in a GS (per-instance) draw: 8IN32 for 32-bit floats
+constexpr u32 InstanceStreamSwap(u32 format, u32 swap) {
+    return IsFloat32Format(format) ? kSwap8In32 : swap;
+}
+/// The copy an 8IN32 stream reads: each 4-byte word reversed
+inline void SwapWords(u8* p, u32 bytes) {
+    for (u32 i = 0; i + 4 <= bytes; i += 4) {
+        const u8 a = p[i], b = p[i + 1];
+        p[i] = p[i + 3], p[i + 1] = p[i + 2], p[i + 2] = b, p[i + 3] = a;
+    }
+}
+
 } // namespace GX2::GsGpu

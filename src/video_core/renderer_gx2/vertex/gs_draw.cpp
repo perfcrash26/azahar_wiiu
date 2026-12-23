@@ -94,6 +94,7 @@ bool RasterizerGX2::DrawGsOnGpu(bool is_indexed) {
     std::optional<WiiUPerf::Scope> pipe_scope;
     pipe_scope.emplace(WiiUPerf::Sub::Gx2Pipe);
     HwDraw d{};
+    d.gs_instanced = true;
     d.is_indexed = is_indexed;
     FillSourceAttributes(regs, d.source_attr);
     const PicaVSConfig config{pica.regs.internal, vs};

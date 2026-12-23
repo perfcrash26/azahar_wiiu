@@ -794,6 +794,35 @@ TEST_CASE("gsgpu instances: one per point; indexed draws read the point's index"
     CHECK(v.empty());
 }
 
+TEST_CASE("gsgpu streams: 32-bit float streams fetched 8IN32 from word-swapped copies (Pokemon OR smoke)", "[gx2][gsgpu]") {
+    using namespace GX2::GsGpu;
+    // the Pokemon OR title pair's loaders (pokeor-gs.txt): four FLOAT_32_32_32 and one FLOAT_32; the
+    // FLOAT_32 one fetched per instance with swap NONE drew thick orange smoke (console and Cemu)
+    for (const u32 format : {0x806u, 0x80du, 0x811u, 0x813u}) {
+        INFO("format " << std::hex << format);
+        CHECK(IsFloat32Format(format));
+        CHECK(InstanceStreamSwap(format, 0) == kSwap8In32);
+    }
+    // other formats keep the swap the per-vertex path gives them
+    CHECK(!IsFloat32Format(0x00a)); // UNORM_8_8_8_8
+    CHECK(InstanceStreamSwap(0x00a, 0) == 0);
+    CHECK(InstanceStreamSwap(0x00a, 1) == 1);
+    // loader 3's first two points (little-endian guest words): the swapped copy read 8IN32 is the
+    // value the CPU path loads
+    const u8 guest[8] = {0x80, 0x00, 0x80, 0x3e, 0xf4, 0x38, 0x74, 0x3e};
+    u8 copy[8];
+    std::memcpy(copy, guest, 8);
+    SwapWords(copy, 8);
+    const u32 expect[2] = {0x3e800080, 0x3e7438f4};
+    for (u32 k = 0; k < 2; k++) {
+        const u8* w = copy + 4 * k;
+        CHECK((u32{w[0]} << 24 | u32{w[1]} << 16 | u32{w[2]} << 8 | u32{w[3]}) == expect[k]);
+    }
+    u8 tail[3] = {1, 2, 3}; // less than a word: left as it is
+    SwapWords(tail, 3);
+    CHECK((tail[0] == 1 && tail[1] == 2 && tail[2] == 3));
+}
+
 TEST_CASE("gsgpu uniforms: gs_pica_data packs the GS unit's uniforms as vs_pica_data", "[gx2][gsgpu]") {
     // the compiler reads block 2 at the vs_pica_data offsets: b at vec4 0, i at 1-4, f at 5-100
     static_assert(offsetof(VSPicaUniformData, b) == 0);

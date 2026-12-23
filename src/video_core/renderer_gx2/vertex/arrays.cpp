@@ -22,6 +22,7 @@
 #include "video_core/renderer_gx2/diag/draw_counters.h"
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
+#include "video_core/renderer_gx2/vertex/gx2_direct/gs_route.h"
 #include "video_core/renderer_gx2/vertex/hw_draw.h"
 #include "video_core/renderer_gx2/vertex/word_fetch.h"
 #include "video_core/wiiu_meas.h"
@@ -181,6 +182,9 @@ inline void RasterizerGX2::AddLoaderStreams(HwDraw& d, const Pipeline& pipeline,
             const bool swap16 = g_opt.s16_swapped_copy && as_int && elements >= 2 &&
                                 format == PipelineRegs::VertexAttributeFormat::SHORT;
             stream.endianSwap = swap16 ? GX2_ENDIAN_SWAP_8_IN_16 : Vertex::GuestSwap;
+            if (d.gs_instanced) // from a word-swapped copy (PlanRepack, CopyArrayRepacked)
+                stream.endianSwap = static_cast<GX2EndianSwapMode>(
+                    GsGpu::InstanceStreamSwap(static_cast<u32>(stream.format), stream.endianSwap));
             l.stream_bytes[d.stream_count - 1 - l.first_stream] =
                 elements * attributes.GetElementSizeInBytes(attribute);
         }
@@ -200,7 +204,7 @@ inline void RasterizerGX2::PlanRepack(HwDraw& d, LoaderLayout& l, u32 byte_count
             for (u32 s = l.first_stream; s < d.stream_count; s++)
                 l.repack |= (d.streams[s].offset & 3) != 0;
         }
-        if (g_opt.s16_swapped_copy) [[unlikely]] {
+        if (g_opt.s16_swapped_copy || d.gs_instanced) [[unlikely]] {
             for (u32 s = l.first_stream; s < d.stream_count; s++)
                 l.repack |= d.streams[s].endianSwap != Vertex::GuestSwap;
         }
@@ -230,7 +234,8 @@ inline void RasterizerGX2::PlanWordFetch(HwDraw& d, LoaderLayout& l, u32 byte_co
         in[i] = {static_cast<u32>(s.format), l.stream_bytes[i], s.offset, s.endianSwap != Vertex::GuestSwap};
     }
     const auto plan = WordFetch::PlanLoader(byte_count, g_opt.vertices_in_place && (l.data_addr & 3) != 0,
-                                            in.data(), n, g_opt.vertex_align, g_opt.s16_swapped_copy, true);
+                                            in.data(), n, g_opt.vertex_align, g_opt.s16_swapped_copy || d.gs_instanced,
+                                            true);
     l.repack = plan.repack;
     if (!plan.word)
         return;
@@ -338,9 +343,13 @@ inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u
         for (u32 s = l.first_stream; s < d.stream_count; s++)
             std::memcpy(out + d.streams[s].offset, vertex + l.source_offset[s - l.first_stream],
                         l.stream_bytes[s - l.first_stream]);
-        if (g_opt.s16_swapped_copy) [[unlikely]] {
+        if (g_opt.s16_swapped_copy || d.gs_instanced) [[unlikely]] {
             for (u32 s = l.first_stream; s < d.stream_count; s++) {
                 u8* v = out + d.streams[s].offset;
+                if (d.streams[s].endianSwap == GX2_ENDIAN_SWAP_8_IN_32) { // gsgpu float streams
+                    GsGpu::SwapWords(v, l.stream_bytes[s - l.first_stream]);
+                    continue;
+                }
                 for (u32 b = 0; d.streams[s].endianSwap != Vertex::GuestSwap &&
                                 b + 1 < l.stream_bytes[s - l.first_stream]; b += 2)
                     std::swap(v[b], v[b + 1]);

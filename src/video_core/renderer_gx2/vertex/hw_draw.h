@@ -125,6 +125,7 @@ struct RasterizerGX2::HwDraw {
     u32 stream_count = 0;
     u32 buffer_index = 0;
     bool placed = false;     // I4: every array bound in place at vertex 0
+    bool gs_instanced = false; // gsgpu: per-instance streams, 32-bit floats fetched 8IN32 (GsGpu::InstanceStreamSwap)
     u64 rep_data = 0;        // measrep=1: hash of the copied vertex data
 };
 
