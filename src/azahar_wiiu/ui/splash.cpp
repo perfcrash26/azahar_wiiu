@@ -20,12 +20,11 @@ void Centered(Canvas& canvas, int y, const std::string& text, Rgb c, int scale =
 void Draw(Canvas& canvas) {
     canvas.Clear();
     canvas.Image((W - AZAHAR_LOGO_SIZE) / 2, 10, AZAHAR_LOGO_SIZE, AZAHAR_LOGO_SIZE, azahar_logo_rgba);
-    Centered(canvas, 112, "Azahar 3DS Emulator", SELECTED_TEXT, 2);
+    Centered(canvas, 112, "Azahar 3DS Emulator for Wii U", SELECTED_TEXT, 2);
     Centered(canvas, 142, Version::Line(), TITLE);
-    Centered(canvas, 156, "by perfcrash using Claude", TEXT);
-    Centered(canvas, 176, "Experimental developer build aimed at improving", WARNING);
-    Centered(canvas, 188, "performance, stability and fidelity.", WARNING);
-    Centered(canvas, 200, "Not intended for end users in current state.", WARNING);
+    Centered(canvas, 156, "Wii U build: perfcrash26 using Claude", TEXT);
+    Centered(canvas, 168, "Credits: Azahar team (PabloMK7, OpenSauce) and all Citra developers", TEXT);
+    Centered(canvas, 184, "Experimental build. Not ready for release", WARNING);
     Centered(canvas, H - 16, "A: continue", HINT);
 }
 } // namespace

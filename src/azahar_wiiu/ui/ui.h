@@ -106,8 +106,8 @@ std::string Build();
 std::string Line();
 } // namespace Version
 
-/// The splash screen (key splash): the logo, the version line, the authors and the experimental-build
-/// warning, for 3 s or until A, before the game picker. Battery runs and named games never see it.
+/// The splash screen (key splash): the logo, the version line, the authors, the Azahar / Citra credit line and the
+/// experimental-build warning, for 3 s or until A, before the game picker. Battery runs and named games never see it.
 namespace Splash {
 void Show();
 } // namespace Splash

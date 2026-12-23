@@ -60,7 +60,7 @@ target_link_libraries(azahar_wiiu PRIVATE SDL2::SDL2 ${PLATFORM_LIBRARIES} Threa
 
 # The version on the splash and the picker: the Azahar release this port is based on, and the Exp level being built
 set(AZAHAR_WIIU_BASE "2126.2")
-set(AZAHAR_WIIU_LEVEL "Exp4" CACHE STRING "Exp level shown on the splash and the picker")
+set(AZAHAR_WIIU_LEVEL "Exp6" CACHE STRING "Exp level shown on the splash and the picker")
 target_compile_definitions(azahar_wiiu PRIVATE AZAHAR_WIIU_BASE="${AZAHAR_WIIU_BASE}"
                            AZAHAR_WIIU_LEVEL="${AZAHAR_WIIU_LEVEL}")
 
