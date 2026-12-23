@@ -25,6 +25,7 @@
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
 #include "video_core/renderer_gx2/vertex/gx2_direct/gs_route.h"
 #include "video_core/renderer_gx2/vertex/hw_draw.h"
+#include "video_core/renderer_gx2/vertex/vcache_gx2.h"
 #include "video_core/renderer_gx2/vertex/word_fetch.h"
 #include "video_core/wiiu_meas.h"
 
@@ -387,6 +388,8 @@ inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u
     // One attribute at a time into its aligned slot; the padding stays zero (counted here, once per
     // copy: PlanRepack also runs in a failed I4 attempt)
     const u32 packed_size = l.stride * d.copied;
+    if (VCache::g_on) [[unlikely]]
+        VCache::Instance().stats.skip_repack++;
     g_count.repacked_arrays++;
     g_count.repacked_bytes += packed_size;
     u8* data = stream.Allocate(packed_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
@@ -417,6 +420,23 @@ inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u
 }
 
 inline void RasterizerGX2::CopyArray(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count) {
+    // vcache (vertex/vcache.h): a whole-range copy whose bytes match the kept copy binds that copy
+    if (VCache::g_on) {
+        if (d.use_gather) {
+            VCache::Instance().stats.skip_gather++;
+        } else if (const u8* source = ArraySource(d, data_offset, byte_count, false)) {
+            const VCache::Use kept = VCache::Instance().Get({l.data_addr, l.data_size, byte_count}, source);
+            if (kept.buffer) {
+                if (kept.written) {
+                    StreamBuffer::Commit(kept.buffer, l.data_size + VCache::kTail,
+                                         GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+                    WiiUMeas::VertexBytes(l.data_size);
+                }
+                GX2SetAttribBuffer(d.buffer_index, l.data_size + VCache::kTail, byte_count, kept.buffer);
+                return;
+            }
+        }
+    }
     // +16: a 3-element 8/16-bit attribute is fetched as 4 elements
     u8* data = stream.Allocate(l.data_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
     ZeroLines(data, l.data_size);

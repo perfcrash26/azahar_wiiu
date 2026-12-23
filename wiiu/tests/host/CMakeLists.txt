@@ -84,6 +84,7 @@ add_executable(wiiu_host_tests
     gx2/texdec_test.cpp
     gx2/texdec_routing_test.cpp
     gx2/texture_rules_test.cpp
+    gx2/vcache_test.cpp
     gx2/vspath_keys_test.cpp
     gx2/wordfetch_test.cpp
     gpu/irq_rules_test.cpp

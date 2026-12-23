@@ -29,6 +29,7 @@
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/renderer_gx2/diag/census.h"
+#include "video_core/renderer_gx2/vertex/vcache_gx2.h"
 
 namespace GX2 {
 
@@ -432,6 +433,17 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
             LOG_INFO(Render, "{}", Census::g_wait_window.Line(frames));
             Census::g_wait_window = {};
         }
+    }
+    if (VCache::g_on) {
+        auto& vc = VCache::Instance();
+        const auto& s = vc.stats;
+        LOG_INFO(Render,
+                 "VCACHE hits={} ({}KB) new={} changed={} ({}KB) dynamic={} full={} evicted={} "
+                 "not_offered gather={} repack={} | entries={} live={}KB pending={}KB",
+                 s.hits, s.hit_bytes >> 10, s.writes_new, s.writes_changed, s.write_bytes >> 10,
+                 s.bypass_dynamic, s.bypass_full, s.evictions, s.skip_gather, s.skip_repack, vc.Entries(),
+                 vc.LiveBytes() >> 10, vc.PendingBytes() >> 10);
+        vc.stats = {};
     }
     LutRingLog();
     last = OSGetSystemTime();

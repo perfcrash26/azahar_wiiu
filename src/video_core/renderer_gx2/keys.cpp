@@ -14,6 +14,7 @@
 #include "video_core/renderer_gx2/diag/displaylist_api.h"
 #include "video_core/renderer_gx2/diag/census.h"
 #include "video_core/renderer_gx2/core/stream_size.h"
+#include "video_core/renderer_gx2/vertex/vcache.h"
 #include "common/wiiu_perf.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
@@ -256,6 +257,9 @@ void ApplyDiagKeys(const Common::FeatureKeys& k) {
     GX2::Census::g_copies = k.On("vcensus", false);
     GX2::Census::g_waits = k.On("wcensus", false);
     g_stream_buffer_bytes = StreamBufferBytes(static_cast<long>(k.Num("streammb", kStreamBufferMiB)));
+    // Exp7 vertex cache (vertex/vcache.h): reuse unchanged vertex copies, off by default
+    GX2::VCache::g_on = k.On("vcache", false);
+    GX2::VCache::g_budget = GX2::VCache::BudgetBytes(static_cast<long>(k.Num("vcachemb", GX2::VCache::kDefaultMiB)));
     WiiUMeas::g_upmeas = k.On("upmeas", false); // U1: texture upload volume, timing, repeats
     WiiUMeas::g_texskip = k.On("texskip", false); // G1 (pa28, exact): Pokemon +11%, MK7/NSMB2 hashes identical
     WiiUMeas::g_texskip_wait = k.On("texskipwait", false); // 2026-12-09 core-0 stall hunt
