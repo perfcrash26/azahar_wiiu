@@ -8,6 +8,7 @@
 #include "common/common_funcs.h"
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
+#include "common/wiiu_perf.h"
 #include "core/core.h"
 #include "core/hle/ipc_helpers.h"
 #include "core/hle/kernel/event.h"
@@ -518,10 +519,16 @@ void Y2R_U::StartConversion(Kernel::HLERequestContext& ctx) {
     // dst_image_size would seem to be perfect for this, but it doesn't include the gap :(
     u32 total_output_size =
         conversion.input_lines * (conversion.dst.transfer_unit + conversion.dst.gap);
-    system.Memory().RasterizerFlushVirtualRegion(conversion.dst.address, total_output_size,
-                                                 Memory::FlushMode::FlushAndInvalidate);
+    {
+        WiiUPerf::Scope perf_flush(WiiUPerf::Sub::Y2rFlush);
+        system.Memory().RasterizerFlushVirtualRegion(conversion.dst.address, total_output_size,
+                                                     Memory::FlushMode::FlushAndInvalidate);
+    }
 
-    HW::Y2R::PerformConversion(system.Memory(), conversion);
+    {
+        WiiUPerf::Scope perf_y2r(WiiUPerf::Sub::Y2r);
+        HW::Y2R::PerformConversion(system.Memory(), conversion);
+    }
 
     if (is_busy_conversion) {
         system.CoreTiming().RemoveEvent(completion_signal_event);

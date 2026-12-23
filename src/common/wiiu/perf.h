@@ -59,6 +59,8 @@ enum class Sub : int {
     GpuIdle,     // gpusplit=1 (gd2 D14): GPU thread waiting for work or for its item's prediction slot
     Gx2Sync,     // gpusplit=1 (gd2 D14): rasterizer flush / invalidate of guest memory (surface sync)
     GpuItem,     // gpusplit=1 (gd2 D14): a GPU-thread queue item (self: its work outside the finer buckets)
+    Y2r,         // y2r:u StartConversion: the YUV -> RGB conversion (video players), nested in Service
+    Y2rFlush,    // y2r:u StartConversion: the rasterizer flush of the destination, nested in Service
     Count
 };
 

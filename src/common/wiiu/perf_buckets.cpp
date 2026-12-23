@@ -20,7 +20,7 @@ namespace detail {
 constexpr const char* const SubNames[NumSubs] = {"cpu",  "svc",      "service", "gpu",     "raster",
                                            "vsh",  "transfer", "dsp",     "present", "present_wait",
                                            "gx2_compile", "gx2_submit", "gx2_wait", "readback", "gx2_upload", "gpu_wait",
-                                           "gx2_fb", "gx2_tex", "gx2_pipe", "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "gx2_commit", "gpu_idle", "gx2_sync", "gpu_item"};
+                                           "gx2_fb", "gx2_tex", "gx2_pipe", "gx2_vtx", "gx2_draw", "gx2_vcopy", "gx2_vidx", "gx2_vuni", "gx2_vlut", "gx2_vflush", "gx2_vfetch", "gpu_regs", "gpu_uni", "gx2_commit", "gpu_idle", "gx2_sync", "gpu_item", "y2r", "y2r_flush"};
 static_assert(SubNames[NumSubs - 1] != nullptr, "a bucket without a name");
 static_assert(NumSubs < 64, "the GPU sampler keeps the bucket in 6 bits");
 
