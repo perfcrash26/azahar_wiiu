@@ -29,6 +29,7 @@ namespace GX2::VsDirect {
 
 extern bool g_on;
 extern u32 g_cap; // diag (gx2_vsdirect_cap): largest program in bytes, larger ones fall back
+extern u32 g_dump; // diag (vsdump): VSDUMP lines, 1 = configurations not covered, 2 = all
 
 /// The shader for this configuration (hash: the pipelines' vertex shader hash), compiled at its
 /// first use; nullptr: not covered

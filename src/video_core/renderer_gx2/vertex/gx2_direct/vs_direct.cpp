@@ -28,6 +28,7 @@ namespace GX2::VsDirect {
 
 bool g_on = false;
 u32 g_cap = 0;
+u32 g_dump = 0;
 
 namespace {
 
@@ -56,10 +57,45 @@ i9::Compiler& SharedCompiler() {
     return *compiler;
 }
 
+// vsdump (diag): the compiler's input of a configuration as VSDUMP lines (wiiu/tests/host/vsdirect
+// reads them as test programs): what it does not cover (vsdump=1) or every one (vsdump=2)
+[[maybe_unused]] void Dump(u64 hash, u64 program, const i9::VsInput& in, const char* reason) {
+    const auto last = [](const u32* w, u32 n) {
+        while (n && !w[n - 1])
+            n--;
+        return n;
+    };
+    const auto list = [](const u8* v, u32 n) {
+        std::string s;
+        for (u32 i = 0; i < n; i++)
+            s += fmt::format(" {}", v[i]);
+        return s;
+    };
+    const auto words = [&](const char* tag, const u32* w, u32 n) {
+        LOG_INFO(Render, "VSDUMP {:016x} {} {}", hash, tag, n);
+        for (u32 at = 0; at < n; at += 8) { // (the log cuts lines near 256 characters)
+            std::string s;
+            for (u32 i = at; i < std::min(n, at + 8); i++)
+                s += fmt::format(" {:x}", w[i]);
+            LOG_INFO(Render, "VSDUMP {:016x} {}at {}{}", hash, tag, at, s);
+        }
+    };
+    LOG_INFO(Render, "VSDUMP {:016x} program {:016x} {}", hash, program, reason ? reason : "covered");
+    LOG_INFO(Render, "VSDUMP {:016x} main {} outputs {} sanitize {} gs {} clip {}", hash,
+             in.mainOffset, in.numOutputs, int{in.sanitizeMul}, int{in.geometryShader}, int{in.clipPlanes});
+    LOG_INFO(Render, "VSDUMP {:016x} outmap{}", hash, list(in.outputMap, 16));
+    LOG_INFO(Render, "VSDUMP {:016x} semattr{}", hash, list(in.semAttr, 24));
+    LOG_INFO(Render, "VSDUMP {:016x} semcomp{}", hash, list(in.semComp, 24));
+    LOG_INFO(Render, "VSDUMP {:016x} load{}", hash, list(in.loadFlags, 16));
+    words("code", in.code, last(in.code, in.codeWords));
+    words("swizzle", in.swizzle, last(in.swizzle, in.swizzleWords));
+    LOG_INFO(Render, "VSDUMP {:016x} end", hash);
+}
+
 const char* Compile(const Pica::Shader::Generator::PicaVSConfigState& state,
                     const Pica::Shader::Generator::ExtraVSConfig& extra,
-                    const Pica::ShaderSetup& setup, std::vector<u8>& code, i9::VsOutput& out) {
-    i9::VsInput in;
+                    const Pica::ShaderSetup& setup, std::vector<u8>& code, i9::VsOutput& out,
+                    i9::VsInput& in) {
     const auto& program = setup.GetProgramCode();
     const auto& swizzles = setup.GetSwizzleData();
     in.code = program.data();
@@ -153,7 +189,11 @@ GX2VertexShader* Get(u64 hash, const Pica::Shader::Generator::PicaVSConfigState&
         code.resize(g_cap);
     const u64 start = WiiUPerf::Now();
     i9::VsOutput out;
-    const char* const reason = Compile(state, extra, setup, code, out);
+    i9::VsInput in;
+    const char* const reason = Compile(state, extra, setup, code, out, in);
+    if constexpr (Vertex::kLogCounts)
+        if (g_dump > (reason ? 0u : 1u))
+            Dump(hash, state.program_hash, in, reason);
     GX2VertexShader* const shader = reason ? nullptr : Create(code, out);
     shaders.emplace(hash, shader);
     const u64 now = WiiUPerf::Now(); // (Cemu: the time base sometimes steps back a few ticks)

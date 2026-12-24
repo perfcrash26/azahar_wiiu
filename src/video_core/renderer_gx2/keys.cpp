@@ -159,6 +159,7 @@ void ApplyShaderKeys(const Common::FeatureKeys& k, bool gx2, const Vertex::PathC
     // gx2_psshare. Set it before a game starts
     VsDirect::g_on = vs_path.direct; // = gx2_psshare && (vspath=gx2 or gx2_vsdirect)
     VsDirect::g_cap = static_cast<u32>(k.Num("gx2_vsdirect_cap", 0)); // diag: larger programs fall back
+    VsDirect::g_dump = static_cast<u32>(k.Num("vsdump", 0)); // diag: VSDUMP lines (test programs)
     if (gx2 && k.On("gx2_standin_check", false)) // diag: embedded general shaders == in-app compile
         Standin::Check();
     g_pend_skip = k.On("gx2pendskip", true); // default on: Cemu NSMB2 cold boot half the compiles, 23/25 frames == sync
