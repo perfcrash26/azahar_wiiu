@@ -56,8 +56,10 @@ std::array<SDL_Joystick*, MaxJoysticks> joysticks{};
 bool native = false;
 bool touch_down = false;
 int touch_x = 0, touch_y = 0;
-// Save-state hotkey: the GamePad TV button (its TV menu is off while the app runs)
-std::atomic<bool> tv_held{false};
+// Save-state hotkey: a press of the GamePad TV button (its TV menu is off while the app runs); latched
+// until the frontend takes it, since the console may report TV only for a short pulse
+std::atomic<bool> tv_pressed{false};
+bool tv_down = false;
 
 template <std::size_t N>
 u32 MapButtons(u32 hold, const std::pair<u32, int> (&map)[N]) {
@@ -115,7 +117,10 @@ void PollNative(u32 extra_buttons) {
     VPADReadError error = VPAD_READ_SUCCESS;
     if (VPADRead(VPAD_CHAN_0, &vpad, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
         state |= MapButtons(vpad.hold, VpadMap);
-        tv_held.store((vpad.hold & VPAD_BUTTON_TV) != 0, std::memory_order_relaxed);
+        const bool tv = ((vpad.trigger | vpad.hold) & VPAD_BUTTON_TV) != 0;
+        if (tv && !tv_down) // one save per press, however long it is held
+            tv_pressed.store(true, std::memory_order_relaxed);
+        tv_down = tv;
         use_sticks(vpad.leftStick.x, vpad.leftStick.y, vpad.rightStick.x, vpad.rightStick.y, true);
         VPADTouchData touch{};
         VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &touch, &vpad.tpNormal);
@@ -315,11 +320,15 @@ u32 ButtonBit(const std::string& name) {
 }
 
 bool SaveHotkeyHeld() {
+    return (buttons.load(std::memory_order_relaxed) >> BtnLStick) & 1;
+}
+
+bool SaveHotkeyPressed() {
 #ifdef CITRA_WIIU_GX2_FRONTEND
     if (native)
-        return tv_held.load(std::memory_order_relaxed);
+        return tv_pressed.exchange(false, std::memory_order_relaxed);
 #endif
-    return (buttons.load(std::memory_order_relaxed) >> BtnLStick) & 1;
+    return false;
 }
 
 void Rumble() {

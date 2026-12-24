@@ -31,9 +31,12 @@ u32 ButtonBit(const std::string& name);
 /// SDL-free frontend: GamePad touch in 854x480 GamePad pixels (read by Poll); false if none
 bool Touch(int* x, int* y);
 
-/// Save-state hotkey held: the GamePad TV button (native frontend; the SDL frontend keeps the
-/// left stick click, not mapped to any 3DS button, on any pad)
+/// Save-state hotkey held: the left stick click (not mapped to any 3DS button), on any pad;
+/// the frontend saves after ~1 s
 bool SaveHotkeyHeld();
+/// Save-state hotkey pressed: one GamePad TV button press since the last call (native frontend
+/// only; false otherwise); the frontend saves at once
+bool SaveHotkeyPressed();
 /// A short GamePad rumble (save-state confirmation)
 void Rumble();
 void Shutdown();

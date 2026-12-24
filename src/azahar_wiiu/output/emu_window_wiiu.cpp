@@ -493,6 +493,10 @@ void EmuWindow_WiiU::PollEvents() {
     } else {
         hotkey_frames = 0;
     }
+    if (InputWiiU::SaveHotkeyPressed() && !save_requested) { // GamePad TV: one save per press
+        save_requested = true;
+        hotkey_save = true;
+    }
     // GPU present skips the CPU screens; the frame before a checkpoint asks for them
     if (GX2::RendererGX2::GpuPresent() &&
         Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::GX2 &&
