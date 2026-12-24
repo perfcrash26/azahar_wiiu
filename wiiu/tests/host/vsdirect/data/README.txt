@@ -20,3 +20,9 @@ mhst-gs.txt        the one VS + geometry-shader program pair of Monster Hunter S
 pokeor-gs.txt      the VS + GS pair of Pokemon Omega Ruby's title smoke (poke-5700, diag GD4P dump of build f377ac5df,
                    run gsdump-f377ac5df): same line format as mhst-gs.txt plus loaders, defaults, streams;
                    read by gx2/gsgpu_test.cpp.
+
+luigi-loops.txt    Luigi's Mansion Dark Moon's 16 vertex configurations the direct compiler refused ("backward jump"):
+                   VSDUMP lines (diag key vsdump=1) of a Cemu run of a diag build (5e41cd234, run vslcap-5e41cd234,
+                   luigi_dm from boot): per configuration the front end's input (entry, outputs, semantic map, load
+                   flags, code and swizzle words, 8 a line). One program (e6c1acbaf68c391d), 16 entry points; read by
+                   t5_vsloop_test.cpp (LoadDump).
