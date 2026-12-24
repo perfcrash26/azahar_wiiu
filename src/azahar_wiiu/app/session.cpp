@@ -59,6 +59,10 @@ int Session::Run() {
         LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", AppStorage::HomePath());
         ret = 1;
         status = "LOADFAIL";
+    } else if (launch.battery && !Battery::SeedError().empty()) {
+        LOG_CRITICAL(Frontend, "seedhome copy failed: {}", Battery::SeedError());
+        ret = 1;
+        status = "SEEDFAIL";
     } else {
         LoadAndRun();
     }

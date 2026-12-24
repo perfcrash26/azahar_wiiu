@@ -40,6 +40,7 @@ endif()
 # Azahar sources the tests link (pure code only)
 add_library(azahar_host_src STATIC
     ${AZAHAR_SRC}/azahar_wiiu/battery/config.cpp
+    ${AZAHAR_SRC}/azahar_wiiu/battery/seed_home.cpp
     ${AZAHAR_SRC}/azahar_wiiu/ui/title_text.cpp
     ${AZAHAR_SRC}/video_core/texture/etc1.cpp
     ${AZAHAR_SRC}/video_core/renderer_gx2/pixel/standin.cpp
@@ -72,6 +73,7 @@ target_compile_options(azahar_host_src PRIVATE -w)
 
 add_executable(wiiu_host_tests
     app/battery_config_test.cpp
+    app/battery_seed_test.cpp
     app/title_text_test.cpp
     gx2/census_test.cpp
     gx2/cfsplit_test.cpp

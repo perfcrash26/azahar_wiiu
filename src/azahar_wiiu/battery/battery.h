@@ -21,6 +21,8 @@
 // (input script in the content), seconds (wall-clock cap), frames (stop at that emulated frame),
 // hash (frames at which to print video/audio hashes), tv_both, noaudio, fresh (default 1: an
 // empty user directory per run, so saves don't carry over and hashes repeat).
+// seedhome (default 0): the run directory starts with a copy of the SD folder's sdmc/, nand/ and
+// sysdata/ (the player's saves), which is only read.
 //
 // State in <SD folder>/battery/<id>/: next.txt (number of the next run, written before the
 // run starts so a crash or hang moves on), pending.txt (run in progress: a crash leaves it),
@@ -47,6 +49,8 @@ bool Flag(const std::string& key, bool def = false);
 std::vector<u32> Frames(const std::string& key);
 // Directory for this run's user data and profile (ends in '/')
 const std::string& RunDir();
+// seedhome=1 and the copy into RunDir() failed: why (the run stops with status=SEEDFAIL); else empty
+const std::string& SeedError();
 
 // The current screen image (RGBA8, rotated to landscape, `height` rows of 4-byte pixels per
 // column: what the frontend uploads) from whichever renderer runs; nullptr if none yet

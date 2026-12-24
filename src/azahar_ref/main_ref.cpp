@@ -296,6 +296,10 @@ int main(int argc, char** argv) {
     Common::Log::SetGlobalFilter(log_filter);
     LOG_INFO(Frontend, "Azahar reference {} {}", Common::g_scm_branch, Common::g_scm_desc);
     Battery::FlushLog();
+    if (!Battery::SeedError().empty()) { // seedhome=1 (copies from <out>/sdmc etc.) failed
+        Battery::Result("SEEDFAIL", "error=" + Battery::SeedError());
+        return 1;
+    }
 
     ApplySettings();
     // AZAHAR_AUDIO_DUMP=<file>: raw DSP output (s16 stereo, little-endian here)
