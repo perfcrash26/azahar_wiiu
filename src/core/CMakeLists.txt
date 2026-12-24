@@ -8,6 +8,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_dec.cpp
     arm/dyncom/arm_dyncom_dec.h
     arm/dyncom/arm_dyncom_interpreter.cpp
+    arm/dyncom/guest_hooks.cpp
+    arm/dyncom/guest_hooks.h
     arm/dyncom/guest_prof.cpp
     arm/dyncom/guest_prof.h
     arm/dyncom/guest_prof_core.h

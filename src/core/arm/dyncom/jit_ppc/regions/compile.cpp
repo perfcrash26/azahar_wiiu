@@ -10,6 +10,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/arm/dyncom/arm_dyncom_thumb.h"
+#include "core/arm/dyncom/guest_hooks.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/arm/dyncom/jit_ppc/diag/hooks.h"
 #include "core/arm/dyncom/jit_ppc/dyncom_bridge.h"
@@ -126,6 +127,9 @@ Translated TranslateInstrs(ARMul_State& cpu, Jit::Slot& slot, Compiler& compiler
     u32 pc = slot.pc;
     u32 pad_words = 0; // jitpad words in this region (not counted toward the cold-region size)
     while (t.n < Jit::MaxRegionInstrs) {
+        // a guest hook's PC is never inside a region: exit to it (unlinked, so DISPATCH calls the hook)
+        if (AzaharGuestHooks::g_table.count != 0 && t.n != 0 && AzaharGuestHooks::Find(pc) >= 0)
+            [[unlikely]] break;
         const u32 inst = cpu.memory.Read32(pc);
         compiler.cur_index = t.n;
         Result r = compiler.Instr(inst, pc);
@@ -236,8 +240,9 @@ bool Jit::CanCompile(Slot& slot) {
 #endif
     // A key's Thumb bit must be the CPU's state (the hook looks up pc | T); Thumb only with jitthumb
     const bool thumb = slot.pc & 1;
+    // a guest hook's PC: never compiled, so links never reach it and the dispatcher returns to DISPATCH
     if (!code_start || thumb != static_cast<bool>(cpu.TFlag) || (thumb && !g_thumb) ||
-        cpu.InBigEndianMode()) {
+        cpu.InBigEndianMode() || (!thumb && AzaharGuestHooks::IsHooked(slot.pc))) {
         slot.state = 2;
         return false;
     }

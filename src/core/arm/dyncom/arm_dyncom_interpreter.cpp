@@ -24,6 +24,7 @@
 #include "core/arm/dyncom/arm_dyncom_dec.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
 #include "core/arm/dyncom/guest_prof.h"
+#include "core/arm/dyncom/guest_hooks.h"
 #include "core/arm/dyncom/arm_dyncom_run.h"
 #include "core/arm/dyncom/arm_dyncom_thumb.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
@@ -877,6 +878,12 @@ static int InterpreterTranslateBlock(ARMul_State* cpu, std::size_t& bb_start, u3
 
         if ((phys_addr & 0xfff) == 0) {
             inst_base->br = TransExtData::END_OF_PAGE;
+        }
+        // a guest hook's PC starts its own block, so DISPATCH sees every arrival there
+        if (AzaharGuestHooks::g_table.count != 0) [[unlikely]] {
+            if (inst_base->br == TransExtData::NON_BRANCH && !cpu->TFlag &&
+                AzaharGuestHooks::Find(phys_addr) >= 0)
+                inst_base->br = TransExtData::END_OF_PAGE;
         }
         ret = inst_base->br;
     };
@@ -1761,6 +1768,21 @@ DISPATCH: {
         if (cpu->jit)
             cpu->jit->Flush();
         cpu->cache_generation = trans_cache_generation;
+    }
+    // Guest hooks (fmvnative / fmvcheck): only with budget left, so a hook runs once per arrival
+    if (AzaharGuestHooks::g_table.count != 0) [[unlikely]] {
+        const int h = cpu->TFlag ? -1 : AzaharGuestHooks::Find(cpu->Reg[15]);
+        if (h >= 0) {
+            if (num_instrs >= cpu->NumInstrsToExecute)
+                goto END;
+            auto& t = AzaharGuestHooks::g_table;
+            t.calls[h]++;
+            const AzaharGuestHooks::Result r = t.fn[h](*cpu, t.user[h]);
+            if (r.replaced) {
+                num_instrs += r.charge;
+                goto DISPATCH;
+            }
+        }
     }
     // P4 JIT: a compiled region runs only when the remaining budget covers all of it, so the
     // instruction count and the stop point are the same as dyncom's. Thumb state: key pc | 1 (jitthumb)

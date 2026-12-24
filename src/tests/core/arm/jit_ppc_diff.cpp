@@ -19,6 +19,9 @@
 //   vfp-mov                 VMOV Rt, Rt2 <-> Dm / Sm, Sm+1 and Rt <-> Sn among VFP and ALU ops (jitvmovrr)
 //   svc-tick                SVC 0x28 (GetSystemTick) among ALU ops, some conditional, from timer bases
 //                           around 2^32: r0 / r1, the timer and the returned count compared (jitsvc)
+//   guest hooks             a hooked PC reached mid-block / by fallthrough, by a branch and by a call:
+//                           the hook runs once per arrival in both engines; a replacing hook equals
+//                           the guest code it replaces; an empty table emits the same JIT code
 // Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
 // runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
 // short budget. A group fails if the JIT ran none of its code.
@@ -39,6 +42,7 @@
 #include "common/feature_keys.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
+#include "core/arm/dyncom/guest_hooks.h"
 #include "core/arm/skyeye_common/armstate.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -154,6 +158,15 @@ public:
                 break;
             }
         return out;
+    }
+
+    /// One engine alone (jit: the JIT one), for cases that compare more than the two engines
+    State RunOne(bool on_jit, const Program& p, const State& in) {
+        return Run(on_jit ? jit_cpu : ref_cpu, p, in);
+    }
+    /// The JIT code area emitted since the last flush
+    std::vector<u32> JitCode() const {
+        return {jit->CodeBegin(), jit->CodeEnd()};
     }
 
     u64 jit_instrs = 0;
@@ -880,6 +893,153 @@ TEST_CASE("jit_ppc diff: SVC 0x28 inside regions (jitsvc)", "[jit][svc]") {
     for (int k = 1; k < 5; k++)
         CHECK(calls[k] > 0);
     ApplyConfig(defaults);
+}
+
+namespace {
+
+// --- guest hooks (fmvnative / fmvcheck) ------------------------------------------------------
+
+constexpr u32 AddR1 = 0xe2811001, AddR2 = 0xe2822001, AddR3By3 = 0xe2833003, AddR1R2 = 0xe0811002;
+constexpr u32 MovR0R1 = 0xe1a00001, EorR4R0 = 0xe0244000, TstR1One = 0xe3110001;
+constexpr u32 TripleR0 = 0xe0800080, IncR0 = 0xe2800001, BxLr = 0xe12fff1e;
+
+u32 ArmBl(VAddr at, VAddr target) {
+    return 0xeb000000 | (((target - (at + 8)) >> 2) & 0xffffff);
+}
+
+u64 g_hook_hits = 0;
+
+AzaharGuestHooks::Result ObserveHook(ARMul_State&, void*) {
+    g_hook_hits++;
+    return {};
+}
+
+/// Does what TripleR0, IncR0, BxLr do: r0 = r0 * 3 + 1, return
+AzaharGuestHooks::Result ReplaceHook(ARMul_State& cpu, void*) {
+    g_hook_hits++;
+    cpu.Reg[0] = cpu.Reg[0] * 3 + 1;
+    cpu.Reg[15] = cpu.Reg[14] & ~3u;
+    return {true, 3};
+}
+
+struct HookCase {
+    const char* name;
+    Program p;
+    VAddr hook;
+    std::function<u64(u64 budget)> expected; // guest executions of the hooked PC
+};
+
+/// A: hooked PC in the middle of straight-line code (a JIT region and a dyncom block would run
+/// through it); B: hooked PC as a branch target and after a not-taken branch; C: a called function
+HookCase MakeHookCase(int which, u64 budget) {
+    HookCase c;
+    Program& p = c.p;
+    const VAddr b = CodeBase;
+    p.instrs = budget;
+    if (which == 0) {
+        c.name = "mid-block";
+        p.words = {{b, AddR1}, {b + 4, AddR2}, {b + 8, AddR3By3}, {b + 12, AddR1R2},
+                   {b + 16, ArmB(b + 16, b)}};
+        c.hook = b + 8;
+        c.expected = [](u64 n) { return n > 2 ? (n - 3) / 5 + 1 : 0; };
+    } else if (which == 1) {
+        c.name = "branch";
+        p.words = {{b, AddR1}, {b + 4, TstR1One}, {b + 8, ArmB(b + 8, b + 16, 0x1)},
+                   {b + 12, AddR2}, {b + 16, AddR3By3}, {b + 20, ArmB(b + 20, b)}};
+        c.hook = b + 16;
+        c.expected = nullptr; // compared between the engines only
+    } else {
+        c.name = "call";
+        p.words = {{b, AddR1},          {b + 4, MovR0R1},         {b + 8, ArmBl(b + 8, b + 0x40)},
+                   {b + 12, EorR4R0},   {b + 16, ArmB(b + 16, b)}, {b + 0x40, TripleR0},
+                   {b + 0x44, IncR0},   {b + 0x48, BxLr}};
+        c.hook = b + 0x40;
+        c.expected = [](u64 n) { return n > 3 ? (n - 4) / 8 + 1 : 0; };
+    }
+    return c;
+}
+
+} // namespace
+
+TEST_CASE("jit_ppc diff: guest hooks", "[jit][hooks]") {
+    ApplyConfig(defaults);
+    Harness& h = TheHarness();
+    Rng rng{99};
+    AzaharGuestHooks::Clear();
+    for (int which = 0; which < 3; which++) {
+        for (u32 k = 0; k < 24; k++) {
+            const u64 budget = 40 * 8 + rng.Below(64); // > the compile threshold, uneven ends
+            HookCase c = MakeHookCase(which, budget);
+            const State in = RandomState(rng, false, false);
+            // table empty: no hook runs; the engines agree
+            const State ref0 = h.RunOne(false, c.p, in);
+            const State jit0 = h.RunOne(true, c.p, in);
+            CHECK(ref0.reg == jit0.reg);
+            CHECK(ref0.ran == jit0.ran);
+            // observing hook: once per arrival in both engines, nothing else changes
+            REQUIRE(AzaharGuestHooks::Install(c.hook, ObserveHook, nullptr));
+            g_hook_hits = 0;
+            const State ref1 = h.RunOne(false, c.p, in);
+            const u64 ref_hits = g_hook_hits;
+            g_hook_hits = 0;
+            const u64 before = ArmJitPPC::g_stats.instrs;
+            const State jit1 = h.RunOne(true, c.p, in);
+            const u64 jit_ran = ArmJitPPC::g_stats.instrs - before;
+            const u64 jit_hits = g_hook_hits;
+            CHECK(ref1.reg == ref0.reg);
+            CHECK(jit1.reg == ref0.reg);
+            CHECK(ref1.ran == ref0.ran);
+            CHECK(jit1.ran == ref0.ran);
+            CHECK(ref_hits == jit_hits);
+            CHECK(ref_hits > 0);
+            if (c.expected)
+                CHECK(ref_hits == c.expected(budget));
+            CHECK(jit_ran > 0);                        // the JIT ran the code around the hook
+            CHECK(h.EntryState(c.hook) != 1);          // and never compiled the hooked PC
+            if (ref_hits != jit_hits || (c.expected && ref_hits != c.expected(budget)))
+                std::printf("HOOK %s budget %llu: hits dyncom %llu jit %llu expected %llu\n", c.name,
+                            static_cast<unsigned long long>(budget),
+                            static_cast<unsigned long long>(ref_hits),
+                            static_cast<unsigned long long>(jit_hits),
+                            static_cast<unsigned long long>(c.expected ? c.expected(budget) : 0));
+            AzaharGuestHooks::Clear();
+        }
+    }
+    // replacing hook = the guest function it replaces (registers, instruction count), whole calls
+    for (u32 loops : {12u, 40u, 41u}) {
+        HookCase c = MakeHookCase(2, loops * 8);
+        const State in = RandomState(rng, false, false);
+        const State ref0 = h.RunOne(false, c.p, in);
+        const State jit0 = h.RunOne(true, c.p, in);
+        REQUIRE(AzaharGuestHooks::Install(c.hook, ReplaceHook, nullptr));
+        g_hook_hits = 0;
+        const State ref1 = h.RunOne(false, c.p, in);
+        const State jit1 = h.RunOne(true, c.p, in);
+        CHECK(g_hook_hits == 2 * loops);
+        CHECK(ref1.reg == ref0.reg);
+        CHECK(jit1.reg == jit0.reg);
+        CHECK(ref1.ran == ref0.ran);
+        CHECK(jit1.ran == jit0.ran);
+        AzaharGuestHooks::Clear();
+    }
+    // codegen: no table, a table that was cleared and a table hooking a PC outside the code all
+    // emit the same JIT code
+    const HookCase c = MakeHookCase(0, 40 * 5);
+    const State in = RandomState(rng, false, false);
+    h.RunOne(true, c.p, in);
+    const std::vector<u32> plain = h.JitCode();
+    REQUIRE(AzaharGuestHooks::Install(CodeBase + 0x1000, ObserveHook, nullptr));
+    h.RunOne(true, c.p, in);
+    CHECK(h.JitCode() == plain);
+    AzaharGuestHooks::Clear();
+    h.RunOne(true, c.p, in);
+    CHECK(h.JitCode() == plain);
+    // and the hooked one differs (its region ends before the hook)
+    REQUIRE(AzaharGuestHooks::Install(c.hook, ObserveHook, nullptr));
+    h.RunOne(true, c.p, in);
+    CHECK(h.JitCode() != plain);
+    AzaharGuestHooks::Clear();
+    CHECK(AzaharGuestHooks::g_table.count == 0);
 }
 
 #endif // CITRA_JIT_PPC32

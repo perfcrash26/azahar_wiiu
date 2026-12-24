@@ -150,6 +150,13 @@ public:
         const Slot& s = slots[SlotIndex(key)];
         return s.pc == key ? s.stop : 0xffff;
     }
+    /// Tests: the code emitted since the last flush (dispatcher included)
+    const u32* CodeBegin() const {
+        return code_start;
+    }
+    const u32* CodeEnd() const {
+        return code_next;
+    }
     /// The region for a key (pc, | 1 in Thumb state), compiling it once it is hot; nullptr when dyncom should run.
     const Slot* Lookup(u32 key) {
         Slot& slot = slots[SlotIndex(key)];
