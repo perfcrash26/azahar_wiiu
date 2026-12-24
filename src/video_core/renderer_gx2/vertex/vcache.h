@@ -10,6 +10,9 @@
 // Buffers are never rewritten: a changed array gets a new buffer, and the old one is freed only
 // once the GPU has retired every draw that read it (GX2 timestamps, as I5's FenceRing). Nothing
 // here waits: when the budget is full and nothing can be freed yet, the caller copies as before.
+// vcacheidx: index buffers the same way (GetMade: the buffer holds the host indices, a hit compares
+// the guest indices kept beside them). The census counts vertex arrays only; index copies are the
+// other per-draw copy of the hardware-vertex path.
 // Host-independent (Mem: buffers, Gpu: timestamps), unit tested on x86 (wiiu/tests/host/gx2/vcache_test.cpp).
 
 #pragma once
@@ -35,14 +38,34 @@ constexpr std::uint32_t kAlign = 256; ///< buffer sizes rounded up to this
 constexpr std::uint32_t kDynamicSkips = 32; ///< uses a key copies as before after changing twice in a row
 constexpr std::uint32_t kMaxEntries = 1u << 15;
 
+inline bool g_index = false; ///< vcacheidx key (off by default): index buffers too (alone or with vcache)
+
+/// What a kept buffer holds: the guest bytes (vertex arrays), or what the caller made of them
+/// (index buffers: host u16 / u32, rebased by Key::base); a transformed entry also keeps the guest
+/// bytes it was made from, and a hit compares those
+enum Layout : std::uint32_t {
+    kVertex = 0,
+    kIndexHost = 1,      ///< u8 / u16le -> host u16, values unchanged (I4 placed draws)
+    kIndexRebased16 = 2, ///< -> host u16, index - base
+    kIndexRebased32 = 3, ///< -> host u32, index - base
+};
+constexpr std::uint32_t kPaths = 2; ///< stats: 0 vertex arrays, 1 index buffers
+constexpr std::uint32_t PathOf(std::uint32_t layout) {
+    return layout == kVertex ? 0 : 1;
+}
+
+/// addr / size: the guest bytes compared; stride: the vertex stride (index buffers: the index
+/// size); layout and base: how the kept buffer was made from them
 struct Key {
     std::uint32_t addr = 0, size = 0, stride = 0;
+    std::uint32_t layout = kVertex, base = 0;
     bool operator==(const Key&) const = default;
 };
 struct KeyHash {
     std::size_t operator()(const Key& k) const {
         std::uint64_t h = (std::uint64_t{k.addr} << 32) | k.size;
-        h ^= std::uint64_t{k.stride} * 0x9E3779B97F4A7C15ull;
+        h ^= (std::uint64_t{k.stride} | (std::uint64_t{k.layout} << 8) | (std::uint64_t{k.base} << 32)) *
+             0x9E3779B97F4A7C15ull;
         h ^= h >> 29;
         return static_cast<std::size_t>(h * 0xBF58476D1CE4E5B9ull);
     }
@@ -78,64 +101,17 @@ public:
     Cache(const Cache&) = delete;
     Cache& operator=(const Cache&) = delete;
 
-    /// The cached copy of src (k.size bytes at guest k.addr) for a draw queued now
+    /// The cached copy of src (k.size bytes at guest k.addr) for a draw queued now (k.layout kVertex)
     Use Get(const Key& k, const std::uint8_t* src) {
-        if (!pending.empty() && gpu.Retired() != reclaimed_at)
-            Reclaim();
-        std::uint32_t i;
-        auto it = map.find(k);
-        if (it != map.end()) {
-            i = it->second;
-            Entry& e = entries[i];
-            Touch(i);
-            if (e.skip) {
-                e.skip--;
-                stats.bypass_dynamic++;
-                return {};
-            }
-            if (e.buf && std::memcmp(e.buf, src, k.size) == 0) {
-                e.changes = 0;
-                e.fence = Fence();
-                stats.hits++;
-                stats.hit_bytes += k.size;
-                return {e.buf, false};
-            }
-            if (e.buf) {
-                Retire(e);
-                if (++e.changes >= 2) {
-                    e.changes = 0;
-                    e.skip = kDynamicSkips;
-                    stats.bypass_dynamic++;
-                    return {};
-                }
-            }
-        } else {
-            if (map.size() >= kMaxEntries && !EvictOne(~0u)) {
-                stats.bypass_full++;
-                return {};
-            }
-            i = NewEntry(k);
-        }
-        Entry& e = entries[i];
-        const std::uint32_t need = (k.size + kTail + kAlign - 1) & ~(kAlign - 1);
-        if (need > budget / 4 || !MakeRoom(need, i)) {
-            stats.bypass_full++;
-            return {};
-        }
-        std::uint8_t* buf = mem.Alloc(need);
-        if (!buf) {
-            stats.bypass_full++;
-            return {};
-        }
-        std::memcpy(buf, src, k.size);
-        std::memset(buf + k.size, 0, need - k.size);
-        (it == map.end() ? stats.writes_new : stats.writes_changed)++;
-        stats.write_bytes += k.size;
-        e.buf = buf;
-        e.alloc = need;
-        e.fence = Fence();
-        live_bytes += need;
-        return {buf, true};
+        return Lookup(k, src, k.size, [&](std::uint8_t* out) { std::memcpy(out, src, k.size); }, false);
+    }
+
+    /// What fill made of src (out_size bytes; fill(out) writes them) for a draw queued now: kept
+    /// with a copy of src (k.size bytes at guest k.addr), which a hit compares. k.layout says what
+    /// fill does (with k.base), so equal keys and equal guest bytes always mean the same output.
+    template <class Fill>
+    Use GetMade(const Key& k, const std::uint8_t* src, std::uint32_t out_size, Fill&& fill) {
+        return Lookup(k, src, out_size, fill, true);
     }
 
     /// Frees the buffers whose readers have all retired
@@ -158,13 +134,83 @@ public:
     std::uint32_t PendingBytes() const { return pending_bytes; }
     std::uint32_t Entries() const { return static_cast<std::uint32_t>(map.size()); }
 
-    Stats stats;
+    Stats stats;             ///< vertex arrays (kVertex)
+    Stats index_stats;       ///< index buffers (kIndex*)
+    Stats& StatsOf(const Key& k) { return PathOf(k.layout) ? index_stats : stats; }
 
 private:
+    template <class Fill>
+    Use Lookup(const Key& k, const std::uint8_t* src, std::uint32_t out_size, Fill&& fill, bool made) {
+        Stats& s = StatsOf(k);
+        if (!pending.empty() && gpu.Retired() != reclaimed_at)
+            Reclaim();
+        std::uint32_t i;
+        auto it = map.find(k);
+        if (it != map.end()) {
+            i = it->second;
+            Entry& e = entries[i];
+            Touch(i);
+            if (e.skip) {
+                e.skip--;
+                s.bypass_dynamic++;
+                return {};
+            }
+            if (e.buf && std::memcmp(e.buf + e.source, src, k.size) == 0) {
+                e.changes = 0;
+                e.fence = Fence();
+                s.hits++;
+                s.hit_bytes += k.size;
+                return {e.buf, false};
+            }
+            if (e.buf) {
+                Retire(e);
+                if (++e.changes >= 2) {
+                    e.changes = 0;
+                    e.skip = kDynamicSkips;
+                    s.bypass_dynamic++;
+                    return {};
+                }
+            }
+        } else {
+            if (map.size() >= kMaxEntries && !EvictOne(~0u)) {
+                s.bypass_full++;
+                return {};
+            }
+            i = NewEntry(k);
+        }
+        Entry& e = entries[i];
+        // [output, kTail zeroes][made: the guest bytes it was made from] (the GPU reads only the first part)
+        const std::uint32_t source = made ? (out_size + kTail + 31) & ~31u : 0;
+        const std::uint32_t used = made ? source + k.size : out_size + kTail;
+        const std::uint32_t need = (used + kAlign - 1) & ~(kAlign - 1);
+        if (need > budget / 4 || !MakeRoom(need, i)) {
+            s.bypass_full++;
+            return {};
+        }
+        std::uint8_t* buf = mem.Alloc(need);
+        if (!buf) {
+            s.bypass_full++;
+            return {};
+        }
+        fill(buf);
+        std::memset(buf + out_size, 0, need - out_size);
+        if (made)
+            std::memcpy(buf + source, src, k.size);
+        (it == map.end() ? s.writes_new : s.writes_changed)++;
+        s.write_bytes += out_size;
+        e.buf = buf;
+        e.source = source;
+        e.alloc = need;
+        e.fence = Fence();
+        live_bytes += need;
+        return {buf, true};
+    }
+
     static constexpr std::uint32_t kNone = ~0u;
     struct Entry {
         Key key;
         std::uint8_t* buf = nullptr;
+        std::uint32_t source = 0; ///< offset of the guest bytes a hit compares (0: buf holds them)
         std::uint32_t alloc = 0;
         std::uint64_t fence = 0;
         std::uint32_t prev = kNone, next = kNone; // LRU list: head = most recently used

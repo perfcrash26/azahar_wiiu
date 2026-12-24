@@ -4,7 +4,7 @@
 
 // The host-independent parts of I4 gx2_vtxinplace and I5 gx2_lutring, unit tested on x86
 // (wiiu/tests/host/gx2/inplace_test.cpp): where an in-place vertex array is bound and what GX2 fetches from it,
-// the index copy without rebase, and the GX2-timestamp fences of the LUT texture rings.
+// the index copies (with and without rebase), and the GX2-timestamp fences of the LUT texture rings.
 
 #pragma once
 
@@ -58,6 +58,21 @@ inline void HostIndices(std::uint16_t* out, const std::uint8_t* src, std::uint32
     else
         for (std::uint32_t k = 0; k < count; k++)
             out[k] = src[k];
+}
+
+/// Guest indices rebased to the first copied vertex (index - min), as host u16 or (wide) u32; or,
+/// with compact (gathered copies), each index's new number compact[k]
+inline void RebasedIndices(std::uint8_t* out, const std::uint8_t* src, std::uint32_t count, bool u16,
+                           std::uint32_t min, bool wide, const std::uint32_t* compact) {
+    for (std::uint32_t k = 0; k < count; k++) {
+        const std::uint32_t index =
+            compact ? compact[k]
+                    : (u16 ? static_cast<std::uint32_t>(src[2 * k] | (src[2 * k + 1] << 8)) : src[k]) - min;
+        if (wide)
+            reinterpret_cast<std::uint32_t*>(out)[k] = index;
+        else
+            reinterpret_cast<std::uint16_t*>(out)[k] = static_cast<std::uint16_t>(index);
+    }
 }
 
 /// I5: GX2-timestamp fences of a ring of LUT slots. Gpu: LastSubmitted(), Retired(), Flush()

@@ -259,6 +259,7 @@ void ApplyDiagKeys(const Common::FeatureKeys& k) {
     g_stream_buffer_bytes = StreamBufferBytes(static_cast<long>(k.Num("streammb", kStreamBufferMiB)));
     // Exp7 vertex cache (vertex/vcache.h): reuse unchanged vertex copies, off by default
     GX2::VCache::g_on = k.On("vcache", false);
+    GX2::VCache::g_index = k.On("vcacheidx", false); // index buffers too (alone or with vcache)
     GX2::VCache::g_budget = GX2::VCache::BudgetBytes(static_cast<long>(k.Num("vcachemb", GX2::VCache::kDefaultMiB)));
     WiiUMeas::g_upmeas = k.On("upmeas", false); // U1: texture upload volume, timing, repeats
     WiiUMeas::g_texskip = k.On("texskip", false); // G1 (pa28, exact): Pokemon +11%, MK7/NSMB2 hashes identical

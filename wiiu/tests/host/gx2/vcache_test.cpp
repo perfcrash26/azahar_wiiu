@@ -5,14 +5,17 @@
 // x86 unit test of vertex/vcache.h (Exp7 vcache): hits only on identical bytes, a changed array
 // gets a new buffer (never rewritten in place), buffers are freed only after their readers retire,
 // the budget holds (live + pending), keys changing twice in a row are skipped for a while, the
-// vcachemb clamp; and a random model run (contents, budget, frees) against a fake GPU.
+// vcachemb clamp; and a random model run (contents, budget, frees) against a fake GPU. vcacheidx: the
+// index copies (host / rebased), made buffers (output kept, guest bytes compared), a model with both paths.
 //   Built and run by wiiu/tests/host (wiiu_host_tests, ctest).
 
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <random>
 #include <vector>
+#include "video_core/renderer_gx2/vertex/inplace.h"
 #include "video_core/renderer_gx2/vertex/vcache.h"
 
 using namespace GX2::VCache;
@@ -234,5 +237,150 @@ TEST_CASE("vcache: random model (contents, budget, no early frees)", "[vcache]")
         }
         REQUIRE_FALSE(mem.early_free);
         REQUIRE(c.stats.hits > 0);
+    }
+}
+
+// ---- vcacheidx: index buffers (GetMade) ----
+
+namespace {
+// What draw.cpp makes of guest indices for a layout (InPlace::HostIndices / RebasedIndices)
+std::vector<std::uint8_t> MakeIndices(const std::vector<std::uint8_t>& src, bool u16, std::uint32_t layout,
+                                      std::uint32_t base) {
+    const std::uint32_t count = static_cast<std::uint32_t>(src.size()) / (u16 ? 2 : 1);
+    const bool wide = layout == kIndexRebased32;
+    std::vector<std::uint8_t> out(count * (wide ? 4 : 2));
+    if (layout == kIndexHost)
+        GX2::InPlace::HostIndices(reinterpret_cast<std::uint16_t*>(out.data()), src.data(), count, u16);
+    else
+        GX2::InPlace::RebasedIndices(out.data(), src.data(), count, u16, base, wide, nullptr);
+    return out;
+}
+
+std::uint32_t MinIndex(const std::vector<std::uint8_t>& src, bool u16) {
+    std::uint32_t m = ~0u;
+    for (std::size_t k = 0; k < src.size() / (u16 ? 2 : 1); k++)
+        m = std::min<std::uint32_t>(m, u16 ? (src[2 * k] | (src[2 * k + 1] << 8)) : src[k]);
+    return m;
+}
+} // namespace
+
+TEST_CASE("vcacheidx: index copies (host u16, rebased u16 / u32) match the old loop", "[vcache]") {
+    // the old DrawIndexedRebased loop, inline
+    const std::vector<std::uint8_t> src{0x10, 0x01, 0x12, 0x01, 0x11, 0x01, 0xFF, 0xFF};
+    std::vector<std::uint8_t> host(8), r16(8), r32(16);
+    GX2::InPlace::HostIndices(reinterpret_cast<std::uint16_t*>(host.data()), src.data(), 4, true);
+    GX2::InPlace::RebasedIndices(r16.data(), src.data(), 4, true, 0x110, false, nullptr);
+    GX2::InPlace::RebasedIndices(r32.data(), src.data(), 4, true, 0x110, true, nullptr);
+    for (std::uint32_t k = 0; k < 4; k++) {
+        const std::uint32_t index = static_cast<std::uint32_t>(src[2 * k] | (src[2 * k + 1] << 8));
+        REQUIRE(reinterpret_cast<std::uint16_t*>(host.data())[k] == index);
+        REQUIRE(reinterpret_cast<std::uint16_t*>(r16.data())[k] == static_cast<std::uint16_t>(index - 0x110));
+        REQUIRE(reinterpret_cast<std::uint32_t*>(r32.data())[k] == index - 0x110);
+    }
+    const std::uint32_t compact[3] = {2, 0, 1};
+    std::vector<std::uint8_t> g(6);
+    GX2::InPlace::RebasedIndices(g.data(), src.data(), 3, true, 0x110, false, compact);
+    REQUIRE(reinterpret_cast<std::uint16_t*>(g.data())[0] == 2);
+    REQUIRE(reinterpret_cast<std::uint16_t*>(g.data())[2] == 1);
+    const std::vector<std::uint8_t> s8{5, 9, 7};
+    std::vector<std::uint8_t> h8(6);
+    GX2::InPlace::RebasedIndices(h8.data(), s8.data(), 3, false, 5, false, nullptr);
+    REQUIRE(reinterpret_cast<std::uint16_t*>(h8.data())[1] == 4);
+}
+
+TEST_CASE("vcacheidx: a made buffer holds the output, a hit compares the guest bytes", "[vcache]") {
+    FakeGpu gpu;
+    FakeMem mem(gpu);
+    TestCache c(mem, gpu, 1 << 20);
+    std::vector<std::uint8_t> src{3, 0, 4, 0, 5, 0, 4, 0, 3, 0, 6, 0};
+    const Key k{0x30001000, 12, 2, kIndexRebased16, 3};
+    auto fill = [&](std::uint8_t* out) { GX2::InPlace::RebasedIndices(out, src.data(), 6, true, 3, false, nullptr); };
+    Use u1 = c.GetMade(k, src.data(), 12, fill);
+    REQUIRE(u1.written);
+    const auto want = MakeIndices(src, true, kIndexRebased16, 3);
+    REQUIRE(std::memcmp(u1.buffer, want.data(), 12) == 0);
+    for (std::uint32_t i = 12; i < 12 + kTail; i++)
+        REQUIRE(u1.buffer[i] == 0);
+    gpu.Submit();
+    Use u2 = c.GetMade(k, src.data(), 12, fill);
+    REQUIRE(u2.buffer == u1.buffer);
+    REQUIRE_FALSE(u2.written);
+    REQUIRE(c.index_stats.hits == 1);
+    REQUIRE(c.index_stats.writes_new == 1);
+    REQUIRE(c.stats.hits == 0); // vertex stats untouched
+    REQUIRE(c.stats.writes_new == 0);
+    // the output equals the guest bytes for none of these; a guest change is seen, not the output
+    src[0] = 7;
+    Use u3 = c.GetMade(k, src.data(), 12, fill);
+    REQUIRE(u3.written);
+    REQUIRE(u3.buffer != u1.buffer);
+    REQUIRE(std::memcmp(u1.buffer, want.data(), 12) == 0); // the old one is never rewritten
+    REQUIRE(c.index_stats.writes_changed == 1);
+    // layout and base are part of the key: same address and bytes, another output
+    REQUIRE(c.GetMade({0x30001000, 12, 2, kIndexRebased16, 4}, src.data(), 12, fill).written);
+    REQUIRE(c.GetMade({0x30001000, 12, 2, kIndexHost, 3}, src.data(), 12, fill).written);
+    REQUIRE(c.GetMade({0x30001000, 12, 2, kIndexRebased32, 3}, src.data(), 24, fill).written);
+    REQUIRE(c.Get({0x30001000, 12, 2}, src.data()).written);
+    REQUIRE(c.Entries() == 5);
+    REQUIRE_FALSE(mem.early_free);
+}
+
+TEST_CASE("vcacheidx: random model, index and vertex entries sharing one budget", "[vcache]") {
+    std::mt19937 rng(11);
+    for (int round = 0; round < 20; round++) {
+        FakeGpu gpu;
+        FakeMem mem(gpu);
+        const std::uint32_t budget = (32 + (rng() % 96)) * 1024;
+        TestCache c(mem, gpu, budget);
+        struct Array {
+            std::uint32_t addr;
+            bool index, u16;
+            std::uint32_t layout;
+            std::vector<std::uint8_t> bytes;
+        };
+        std::vector<Array> arrays;
+        for (int i = 0; i < 48; i++) {
+            Array a{0x20000000u + static_cast<std::uint32_t>(i) * 0x4000u, i % 2 == 0, rng() % 3 != 0,
+                    1 + static_cast<std::uint32_t>(rng() % 3), {}};
+            const std::uint32_t n = 1 + rng() % 3000;
+            a.bytes.resize(a.index ? n * (a.u16 ? 2 : 1) : n);
+            for (auto& b : a.bytes)
+                b = static_cast<std::uint8_t>(rng() % (a.index && a.u16 ? 4 : 256)); // small u16 indices, high bytes 0..3
+            arrays.push_back(std::move(a));
+        }
+        for (int step = 0; step < 4000; step++) {
+            Array& a = arrays[rng() % arrays.size()];
+            if (rng() % 10 == 0) // the CPU rewrites it
+                a.bytes[rng() % a.bytes.size()] ^= static_cast<std::uint8_t>(1 + rng() % 3);
+            const std::uint32_t size = static_cast<std::uint32_t>(a.bytes.size());
+            Use u;
+            std::vector<std::uint8_t> want;
+            if (a.index) {
+                // the draw's min comes from the indices (rebased) and is part of the key
+                const std::uint32_t base = a.layout == kIndexHost ? 0 : MinIndex(a.bytes, a.u16);
+                want = MakeIndices(a.bytes, a.u16, a.layout, base);
+                const Key k{a.addr, size, a.u16 ? 2u : 1u, a.layout, base};
+                u = c.GetMade(k, a.bytes.data(), static_cast<std::uint32_t>(want.size()),
+                              [&](std::uint8_t* out) { std::memcpy(out, MakeIndices(a.bytes, a.u16, a.layout, base).data(), want.size()); });
+            } else {
+                want = a.bytes;
+                u = c.Get({a.addr, size, 12}, a.bytes.data());
+            }
+            if (u.buffer) {
+                REQUIRE(std::memcmp(u.buffer, want.data(), want.size()) == 0);
+                for (std::uint32_t t = 0; t < kTail; t++)
+                    REQUIRE(u.buffer[want.size() + t] == 0);
+                mem.Bind(u.buffer);
+            }
+            REQUIRE(mem.live_bytes <= budget);
+            REQUIRE(c.LiveBytes() + c.PendingBytes() == mem.live_bytes);
+            if (rng() % 8 == 0)
+                gpu.Submit();
+            if (rng() % 16 == 0 && gpu.retired < gpu.submitted)
+                gpu.retired += 1 + rng() % (gpu.submitted - gpu.retired);
+        }
+        REQUIRE_FALSE(mem.early_free);
+        REQUIRE(c.stats.hits > 0);
+        REQUIRE(c.index_stats.hits > 0);
     }
 }
