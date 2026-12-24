@@ -78,6 +78,11 @@ public:
     const char *CompileGs(const VsInput &in, const GsInput &gs, VsOutput &out, GsTopology &topo);
     // MULADD_IEEE where CafeGLSL has it, so that positions are the same bits; false: MUL_IEEE + ADD, each rounded (PICA results, as Azahar on a PC)
     bool fused = true;
+    // Azahar vsloop (not in gxlab yet): a program with a jump back at the main level (Luigi's Mansion DM's uber-shader:
+    // gotos on b14 / b0 between shared tails) runs as a dispatch loop: LOOP { IF (pc == L) { code from label L } ... }
+    // BREAK when an END was reached. Off: such programs are not covered ("backward jump"), and everything else compiles
+    // exactly as without it.
+    bool loops = false;
 
 private:
     struct Val { r700::Src c[4]; u32 lit = 0; };
@@ -90,6 +95,11 @@ private:
     void GsBody();
     void Scan();
     void Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop);
+    // vsloop: main-level instructions and labels; nullptr, or why the program has no dispatch loop (back = a jump back)
+    const char *Walk(u32 entry, u32 end, bool &back);
+    void Dispatch(u32 entry, u32 end);  // vsloop: the main level as a dispatch loop
+    static bool Bit(const u32 *s, u32 pc) { return s[pc >> 5] >> (pc & 31) & 1; }
+    static void SetBit(u32 *s, u32 pc) { s[pc >> 5] |= 1u << (pc & 31); }
     void Instr(u32 w);
     void Arith(u32 w);
     void Mad(u32 w);
@@ -130,6 +140,12 @@ private:
     bool usesAddr_ = false;
     u32 color_ = 0, gather_ = 0, firstFree_ = 0;
     u32 forbid_[40], nf_ = 0;  // pcs a jump may not target: an IF side followed by its ELSE, a loop body's end
+    // vsloop (Walk): main-level instructions, labels (entry, jump targets, after each jump), inside a main-level IF / LOOP
+    u32 main_[128], label_[128], nested_[128];
+    u16 walk_[8192];
+    r700::Src pcReg_;  // the dispatch loop's label (int); -1 after an END
+    bool dispatch_ = false;  // this program runs as a dispatch loop
+    bool inDispatch_ = false;  // compiling a block of it
 };
 
 }  // namespace i9

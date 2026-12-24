@@ -160,6 +160,9 @@ void ApplyShaderKeys(const Common::FeatureKeys& k, bool gx2, const Vertex::PathC
     VsDirect::g_on = vs_path.direct; // = gx2_psshare && (vspath=gx2 or gx2_vsdirect)
     VsDirect::g_cap = static_cast<u32>(k.Num("gx2_vsdirect_cap", 0)); // diag: larger programs fall back
     VsDirect::g_dump = static_cast<u32>(k.Num("vsdump", 0)); // diag: VSDUMP lines (test programs)
+    // vsloop (default 0, A/B): main-level jumps back (Luigi's Mansion DM: 16 configurations, ~11 s CafeGLSL
+    // compiles each on the console) compiled by the direct compiler as a dispatch loop. Set it before a game starts
+    VsDirect::g_loops = k.On("vsloop", false);
     if (gx2 && k.On("gx2_standin_check", false)) // diag: embedded general shaders == in-app compile
         Standin::Check();
     g_pend_skip = k.On("gx2pendskip", true); // default on: Cemu NSMB2 cold boot half the compiles, 23/25 frames == sync

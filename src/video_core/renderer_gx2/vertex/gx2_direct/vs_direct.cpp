@@ -29,6 +29,7 @@ namespace GX2::VsDirect {
 bool g_on = false;
 u32 g_cap = 0;
 u32 g_dump = 0;
+bool g_loops = false;
 
 namespace {
 
@@ -121,6 +122,7 @@ const char* Compile(const Pica::Shader::Generator::PicaVSConfigState& state,
 
     out.prog.code = code.data();
     out.prog.cap = static_cast<u32>(code.size());
+    SharedCompiler().loops = g_loops;
     return SharedCompiler().Compile(in, out);
 }
 
@@ -184,7 +186,8 @@ GX2VertexShader* Get(u64 hash, const Pica::Shader::Generator::PicaVSConfigState&
                      const Pica::ShaderSetup& setup) {
     if (const auto it = shaders.find(hash); it != shaders.end())
         return it->second;
-    static std::vector<u8> code(64 * 1024);
+    // vsloop: dispatch-loop programs reach ~67 KB (Luigi's Mansion DM); 64 KB as before without it
+    static std::vector<u8> code((g_loops ? 128 : 64) * 1024);
     if (g_cap)
         code.resize(g_cap);
     const u64 start = WiiUPerf::Now();
@@ -261,6 +264,7 @@ const GsShader* AddGs(u64 key, const i9::VsInput& vs, const i9::GsInput& gs,
     out.prog.code = code.data();
     out.prog.cap = static_cast<u32>(code.size());
     i9::GsTopology topo;
+    SharedCompiler().loops = g_loops;
     const char* const reason = SharedCompiler().CompileGs(vs, gs, out, topo);
     if constexpr (Vertex::kLogCounts)
         CountGsCompile(key, vs_program, gs_program, start, reason, out, topo);

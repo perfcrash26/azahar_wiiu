@@ -101,6 +101,7 @@ add_executable(wiiu_host_tests
     vsdirect/t1_encoder_test.cpp
     vsdirect/t2_t3_test.cpp
     vsdirect/t4_mutants_test.cpp
+    vsdirect/t5_vsloop_test.cpp
     vsdirect/vsdirect.cpp
 )
 target_link_libraries(wiiu_host_tests PRIVATE azahar_host_src Catch2::Catch2WithMain)

@@ -31,7 +31,10 @@ inline void AddReads(const Op &o, Live &l) {
 }
 }  // namespace
 
-void Builder::Reset(bool fuse) {
+void Builder::Reset(bool fuse, bool big) {
+    const u32 div = big ? 1 : 2;
+    maxOps_ = kMaxOps / div; maxGroups_ = kMaxGroups / div; maxClauses_ = kMaxClauses / div; maxCf_ = kMaxCf / div;
+    maxRanges_ = kMaxRanges / div; maxBody_ = kMaxGroups * 8 / div;
     fuse_ = fuse;
     std::memset(version_, 0, sizeof version_);
     std::memset(static_cast<void *>(product_), 0, sizeof product_);
@@ -71,8 +74,8 @@ bool Builder::Holds(const Src &s, Product &p) const {
 }
 
 Op &Builder::Add(u16 op, int dst, int dchan, Src a, Src b, Src c, u32 lit) {
-    if (n_ >= kMaxOps) Fail("too many operations");
-    const u32 at = n_ < kMaxOps ? n_++ : kMaxOps;
+    if (n_ >= maxOps_) Fail("too many operations");
+    const u32 at = n_ < maxOps_ ? n_++ : kMaxOps;
     Op &o = ops_[at];
     o = Op();
     o.op = op;
@@ -239,7 +242,7 @@ void Builder::Dce(const Export *exports, u32 numExports) {
 // What jumps over code (the other side of an IF, a loop's way back or out) covers it, so a range in program order is safe.
 // Channels tied together (a fetch's result, an export's source) share a GPR. Returns the number of GPRs.
 u16 Builder::NewRange(u32 reg, int last) {
-    if (ranges_ >= kMaxRanges) { Fail("too many values"); return 0; }
+    if (ranges_ >= maxRanges_) { Fail("too many values"); return 0; }
     Range &r = range_[ranges_];
     r.reg = u16(reg); r.last = last; r.first = -1; r.tie = u16(ranges_);
     return u16(ranges_++);
@@ -504,9 +507,9 @@ bool Builder::Ports(Group &g, const u16 ops[5], u8 bank[5]) {
 }
 
 u32 Builder::NewGroup(bool newClause) {
-    if (ng_ >= kMaxGroups - 1) { Fail("too many groups"); return ng_ ? ng_ - 1 : 0; }
+    if (ng_ >= maxGroups_ - 1) { Fail("too many groups"); return ng_ ? ng_ - 1 : 0; }
     if (newClause) {
-        if (nc_ >= kMaxClauses) { Fail("too many clauses"); return ng_ ? ng_ - 1 : 0; }
+        if (nc_ >= maxClauses_) { Fail("too many clauses"); return ng_ ? ng_ - 1 : 0; }
         Clause &c = clauses_[nc_++];
         c.first = u16(ng_); c.count = 0; c.slots = 0; c.lines = 0; c.cfop = CFA_ALU;
     }
@@ -665,7 +668,7 @@ u32 Builder::Levels(u32 begin, u32 end) {
         }
         o.level = u16(l);
         while (levels <= l) {
-            if (2 * levels + 1 >= kMaxOps) { Fail("too many fetch levels"); return 0; }
+            if (2 * levels + 1 >= maxOps_) { Fail("too many fetch levels"); return 0; }
             levelHead_[2 * levels] = levelHead_[2 * levels + 1] = kNone;
             levels++;
         }
@@ -762,7 +765,7 @@ void Builder::ScheduleBlock(u32 begin, u32 end) {
 
 // ------------------------------------------------------------------------------------------------ words
 u32 Builder::AddCf(u32 w0, u32 w1) {
-    if (ncf_ >= kMaxCf) { Fail("too many CF words"); return ncf_ - 1; }
+    if (ncf_ >= maxCf_) { Fail("too many CF words"); return ncf_ - 1; }
     cf_[ncf_] = {w0, w1, 0};
     labelAtEnd_ = false;
     return ncf_++;
@@ -779,7 +782,7 @@ void Builder::EmitClauses(u32 first) {
             const Group &g = groups_[gi];
             int lastSlot = 4;
             while (lastSlot > 0 && g.op[lastSlot] == kNone) lastSlot--;
-            if (nb_ + 14 > sizeof body_ / 4) { Fail("program too big"); return; }
+            if (nb_ + 14 > maxBody_) { Fail("program too big"); return; }
             for (int s = 0; s <= lastSlot; s++) {
                 if (g.op[s] == kNone) continue;
                 const Op &o = ops_[g.op[s]];

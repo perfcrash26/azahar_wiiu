@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "vsdirect.h"
@@ -88,29 +89,77 @@ bool LoadPrograms(const std::string &path, Progs &out, std::string &err) {
     return true;
 }
 
+bool LoadDump(const std::string &path, const std::string &prefix, Progs &out, std::string &err) {
+    std::ifstream f(path);
+    if (!f) { err = "cannot open " + path; return false; }
+    std::string line;
+    std::map<std::string, Prog *> byHash;
+    while (std::getline(f, line)) {
+        std::istringstream s(line);
+        std::string tag, hash, field;
+        if (!(s >> tag >> hash >> field) || tag != "VSDUMP") continue;
+        Prog *&p = byHash[hash];
+        if (field == "program") {
+            if (p) continue;  // logged again: the first record counts
+            out.push_back(std::make_unique<Prog>());
+            p = out.back().get();
+            p->name = prefix + "-" + hash;
+            continue;
+        }
+        if (!p) { err = "no program line before: " + line.substr(0, 60); return false; }
+        bool ok = true;
+        if (field == "code" || field == "swizzle") {
+            size_t n = 0;
+            ok = bool(s >> n);
+            (field == "code" ? p->code : p->swz).resize(n);
+        } else if (field == "codeat" || field == "swizzleat") {
+            std::vector<u32> &v = field == "codeat" ? p->code : p->swz;
+            size_t at = 0;
+            ok = bool(s >> at);
+            for (u32 w; ok && s >> std::hex >> w; at++) {
+                if (at >= v.size()) { ok = false; break; }
+                v[at] = w;
+            }
+        } else if (field != "end") {
+            ok = ReadField(field, s, *p);
+        }
+        if (!ok) { err = "bad line: " + line.substr(0, 80); return false; }
+    }
+    for (auto &p : out) {
+        p->swz.resize(std::max<size_t>(p->swz.size(), 128));
+        p->in.code = p->code.data(); p->in.codeWords = u32(p->code.size());
+        p->in.swizzle = p->swz.data(); p->in.swizzleWords = u32(p->swz.size());
+    }
+    return true;
+}
+
+std::unique_ptr<Prog> MakeProgram(const char *name, std::vector<u32> code, std::vector<u32> swz, u32 mainOffset) {
+    auto p = std::make_unique<Prog>();
+    p->name = name;
+    code.push_back(0x22u << 26);
+    p->code = code;
+    p->swz = std::move(swz);
+    PicaVSConfigState &s = p->cfg.state;
+    s.main_offset = mainOffset;
+    s.output_map.fill(16);
+    for (int k = 0; k < 2; k++) s.output_map[k] = u32(k);
+    auto &g = s.gs_state;
+    s.num_outputs = g.vs_output_attributes_count = g.gs_output_attributes_count = g.vs_output_total = 2;
+    using S = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+    for (u32 k = 0; k < 2; k++) {
+        auto &a = g.vs_output_attributes[k];
+        a.map_x.Assign(S(8 * k)); a.map_y.Assign(S(8 * k + 1)); a.map_z.Assign(S(8 * k + 2)); a.map_w.Assign(S(8 * k + 3));
+    }
+    std::memset(&p->ex, 0, sizeof p->ex);
+    for (auto &f : p->ex.load_flags) f = AttribLoadFlags::Float;
+    Finish(*p);
+    return p;
+}
+
 Progs Directed() {
     Progs v;
     const auto make = [&](const char *name, std::vector<u32> code) {
-        auto p = std::make_unique<Prog>();
-        p->name = name;
-        code.push_back(0x22u << 26);
-        p->code = code;
-        p->swz = {0x1Bu << 5 | 0x1Bu << 14 | 0x1Bu << 23 | 15};
-        PicaVSConfigState &s = p->cfg.state;
-        s.main_offset = 0;
-        s.output_map.fill(16);
-        for (int k = 0; k < 2; k++) s.output_map[k] = u32(k);
-        auto &g = s.gs_state;
-        s.num_outputs = g.vs_output_attributes_count = g.gs_output_attributes_count = g.vs_output_total = 2;
-        using S = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
-        for (u32 k = 0; k < 2; k++) {
-            auto &a = g.vs_output_attributes[k];
-            a.map_x.Assign(S(8 * k)); a.map_y.Assign(S(8 * k + 1)); a.map_z.Assign(S(8 * k + 2)); a.map_w.Assign(S(8 * k + 3));
-        }
-        std::memset(&p->ex, 0, sizeof p->ex);
-        for (auto &f : p->ex.load_flags) f = AttribLoadFlags::Float;
-        Finish(*p);
-        v.push_back(std::move(p));
+        v.push_back(MakeProgram(name, std::move(code), {0x1Bu << 5 | 0x1Bu << 14 | 0x1Bu << 23 | 15}, 0));
     };
     make("near plane", {0x13u << 26 | 0u << 21 | 0u << 12, 0x13u << 26 | 1u << 21 | 1u << 12});  // MOV o0, v0; MOV o1, v1
     std::vector<u32> wide;  // one clause of register-only work: r(k) = v(k) * v(k + 1) then sums, 60 vec4 operations

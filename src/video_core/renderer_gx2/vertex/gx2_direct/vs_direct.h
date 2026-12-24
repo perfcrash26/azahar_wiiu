@@ -30,6 +30,9 @@ namespace GX2::VsDirect {
 extern bool g_on;
 extern u32 g_cap; // diag (gx2_vsdirect_cap): largest program in bytes, larger ones fall back
 extern u32 g_dump; // diag (vsdump): VSDUMP lines, 1 = configurations not covered, 2 = all
+/// vsloop (default 0): programs with a jump back at the main level compiled as a dispatch loop
+/// (r700/picavs.h Compiler::loops; Luigi's Mansion DM) instead of falling back to GLSL
+extern bool g_loops;
 
 /// The shader for this configuration (hash: the pipelines' vertex shader hash), compiled at its
 /// first use; nullptr: not covered
