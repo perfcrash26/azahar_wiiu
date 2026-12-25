@@ -99,6 +99,7 @@ add_executable(wiiu_host_tests
     core/guard_rules_test.cpp
     core/byte_order_test.cpp
     core/exclusive_rules_test.cpp
+    core/guest_prof_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp

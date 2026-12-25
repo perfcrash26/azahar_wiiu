@@ -203,12 +203,14 @@ void ApplySettings() {
 #if defined(__powerpc__) && !defined(__powerpc64__)
     // P4 ARM->PPC JIT (PowerPC qemu reference only): battery key jit=1 or AZAHAR_JIT=1
     ArmJitPPC::g_enabled = Battery::Flag("jit", false) || Common::AzaharEnv("JIT") != nullptr;
-    // AZAHAR_PROF=<frame>: guest-code profile (GPROF lines) from that emulated frame on
-    g_prof_from = Common::AzaharEnv("PROF") ? std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10) : 0;
-    g_prof_from = Common::AzaharEnv("PROF") ? static_cast<u32>(std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10)) : 0;
-    GuestProf::g_on = g_prof_from != 0; // (counters reset at that frame)
     LOG_INFO(Frontend, "ARM JIT {}", ArmJitPPC::g_enabled ? "on" : "off");
 #endif
+    // AZAHAR_PROF=<frame>: guest-code profile (GPROF lines) from that emulated frame on, any host (it
+    // counts in the interpreter, so not with the PowerPC JIT on). Was inside the PowerPC block above.
+    g_prof_from = Common::AzaharEnv("PROF") ? static_cast<u32>(std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10)) : 0;
+    GuestProf::g_on = g_prof_from != 0; // (counters reset at that frame)
+    if (g_prof_from)
+        LOG_INFO(Frontend, "GPROF from frame {}", g_prof_from);
     // Decoded shader interpreter (results must match): AZAHAR_FASTVS=0 or battery key fastvs=0 off
     if (const char* v = Common::AzaharEnv("FASTVS"))
         Pica::Shader::g_decoded_interpreter = std::atoi(v) != 0;
