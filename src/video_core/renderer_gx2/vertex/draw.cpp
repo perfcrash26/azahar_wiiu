@@ -20,6 +20,7 @@
 #include "common/wiiu_perf.h"
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shadow_skip.h"
 #include "video_core/renderer_gx2/diag/draw_counters.h"
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
@@ -426,6 +427,12 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
              Pica::not_accelerated_vertices, c.cpu_gs, c.cpu_lighting, c.cpu_shadow, c.pair_cpu);
     c.draws = c.vertices = c.fallbacks = c.pending = c.too_large = c.gathered = c.addr_cpu = c.nest_cpu = c.pred_cpu = 0;
     LogGsCounts(); // HWVS gs (gs_draw.cpp)
+    if (Pica::ShadowSkip::g_on) {
+        auto& s = Pica::ShadowSkip::g_count;
+        LOG_INFO(Render, "HWVS shadowskip dropped={} ({} verts) kept={}", s.dropped, s.dropped_vertices,
+                 s.kept);
+        s = {};
+    }
     {
         const auto& r = Pica::cpu_draw_reason;
         const auto& t = Pica::cpu_draw_topology;

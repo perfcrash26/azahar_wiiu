@@ -199,6 +199,9 @@ private:
 
     void LoadVertices(bool is_indexed);
 
+    /// Wii U shadowskip: whether this CPU-path draw is dropped before LoadVertices (counts it)
+    bool DropShadowBatch(bool is_indexed);
+
 public:
     union Regs {
         static constexpr std::size_t NUM_REGS = 0x732;

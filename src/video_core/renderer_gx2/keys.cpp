@@ -18,6 +18,7 @@
 #include "video_core/renderer_gx2/vertex/vcache.h"
 #include "common/wiiu_perf.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shadow_skip.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
 #include "video_core/renderer_gx2/core/util.h"
 #include "video_core/renderer_gx2/vertex/gx2_direct/vs_direct.h"
@@ -71,6 +72,9 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     forms.select_limit = k.Num("gx2_vs_selmax", 0);
     // MH Stories: shaders with shadow textures did not compile (image units), their draws were dropped
     Pica::Shader::Generator::GLSL::g_shadow_lit = k.On("gx2_shadowlit", true);
+    // shadowskip (Exp7 Luigi S0, default off): shadow-mode draws, which GX2 drops (DropShadowDraw),
+    // dropped before the CPU shades their vertices (pica/shadow_skip.h); HWVS shadowskip line
+    Pica::ShadowSkip::g_on = gx2 && k.On("shadowskip", false);
     // p79/p80: fixed the console missing glyphs under the branchy reads (gsel off)
     SetNestedIndexOnCpu(k.On("hwnest", !vs_gsel));
     // I1b gx2_vs_cfsplit (default = gsel): each compiled VS's predicate-then-ALU site is split at

@@ -78,6 +78,8 @@ public:
     void AddTriangle(const Pica::OutputVertex& v0, const Pica::OutputVertex& v1,
                      const Pica::OutputVertex& v2) override;
     void DrawTriangles() override;
+    /// shadowskip: DrawTriangles' side effects for a dropped shadow-mode draw (vertex/cpu/draw.cpp)
+    void DropShadowBatch(u32 vertices) override;
     static void SetDirectVertices(bool on);
     bool AccelerateDrawBatch(bool is_indexed) override;
     /// gsgpu: covered geometry-shader draws on the GPU (vertex/gs_draw.cpp)
@@ -223,6 +225,8 @@ private:
     void UploadUniforms(const Pipeline& pipeline);
     /// Ends the open stream chunk of CPU-shaded vertices (flushed for the GPU)
     void CloseVertexChunk();
+    /// DrawTriangles, counting `dropped` more vertices (shadowskip: a draw not shaded)
+    void DrawCpuTriangles(std::size_t dropped);
 
     // Direct vertices: CPU-shaded triangles go straight into stream chunks (no vertex_batch copy)
     struct VertexChunk {

@@ -56,6 +56,7 @@ add_library(azahar_host_src STATIC
     ${AZAHAR_SRC}/video_core/shader/generator/shader_gen.cpp
     ${AZAHAR_SRC}/video_core/pica/shader_setup.cpp
     ${AZAHAR_SRC}/video_core/pica/shader_unit.cpp
+    ${AZAHAR_SRC}/video_core/pica/primitive_assembly.cpp # shadowskip (gpu/shadow_skip_test.cpp)
 )
 target_include_directories(azahar_host_src PUBLIC
     ${AZAHAR_SRC}
@@ -94,6 +95,7 @@ add_executable(wiiu_host_tests
     gpu/write_map_test.cpp
     gpu/overlay_test.cpp
     gpu/idle_rules_test.cpp
+    gpu/shadow_skip_test.cpp
     core/guard_rules_test.cpp
     core/byte_order_test.cpp
     core/exclusive_rules_test.cpp

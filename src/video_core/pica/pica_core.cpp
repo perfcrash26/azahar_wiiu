@@ -12,6 +12,7 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shadow_skip.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/pica/wiiu_shader_dump.h"
 #include "video_core/rasterizer_interface.h"
@@ -1217,6 +1218,15 @@ void PicaCore::DrawArrays(bool is_indexed) {
             return;
     }
 
+    // Wii U shadowskip: a shadow-mode draw the GX2 renderer would drop anyway, dropped before its
+    // vertices are shaded (pica/shadow_skip.h); routed and counted as before
+    if (ShadowSkip::g_on && DropShadowBatch(is_indexed)) [[unlikely]] {
+        WiiUShaderDump::OnDraw(regs.internal);
+        const RegCensus::Nested census(RegCensus::kCpuTris, census_vertices);
+        rasterizer->DropShadowBatch(census_vertices);
+        return;
+    }
+
     // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
     {
         const RegCensus::Nested census(RegCensus::kCpuLoad, census_vertices);
@@ -1231,6 +1241,38 @@ void PicaCore::DrawArrays(bool is_indexed) {
     if (debug_context) {
         debug_context->OnEvent(DebugContext::Event::FinishedPrimitiveBatch, nullptr);
     }
+}
+
+bool PicaCore::DropShadowBatch(bool is_indexed) {
+    const auto& pipeline = regs.internal.pipeline;
+    if (!regs.internal.framebuffer.IsShadowRendering()) {
+        return false;
+    }
+    // LoadVertices' early return (no index data), same lookup
+    const auto& index_info = pipeline.index_array;
+    const bool index_ok =
+        memory.GetPhysicalPointer(pipeline.vertex_attributes.GetPhysicalBaseAddress() + index_info.offset,
+                                  is_indexed ? pipeline.num_vertices * (index_info.format != 0 ? 2 : 1)
+                                             : 1) != nullptr;
+    const ShadowSkip::Batch batch{
+        .shadow = true,
+        .gs = pipeline.use_gs != PipelineRegs::UseGS::No,
+        .debug = debug_context != nullptr,
+        .index_ok = index_ok,
+        .num_vertices = pipeline.num_vertices,
+        .topology = primitive_assembler.GetTopology(),
+        .assembler_empty = primitive_assembler.IsEmpty(),
+        .winding = primitive_assembler.HasWinding(),
+    };
+    const auto verdict = ShadowSkip::Decide(ShadowSkip::g_on, batch);
+    auto& count = ShadowSkip::g_count;
+    if (verdict == ShadowSkip::Verdict::Kept) {
+        count.kept++;
+    } else if (verdict == ShadowSkip::Verdict::Drop) {
+        count.dropped++;
+        count.dropped_vertices += pipeline.num_vertices;
+    }
+    return verdict == ShadowSkip::Verdict::Drop;
 }
 
 void PicaCore::LoadVertices(bool is_indexed) {

@@ -89,8 +89,19 @@ void RasterizerGX2::CloseVertexChunk() {
 }
 
 void RasterizerGX2::DrawTriangles() {
+    DrawCpuTriangles(0);
+}
+
+// shadowskip (pica/shadow_skip.h): PicaCore skipped LoadVertices of a shadow-mode draw. What
+// DrawTriangles did for it stays: the DRAWS counts and BeginDraw (uniform sync, then
+// DropShadowDraw returns nullptr), so later draws see the same state
+void RasterizerGX2::DropShadowBatch(u32 vertices) {
+    DrawCpuTriangles(vertices);
+}
+
+void RasterizerGX2::DrawCpuTriangles(std::size_t dropped) {
     CloseVertexChunk();
-    const std::size_t total = chunk_vertices + vertex_batch.size();
+    const std::size_t total = chunk_vertices + vertex_batch.size() + dropped;
     if (total == 0) {
         return;
     }
