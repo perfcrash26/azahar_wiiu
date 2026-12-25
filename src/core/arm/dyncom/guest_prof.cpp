@@ -3,6 +3,7 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 #include <fmt/format.h>
@@ -24,17 +25,42 @@ struct Range {
 Range lists[64];
 u32 list_next = 0, lists_seen = 0;
 
+// Guest code words for the call check, read straight from the page table: only the application's own range
+// (code and CROs), mapped pages with a host pointer. No Memory::Read: LR often holds data (the Mobiclip decoder
+// uses it as a general register), and a read of an unmapped page logs, a bit-31 address reads GPU MMIO, and a
+// marked page (pagemarks, DSP traps) runs its hook; all of that changed emulation in the first FE profile run.
+bool Fetch(ARMul_State* cpu, u32 a, u32 size, u32& out) {
+    if (a < 0x00100000 || a >= 0x10000000)
+        return false;
+    const auto pt = cpu->memory.GetCurrentPageTable();
+    if (!pt)
+        return false;
+    const u8* p = pt->pointers[a >> Memory::CITRA_PAGE_BITS];
+    if (!p || ((a & Memory::CITRA_PAGE_MASK) + size) > Memory::CITRA_PAGE_SIZE)
+        return false;
+    if (size == 2) {
+        u16 v;
+        std::memcpy(&v, p + (a & Memory::CITRA_PAGE_MASK), 2);
+        out = v;
+    } else {
+        std::memcpy(&out, p + (a & Memory::CITRA_PAGE_MASK), 4);
+    }
+    return true;
+}
+
 // The word at lr - 4 (ARM) or the halfwords before lr (Thumb) is a call
 bool AfterCall(ARMul_State* cpu, u32 lr) {
     if (lr & 1) { // Thumb: BL / BLX prefix+suffix pair, or BLX register
         const u32 at = (lr & ~1u) - 4;
-        const u32 hi = cpu->memory.Read16(at), lo = cpu->memory.Read16(at + 2);
-        if ((hi & 0xF800) == 0xF000 && ((lo & 0xF800) == 0xF800 || (lo & 0xF800) == 0xE800))
+        u32 hi = 0, lo = 0, last = 0;
+        if (Fetch(cpu, at, 2, hi) && Fetch(cpu, at + 2, 2, lo) && (hi & 0xF800) == 0xF000 &&
+            ((lo & 0xF800) == 0xF800 || (lo & 0xF800) == 0xE800))
             return true;
-        const u32 last = cpu->memory.Read16((lr & ~1u) - 2);
-        return (last & 0xFF87) == 0x4780; // BLX Rm
+        return Fetch(cpu, (lr & ~1u) - 2, 2, last) && (last & 0xFF87) == 0x4780; // BLX Rm
     }
-    const u32 inst = cpu->memory.Read32(lr - 4);
+    u32 inst = 0;
+    if ((lr & 3) || !Fetch(cpu, lr - 4, 4, inst))
+        return false;
     return ((inst >> 28) != 0xF && (inst & 0x0F000000) == 0x0B000000) || // BL
            (inst & 0xFE000000) == 0xFA000000 ||                           // BLX imm
            (inst & 0x0FFFFFF0) == 0x012FFF30;                             // BLX reg
