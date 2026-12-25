@@ -64,4 +64,38 @@ private:
     bool on;
 };
 
+/// A sampled call (Est): every call counted, one in kSampleEvery timed (outside WiiUPerf sub-buckets)
+class Sample {
+public:
+    explicit Sample(Est est_) : est{est_}, on{g_on && g_scope != nullptr} {
+        if (!on) [[likely]]
+            return;
+        timed = Get().SampleNext(est);
+        if (timed) {
+            perf0 = PerfChildren();
+            t0 = Now();
+        }
+    }
+    ~Sample() {
+        if (!on) [[likely]]
+            return;
+        u64 ticks = 0;
+        if (timed) {
+            const u64 elapsed = Now() - t0;
+            const u64 perf = PerfChildren();
+            const u64 sub = perf > perf0 ? perf - perf0 : 0;
+            ticks = elapsed > sub ? elapsed - sub : 0;
+        }
+        Get().Sampled(est, ticks);
+    }
+    Sample(const Sample&) = delete;
+    Sample& operator=(const Sample&) = delete;
+
+private:
+    Est est;
+    bool on;
+    bool timed = false;
+    u64 t0 = 0, perf0 = 0;
+};
+
 } // namespace Pica::RegCensus

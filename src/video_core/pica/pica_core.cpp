@@ -87,8 +87,10 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
                                          const OutputVertex& v2) {
+            const RegCensus::Sample census(RegCensus::Est::AddTri); // Wii U diag regcensus
             rasterizer->AddTriangle(v0, v1, v2);
         };
+        const RegCensus::Sample census(RegCensus::Est::Handler); // Wii U diag regcensus
         const auto vertex = OutputVertex(regs.internal.rasterizer, buffer);
         primitive_assembler.SubmitVertex(vertex, add_triangle);
     };
@@ -1260,11 +1262,14 @@ void PicaCore::LoadVertices(bool is_indexed) {
     // Compile the vertex shader for this batch.
     ShaderUnit shader_unit;
     AttributeBuffer vs_output;
-    shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
+    {
+        const RegCensus::Nested census(RegCensus::kCpuSetup, pipeline.num_vertices); // Wii U diag regcensus
+        shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
 
-    // Setup geometry pipeline in case we are using a geometry shader.
-    geometry_pipeline.Reconfigure();
-    geometry_pipeline.Setup(shader_engine.get());
+        // Setup geometry pipeline in case we are using a geometry shader.
+        geometry_pipeline.Reconfigure();
+        geometry_pipeline.Setup(shader_engine.get());
+    }
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
     // Wii U: parallel vertex shading on the vertex worker cores (wiiu/vsh/parallel_vs.h)

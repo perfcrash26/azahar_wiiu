@@ -31,6 +31,10 @@ TEST_CASE("regcensus: register categories", "[regcensus]") {
     REQUIRE(Category(kCpuLoad) == Cat::Draw);
     REQUIRE(Category(kCpuTris) == Cat::Draw);
     REQUIRE(Category(kDrawGs) == Cat::Draw);
+    for (u32 s : {kCpuSetup, kParPlan, kParRun, kParSubmit})
+        REQUIRE(Category(s) == Cat::Draw);
+    for (u32 s = kRegs; s < kSlots; s++)
+        REQUIRE(SlotName(s, Names) == kPseudoNames[s - kRegs]);
     REQUIRE(Category(kImmDraw) == Cat::Imm);
     for (u32 i = 0; i < 3; i++)
         REQUIRE(Category(PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]) + i) == Cat::Imm);
@@ -301,4 +305,40 @@ TEST_CASE("regcensus: lines", "[regcensus]") {
     REQUIRE(all.find(" rest=40.0ms") != std::string::npos);  // 300 - 260 ms
     REQUIRE(all.find(" draw=49.5") != std::string::npos);      // the draw category: the draw + draw_hw
     REQUIRE(all.find(" plain=210.0") != std::string::npos);
+    REQUIRE(all.find("REGCENSUS est[") == std::string::npos); // nothing sampled: no est line
+}
+
+TEST_CASE("regcensus: sampled estimates", "[regcensus]") {
+    Census c;
+    // 40 handler calls, every 16th timed (calls 0, 16, 32) at 5 ticks each; 3 addtri calls, the first timed (7)
+    u32 timed = 0;
+    for (u32 i = 0; i < 40; i++) {
+        const bool t = c.SampleNext(Est::Handler);
+        REQUIRE(t == (i % kSampleEvery == 0));
+        timed += t;
+        c.Sampled(Est::Handler, t ? 5 : 0);
+    }
+    REQUIRE(timed == 3);
+    for (u32 i = 0; i < 3; i++)
+        c.Sampled(Est::AddTri, c.SampleNext(Est::AddTri) ? 7 : 0);
+    REQUIRE(c.w.est_n[0] == 40);
+    REQUIRE(c.w.est_ticks[0] == 3 * 5 * kSampleEvery);
+    REQUIRE(c.w.est_n[1] == 3);
+    REQUIRE(c.w.est_ticks[1] == 7 * kSampleEvery);
+    // not frames: the self sums and the frame count do not move
+    REQUIRE(c.w.SelfSum() == 0);
+    REQUIRE(c.w.frames == 0);
+    Window t;
+    t.Add(c.w);
+    t.Add(c.w);
+    REQUIRE(t.est_n[0] == 80);
+    REQUIRE(t.est_ticks[1] == 2 * 7 * kSampleEvery);
+    c.w.wall = 1000;
+    std::string all;
+    for (const auto& l : Lines(c.w, "REGCENSUS", 1.0, 0.0, 12, Names, 180)) {
+        REQUIRE(l.size() <= 180);
+        all += l + "\n";
+    }
+    REQUIRE(all.find("REGCENSUS est[1] (1/16 timed, self) vtxhandler n=40 ~240.0ms addtri n=3 ~112.0ms") !=
+            std::string::npos);
 }

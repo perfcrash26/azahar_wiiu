@@ -68,16 +68,18 @@ u64 Now() {
 
 void ListDone(u64 t0) {
     const u64 now = Now();
-    census.List(now - t0);
+    // (t0 == 0: the key came on during the list; a clock that went back - Cemu's early boot did - counts 0)
+    census.List(t0 && now > t0 ? now - t0 : 0);
     if (pair_ticks < 0) [[unlikely]] {
         Calibrate();
         window_t0 = Now();
         census.w = {}; // the first window starts here
         return;
     }
-    if (static_cast<double>(now - window_t0) < 2000.0 * TicksPerMs() || census.Depth() != 0)
+    if (now < window_t0 + static_cast<u64>(2000.0 * TicksPerMs()) || census.Depth() != 0)
         return;
     census.w.wall = now - window_t0;
+    Calibrate(); // per window (the overhead estimate follows the clock's current cost)
     Log(census.w, "REGCENSUS");
     total.Add(census.w);
     census.w = {};

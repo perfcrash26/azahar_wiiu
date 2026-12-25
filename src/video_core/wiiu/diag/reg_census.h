@@ -39,9 +39,14 @@ enum Pseudo : u32 {
     kCpuLoad, // DrawArrays: LoadVertices (CPU vertex path: load + vertex shader + primitive assembly)
     kCpuTris, // DrawArrays: rasterizer DrawTriangles after the CPU path
     kImmDraw, // SubmitImmediate: DrawImmediate (one immediate-mode vertex)
+    kCpuSetup,  // LoadVertices: shader SetupBatch + geometry pipeline setup (before the vertices)
+    kParPlan,   // ParallelVs::Run: PlanWork (index walk + vertex cache)
+    kParRun,    // ParallelVs::Run: the workers (this thread's share + waiting for the others)
+    kParSubmit, // ParallelVs::Run: SubmitVertex of every vertex (primitive assembly + AddTriangle)
     kSlots
 };
-inline constexpr const char* kPseudoNames[] = {"oob", "draw_hw", "draw_gs", "cpu_vs", "cpu_tris", "imm_vtx"};
+inline constexpr const char* kPseudoNames[] = {"oob",     "draw_hw",  "draw_gs", "cpu_vs",    "cpu_tris",
+                                               "imm_vtx", "cpu_setup", "par_plan", "par_run", "par_submit"};
 static_assert(std::size(kPseudoNames) == kSlots - kRegs);
 
 /// What a root frame was: one word, a batch (same register, extra words) or a sequential write
@@ -63,6 +68,10 @@ constexpr Cat Category(u32 slot) {
     case kDrawGs:
     case kCpuLoad:
     case kCpuTris:
+    case kCpuSetup:
+    case kParPlan:
+    case kParRun:
+    case kParSubmit:
     case PICA_REG_INDEX(pipeline.trigger_draw):
     case PICA_REG_INDEX(pipeline.trigger_draw_indexed):
         return Cat::Draw;
@@ -104,6 +113,17 @@ constexpr Cat Category(u32 slot) {
     return Cat::Plain;
 }
 
+/// Sampled estimates inside the CPU vertex path (not frames: their time is already in the slots' self; one
+/// call in kSampleEvery is timed and counted kSampleEvery times, outside WiiUPerf sub-buckets)
+enum class Est : u32 {
+    Handler, // the vertex handler: OutputVertex from the shader output + primitive assembler (incl. addtri)
+    AddTri, // rasterizer AddTriangle (HardwareVertex x3 into the stream)
+    Count
+};
+inline constexpr const char* kEstNames[] = {"vtxhandler", "addtri"};
+static_assert(std::size(kEstNames) == static_cast<u32>(Est::Count));
+constexpr u32 kSampleEvery = 16;
+
 struct Entry {
     u64 n = 0, words = 0, self = 0, incl = 0;
 };
@@ -116,6 +136,7 @@ struct Window {
     u64 lists = 0, list_ticks = 0, fast_cmds = 0;
     u64 frames = 0, dropped = 0; // census frames closed (for the overhead estimate); frames past the depth
     u64 wall = 0;                // ticks the window covers
+    std::array<u64, static_cast<u32>(Est::Count)> est_n{}, est_ticks{}; // calls; sampled ticks x kSampleEvery
 
     void Add(const Window& o) {
         for (u32 i = 0; i < kSlots; i++) {
@@ -129,6 +150,8 @@ struct Window {
         root_words += o.root_words, root_self += o.root_self, root_incl += o.root_incl;
         lists += o.lists, list_ticks += o.list_ticks, fast_cmds += o.fast_cmds;
         frames += o.frames, dropped += o.dropped, wall += o.wall;
+        for (u32 k = 0; k < est_n.size(); k++)
+            est_n[k] += o.est_n[k], est_ticks[k] += o.est_ticks[k];
     }
     u64 SelfSum() const {
         u64 s = 0;
@@ -199,6 +222,16 @@ public:
     u32 Depth() const {
         return depth;
     }
+    /// Whether the next call of `est` is the timed one (every kSampleEvery-th, the first included)
+    bool SampleNext(Est est) const {
+        return w.est_n[static_cast<u32>(est)] % kSampleEvery == 0;
+    }
+    /// A call of `est` done: `ticks` its time when it was the timed one (counted kSampleEvery times), else 0
+    void Sampled(Est est, u64 ticks) {
+        const u32 k = static_cast<u32>(est);
+        w.est_n[k]++;
+        w.est_ticks[k] += ticks * kSampleEvery;
+    }
     void List(u64 ticks) {
         w.lists++;
         w.list_ticks += ticks;
@@ -256,6 +289,8 @@ std::string SlotName(u32 slot, NameFn&& name_of) {
 ///   ovh~..ms drop=.."
 ///  "<tag> cat[k] draw=..ms ..."    (self ms per category; sums to self)
 ///  "<tag> top[k] NAME/id n=.. w=.. s=..ms i=..ms ..."
+///  "<tag> est[k] (1/16 timed, self) vtxhandler n=.. ~..ms addtri n=.. ~..ms"   (when sampled; inside cpu_vs /
+///   par_submit / imm_vtx self, not added to the totals)
 template <typename NameFn>
 std::vector<std::string> Lines(const Window& w, const char* tag, double ticks_per_ms, double pair_ticks,
                                std::size_t most, NameFn&& name_of, std::size_t max = 250) {
@@ -292,6 +327,15 @@ std::vector<std::string> Lines(const Window& w, const char* tag, double ticks_pe
     if (!top.empty())
         for (auto& l : Split(fmt::format("{} top", tag), top, max))
             out.push_back(std::move(l));
+    std::vector<std::string> est;
+    for (u32 k = 0; k < w.est_n.size(); k++)
+        if (w.est_n[k])
+            est.push_back(fmt::format(" {} n={} ~{:.1f}ms", kEstNames[k], w.est_n[k], ms(w.est_ticks[k])));
+    if (!est.empty()) {
+        est.insert(est.begin(), fmt::format(" (1/{} timed, self)", kSampleEvery));
+        for (auto& l : Split(fmt::format("{} est", tag), est, max))
+            out.push_back(std::move(l));
+    }
     return out;
 }
 
