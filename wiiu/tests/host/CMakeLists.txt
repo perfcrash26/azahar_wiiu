@@ -90,6 +90,7 @@ add_executable(wiiu_host_tests
     gx2/vspath_keys_test.cpp
     gx2/wordfetch_test.cpp
     gpu/irq_rules_test.cpp
+    gpu/reg_census_test.cpp
     gpu/write_map_test.cpp
     gpu/overlay_test.cpp
     gpu/idle_rules_test.cpp

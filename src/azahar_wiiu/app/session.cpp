@@ -26,6 +26,7 @@
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
+#include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
 #include "video_core/renderer_gx2/pixel/shader_cache.h"
@@ -303,6 +304,7 @@ void Session::Finish() {
     if (const u32 frames = window.EmulatedFrames(); frames > 0) {
         WiiUPerf::Report(frames, true);
         Measure::Report(frames);
+        Pica::RegCensus::LogEnd(); // regcensus: the run total
         const double secs = GX2Output::Ticks() / 1000.0;
         LOG_INFO(Frontend, "RUN SUMMARY frames={} seconds={:.1f} avg_fps={:.2f}", frames,
                  secs, frames / secs);

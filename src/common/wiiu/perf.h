@@ -139,6 +139,10 @@ public:
     Sub Bucket() const {
         return sub;
     }
+    /// The nested scopes' time so far (what this scope's self time leaves out; regcensus)
+    std::uint64_t Children() const {
+        return children;
+    }
 
 private:
     Sub sub;
@@ -168,6 +172,9 @@ inline void SetGuestPc(const std::uint32_t*) {}
 class Scope {
 public:
     explicit Scope(Sub) {}
+    std::uint64_t Children() const {
+        return 0;
+    }
 };
 
 #endif

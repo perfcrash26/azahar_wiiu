@@ -1,0 +1,308 @@
+// Copyright Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv2 or any later version
+// Refer to the license.txt file included.
+
+#pragma once
+
+// regcensus=1 (Exp7 Luigi data pass; diag key, default off; changes no emulation): the gpu_regs bucket
+// (pica_core.cpp: the command processor's slow path, one WiiUPerf scope per slow-path command) by PICA
+// register. Per slow-path command (a root frame, keyed by its header's register) and per special register
+// a sequential write reaches (a nested frame): count, words, inclusive time and exclusive ("self") time,
+// self being what no WiiUPerf sub-bucket (vsh, gx2_*, gpu_uni ...) and no nested census frame covers, the
+// same notion as the bucket's own self. Pseudo slots split draws and immediate-mode vertices (nested frames
+// inside the trigger / attribute registers). The roots' self sums to the gpu_regs self time (plus the
+// census' own cost, estimated as "ovh").
+// Pure code: the clock, the scope link and the log are in reg_census_glue.h / reg_census.cpp; tested by
+// wiiu/tests/host/gpu/reg_census_test.cpp.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <fmt/format.h>
+#include "video_core/pica/regs_internal.h"
+
+namespace Pica::RegCensus {
+
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+
+inline bool g_on = false; // key regcensus
+
+constexpr u32 kRegs = static_cast<u32>(RegsInternal::NUM_REGS);
+// Pseudo slots after the registers (nested frames, except kOob = a header register past the file)
+enum Pseudo : u32 {
+    kOob = kRegs,
+    kDrawHw,  // DrawArrays: rasterizer AccelerateDrawBatch (hardware vertex path, incl. its refusals)
+    kDrawGs,  // DrawArrays: AccelerateGsDraw (gsgpu)
+    kCpuLoad, // DrawArrays: LoadVertices (CPU vertex path: load + vertex shader + primitive assembly)
+    kCpuTris, // DrawArrays: rasterizer DrawTriangles after the CPU path
+    kImmDraw, // SubmitImmediate: DrawImmediate (one immediate-mode vertex)
+    kSlots
+};
+inline constexpr const char* kPseudoNames[] = {"oob", "draw_hw", "draw_gs", "cpu_vs", "cpu_tris", "imm_vtx"};
+static_assert(std::size(kPseudoNames) == kSlots - kRegs);
+
+/// What a root frame was: one word, a batch (same register, extra words) or a sequential write
+enum class Kind : u32 { Single, Batch, Seq, Count };
+
+/// Register groups (the categories line); pseudo slots count with the register they nest in
+enum class Cat : u32 { Draw, Imm, Prog, Swz, FUni, IUni, Lut, Jump, Irq, Prim, Plain, Count };
+inline constexpr const char* kCatNames[] = {"draw", "imm", "prog", "swz", "funi", "iuni",
+                                            "lut",  "jump", "irq", "prim", "plain"};
+static_assert(std::size(kCatNames) == static_cast<u32>(Cat::Count));
+
+constexpr bool In8(u32 slot, u32 first) {
+    return slot >= first && slot < first + 8;
+}
+
+constexpr Cat Category(u32 slot) {
+    switch (slot) {
+    case kDrawHw:
+    case kDrawGs:
+    case kCpuLoad:
+    case kCpuTris:
+    case PICA_REG_INDEX(pipeline.trigger_draw):
+    case PICA_REG_INDEX(pipeline.trigger_draw_indexed):
+        return Cat::Draw;
+    case kImmDraw:
+    case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]):
+    case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[1]):
+    case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]):
+        return Cat::Imm;
+    case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
+    case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]):
+        return Cat::Jump;
+    case PICA_REG_INDEX(irq_request):
+        return Cat::Irq;
+    case PICA_REG_INDEX(pipeline.triangle_topology):
+    case PICA_REG_INDEX(pipeline.restart_primitive):
+    case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.index):
+    case PICA_REG_INDEX(vs.output_mask):
+        return Cat::Prim;
+    case PICA_REG_INDEX(vs.bool_uniforms):
+    case PICA_REG_INDEX(gs.bool_uniforms):
+        return Cat::IUni;
+    default:
+        break;
+    }
+    if (In8(slot, PICA_REG_INDEX(vs.program.set_word[0])) || In8(slot, PICA_REG_INDEX(gs.program.set_word[0])))
+        return Cat::Prog;
+    if (In8(slot, PICA_REG_INDEX(vs.swizzle_patterns.set_word[0])) ||
+        In8(slot, PICA_REG_INDEX(gs.swizzle_patterns.set_word[0])))
+        return Cat::Swz;
+    if (In8(slot, PICA_REG_INDEX(vs.uniform_setup.set_value[0])) ||
+        In8(slot, PICA_REG_INDEX(gs.uniform_setup.set_value[0])))
+        return Cat::FUni;
+    if ((slot >= PICA_REG_INDEX(vs.int_uniforms[0]) && slot < PICA_REG_INDEX(vs.int_uniforms[0]) + 4) ||
+        (slot >= PICA_REG_INDEX(gs.int_uniforms[0]) && slot < PICA_REG_INDEX(gs.int_uniforms[0]) + 4))
+        return Cat::IUni;
+    if (In8(slot, PICA_REG_INDEX(lighting.lut_data[0])) || In8(slot, PICA_REG_INDEX(texturing.fog_lut_data[0])) ||
+        In8(slot, PICA_REG_INDEX(texturing.proctex_lut_data[0])))
+        return Cat::Lut;
+    return Cat::Plain;
+}
+
+struct Entry {
+    u64 n = 0, words = 0, self = 0, incl = 0;
+};
+
+/// One window of counts (or the run total); times in clock ticks
+struct Window {
+    std::array<Entry, kSlots> e{};
+    std::array<u64, static_cast<u32>(Kind::Count)> roots{}; // slow-path commands by kind
+    u64 root_words = 0, root_self = 0, root_incl = 0;
+    u64 lists = 0, list_ticks = 0, fast_cmds = 0;
+    u64 frames = 0, dropped = 0; // census frames closed (for the overhead estimate); frames past the depth
+    u64 wall = 0;                // ticks the window covers
+
+    void Add(const Window& o) {
+        for (u32 i = 0; i < kSlots; i++) {
+            e[i].n += o.e[i].n;
+            e[i].words += o.e[i].words;
+            e[i].self += o.e[i].self;
+            e[i].incl += o.e[i].incl;
+        }
+        for (u32 k = 0; k < roots.size(); k++)
+            roots[k] += o.roots[k];
+        root_words += o.root_words, root_self += o.root_self, root_incl += o.root_incl;
+        lists += o.lists, list_ticks += o.list_ticks, fast_cmds += o.fast_cmds;
+        frames += o.frames, dropped += o.dropped, wall += o.wall;
+    }
+    u64 SelfSum() const {
+        u64 s = 0;
+        for (const auto& x : e)
+            s += x.self;
+        return s;
+    }
+    std::array<u64, static_cast<u32>(Cat::Count)> CatSelf() const {
+        std::array<u64, static_cast<u32>(Cat::Count)> c{};
+        for (u32 i = 0; i < kSlots; i++)
+            c[static_cast<u32>(Category(i))] += e[i].self;
+        return c;
+    }
+    /// Slots with counts, most self time first (ties: lower slot first), at most `most`
+    std::vector<u32> Top(std::size_t most) const {
+        std::vector<u32> v;
+        for (u32 i = 0; i < kSlots; i++)
+            if (e[i].n)
+                v.push_back(i);
+        std::stable_sort(v.begin(), v.end(), [this](u32 a, u32 b) { return e[a].self > e[b].self; });
+        if (v.size() > most)
+            v.resize(most);
+        return v;
+    }
+};
+
+/// The frame stack: Begin / End pairs, roots at depth 0. `perf` = the enclosing gpu_regs WiiUPerf scope's
+/// children time so far (the time its sub-buckets took), read at both ends.
+class Census {
+public:
+    static constexpr u32 kDepth = 8;
+
+    void BeginRoot(u32 slot, Kind kind, u32 words, u64 now, u64 perf) {
+        if (depth == 0) {
+            w.roots[static_cast<u32>(kind)]++;
+            w.root_words += words;
+        }
+        Begin(slot, words, now, perf);
+    }
+    void Begin(u32 slot, u32 words, u64 now, u64 perf) {
+        if (depth >= kDepth) {
+            w.dropped++;
+            depth++;
+            return;
+        }
+        stack[depth++] = {slot < kSlots ? slot : static_cast<u32>(kOob), words, now, perf, 0};
+    }
+    void End(u64 now, u64 perf) {
+        if (depth == 0)
+            return;
+        if (--depth >= kDepth)
+            return;
+        const Frame& f = stack[depth];
+        const u64 elapsed = now > f.t0 ? now - f.t0 : 0;
+        const u64 sub = perf > f.perf0 ? perf - f.perf0 : 0;
+        const u64 own = elapsed > sub ? elapsed - sub : 0;   // outside any WiiUPerf sub-bucket
+        const u64 self = own > f.nested ? own - f.nested : 0; // and outside nested census frames
+        Entry& x = w.e[f.slot];
+        x.n++, x.words += f.words, x.self += self, x.incl += elapsed;
+        w.frames++;
+        if (depth > 0) {
+            stack[depth - 1].nested += own;
+        } else {
+            w.root_self += own;
+            w.root_incl += elapsed;
+        }
+    }
+    u32 Depth() const {
+        return depth;
+    }
+    void List(u64 ticks) {
+        w.lists++;
+        w.list_ticks += ticks;
+    }
+
+    Window w;
+
+private:
+    struct Frame {
+        u32 slot, words;
+        u64 t0, perf0, nested;
+    };
+    std::array<Frame, kDepth> stack{};
+    u32 depth = 0;
+};
+
+/// Items joined into lines "<prefix>[k]<items>", each at most `max` bytes (an item longer than that alone)
+inline std::vector<std::string> Split(const std::string& prefix, const std::vector<std::string>& items,
+                                      std::size_t max = 250) {
+    std::vector<std::string> out;
+    std::string line;
+    int part = 1;
+    const auto head = [&] { return fmt::format("{}[{}]", prefix, part); };
+    for (const auto& it : items) {
+        if (!line.empty() && line.size() + it.size() > max) {
+            out.push_back(line);
+            line.clear();
+            part++;
+        }
+        if (line.empty())
+            line = head();
+        line += it;
+    }
+    if (!line.empty())
+        out.push_back(line);
+    return out;
+}
+
+/// Register name without "GPUREG_" (empty: "r<hex>"), or the pseudo slot's name
+template <typename NameFn>
+std::string SlotName(u32 slot, NameFn&& name_of) {
+    if (slot >= kRegs)
+        return kPseudoNames[slot - kRegs];
+    std::string n = name_of(slot);
+    if (n.rfind("GPUREG_", 0) == 0)
+        n = n.substr(7);
+    if (n.empty())
+        return fmt::format("r{:03x}", slot);
+    return fmt::format("{}/{:03x}", n, slot);
+}
+
+/// The window's lines: totals, categories, the top `most` slots by self time.
+/// `tag` REGCENSUS or REGCENSUS-END; `ticks_per_ms` the clock; `pair_ticks` one Begin + End's cost.
+///  "<tag> tot[k] wall=..s self=..ms(..%) incl=..ms cmds 1/b/q=../../.. words=.. lists=.. rest=..ms fast_cmds=..
+///   ovh~..ms drop=.."
+///  "<tag> cat[k] draw=..ms ..."    (self ms per category; sums to self)
+///  "<tag> top[k] NAME/id n=.. w=.. s=..ms i=..ms ..."
+template <typename NameFn>
+std::vector<std::string> Lines(const Window& w, const char* tag, double ticks_per_ms, double pair_ticks,
+                               std::size_t most, NameFn&& name_of, std::size_t max = 250) {
+    const auto ms = [&](u64 t) { return ticks_per_ms > 0 ? t / ticks_per_ms : 0.0; };
+    const double wall = ms(w.wall);
+    // rest: list time outside the slow-path commands (fast path, loop, list setup; in the gpu bucket's self)
+    const u64 rest = w.list_ticks > w.root_incl ? w.list_ticks - w.root_incl : 0;
+    const std::vector<std::string> tot = {
+        fmt::format(" wall={:.2f}s", wall / 1000.0),
+        fmt::format(" self={:.1f}ms({:.1f}%)", ms(w.root_self), wall > 0 ? 100.0 * ms(w.root_self) / wall : 0.0),
+        fmt::format(" incl={:.1f}ms", ms(w.root_incl)),
+        fmt::format(" cmds 1/b/q={}/{}/{}", w.roots[0], w.roots[1], w.roots[2]),
+        fmt::format(" words={}", w.root_words),
+        fmt::format(" lists={}", w.lists),
+        fmt::format(" rest={:.1f}ms", ms(rest)),
+        fmt::format(" fast_cmds={}", w.fast_cmds),
+        fmt::format(" ovh~{:.1f}ms", ms(static_cast<u64>(w.frames * pair_ticks))),
+        fmt::format(" drop={}", w.dropped)};
+    std::vector<std::string> out = Split(fmt::format("{} tot", tag), tot, max);
+    std::vector<std::string> cats;
+    const auto c = w.CatSelf();
+    for (u32 i = 0; i < c.size(); i++)
+        if (c[i])
+            cats.push_back(fmt::format(" {}={:.1f}", kCatNames[i], ms(c[i])));
+    if (!cats.empty())
+        for (auto& l : Split(fmt::format("{} cat", tag), cats, max))
+            out.push_back(std::move(l));
+    std::vector<std::string> top;
+    for (u32 s : w.Top(most)) {
+        const Entry& x = w.e[s];
+        top.push_back(fmt::format(" {} n={} w={} s={:.1f} i={:.1f}", SlotName(s, name_of), x.n, x.words, ms(x.self),
+                                  ms(x.incl)));
+    }
+    if (!top.empty())
+        for (auto& l : Split(fmt::format("{} top", tag), top, max))
+            out.push_back(std::move(l));
+    return out;
+}
+
+// ---- Wii U / reference-build glue (reg_census.cpp) ----
+/// The census the command processor fills (one thread: the one processing PICA lists)
+Census& Get();
+/// The clock (Wii U: the time base, as WiiUPerf; elsewhere steady_clock ns)
+u64 Now();
+/// A command list was processed (t0 = Now() at its start): its time; every 2 s the REGCENSUS lines
+void ListDone(u64 t0);
+/// At exit: the run's REGCENSUS-END lines
+void LogEnd();
+
+} // namespace Pica::RegCensus

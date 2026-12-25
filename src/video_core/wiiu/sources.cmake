@@ -6,6 +6,9 @@ target_sources(video_core PRIVATE
     wiiu/diag/gpu_diag.h
     wiiu/diag/pica_diag.cpp
     wiiu/diag/pica_diag.h
+    wiiu/diag/reg_census.cpp
+    wiiu/diag/reg_census.h
+    wiiu/diag/reg_census_glue.h
     wiiu/gpu_thread/gpu_thread.cpp
     wiiu/gpu_thread/gpu_thread.h
     wiiu/gpu_thread/gsp_queue.cpp

@@ -13,6 +13,7 @@
 #include "video_core/renderer_gx2/keys.h"
 #include "video_core/renderer_gx2/diag/displaylist_api.h"
 #include "video_core/renderer_gx2/diag/census.h"
+#include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/renderer_gx2/core/stream_size.h"
 #include "video_core/renderer_gx2/vertex/vcache.h"
 #include "common/wiiu_perf.h"
@@ -260,6 +261,8 @@ void ApplyDiagKeys(const Common::FeatureKeys& k) {
     // Exp7 MHST field data pass (diag/census.h): vertex copy reasons + reuse, gx2_wait sites
     GX2::Census::g_copies = k.On("vcensus", false);
     GX2::Census::g_waits = k.On("wcensus", false);
+    // Exp7 Luigi data pass (video_core/wiiu/diag/reg_census.h): the gpu_regs bucket by PICA register
+    Pica::RegCensus::g_on = k.On("regcensus", false);
     g_stream_buffer_bytes = StreamBufferBytes(static_cast<long>(k.Num("streammb", kStreamBufferMiB)));
     // Exp7 vertex cache (vertex/vcache.h): reuse unchanged vertex copies, off by default
     GX2::VCache::g_on = k.On("vcache", false);
