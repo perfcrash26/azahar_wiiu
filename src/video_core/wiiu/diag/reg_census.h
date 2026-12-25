@@ -135,9 +135,20 @@ struct Window {
     u64 root_words = 0, root_self = 0, root_incl = 0;
     u64 lists = 0, list_ticks = 0, fast_cmds = 0;
     u64 frames = 0, dropped = 0; // census frames closed (for the overhead estimate); frames past the depth
+    u64 long_frames = 0;         // frames of Census::long_ticks or more
     u64 wall = 0;                // ticks the window covers
     std::array<u64, static_cast<u32>(Est::Count)> est_n{}, est_ticks{}; // calls; sampled ticks x kSampleEvery
 
+    /// Emptied in place (no ~25 KB temporary on a thread stack)
+    void Clear() {
+        e.fill({});
+        roots.fill(0);
+        root_words = root_self = root_incl = 0;
+        lists = list_ticks = fast_cmds = 0;
+        frames = dropped = long_frames = wall = 0;
+        est_n.fill(0);
+        est_ticks.fill(0);
+    }
     void Add(const Window& o) {
         for (u32 i = 0; i < kSlots; i++) {
             e[i].n += o.e[i].n;
@@ -149,7 +160,7 @@ struct Window {
             roots[k] += o.roots[k];
         root_words += o.root_words, root_self += o.root_self, root_incl += o.root_incl;
         lists += o.lists, list_ticks += o.list_ticks, fast_cmds += o.fast_cmds;
-        frames += o.frames, dropped += o.dropped, wall += o.wall;
+        frames += o.frames, dropped += o.dropped, wall += o.wall, long_frames += o.long_frames;
         for (u32 k = 0; k < est_n.size(); k++)
             est_n[k] += o.est_n[k], est_ticks[k] += o.est_ticks[k];
     }
@@ -212,6 +223,11 @@ public:
         Entry& x = w.e[f.slot];
         x.n++, x.words += f.words, x.self += self, x.incl += elapsed;
         w.frames++;
+        if (long_ticks && elapsed >= long_ticks) { // (diag of the diag: frames this long are logged)
+            w.long_frames++;
+            if (n_long < longs.size())
+                longs[n_long++] = {f.slot, depth, elapsed, sub, self, f.t0, now};
+        }
         if (depth > 0) {
             stack[depth - 1].nested += own;
         } else {
@@ -238,6 +254,15 @@ public:
     }
 
     Window w;
+
+    /// Frames of at least long_ticks (0: off) are kept here (up to 8, until the glue logs and clears them)
+    struct LongFrame {
+        u32 slot, depth;
+        u64 elapsed, sub, self, t0, now;
+    };
+    u64 long_ticks = 0;
+    std::array<LongFrame, 8> longs{};
+    u32 n_long = 0;
 
 private:
     struct Frame {
@@ -308,7 +333,8 @@ std::vector<std::string> Lines(const Window& w, const char* tag, double ticks_pe
         fmt::format(" rest={:.1f}ms", ms(rest)),
         fmt::format(" fast_cmds={}", w.fast_cmds),
         fmt::format(" ovh~{:.1f}ms", ms(static_cast<u64>(w.frames * pair_ticks))),
-        fmt::format(" drop={}", w.dropped)};
+        fmt::format(" drop={}", w.dropped),
+        fmt::format(" long={}", w.long_frames)};
     std::vector<std::string> out = Split(fmt::format("{} tot", tag), tot, max);
     std::vector<std::string> cats;
     const auto c = w.CatSelf();

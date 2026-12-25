@@ -342,3 +342,44 @@ TEST_CASE("regcensus: sampled estimates", "[regcensus]") {
     REQUIRE(all.find("REGCENSUS est[1] (1/16 timed, self) vtxhandler n=40 ~240.0ms addtri n=3 ~112.0ms") !=
             std::string::npos);
 }
+
+TEST_CASE("regcensus: long frames and clearing", "[regcensus]") {
+    Census c;
+    c.long_ticks = 100;
+    c.BeginRoot(0x22e, Kind::Single, 1, 0, 0);
+    c.Begin(kDrawHw, 6, 10, 0);
+    c.End(200, 40); // 190 elapsed: long
+    c.End(205, 40);  // the root: 205, long too
+    c.BeginRoot(0x22e, Kind::Single, 1, 300, 0);
+    c.End(350, 0); // 50: not long
+    REQUIRE(c.w.long_frames == 2);
+    REQUIRE(c.n_long == 2);
+    REQUIRE((c.longs[0].slot == kDrawHw && c.longs[0].depth == 1 && c.longs[0].elapsed == 190 &&
+             c.longs[0].sub == 40 && c.longs[0].self == 150));
+    REQUIRE((c.longs[1].slot == 0x22e && c.longs[1].depth == 0 && c.longs[1].elapsed == 205 &&
+             c.longs[1].self == 15));
+    for (int i = 0; i < 20; i++) { // more than the 8 kept: counted, not kept
+        c.BeginRoot(1, Kind::Single, 1, 1000, 0);
+        c.End(2000, 0);
+    }
+    REQUIRE(c.n_long == c.longs.size());
+    REQUIRE(c.w.long_frames == 22);
+    std::string all;
+    c.w.wall = 5000;
+    for (const auto& l : Lines(c.w, "REGCENSUS", 1.0, 0.0, 12, Names, 180))
+        all += l;
+    REQUIRE(all.find(" long=22") != std::string::npos);
+    // Clear empties every count
+    c.Sampled(Est::AddTri, 3);
+    c.List(9);
+    c.w.Clear();
+    const Window empty;
+    REQUIRE(c.w.SelfSum() == 0);
+    REQUIRE(c.w.long_frames == 0);
+    REQUIRE(c.w.lists == 0);
+    REQUIRE(c.w.est_n == empty.est_n);
+    REQUIRE(c.w.est_ticks == empty.est_ticks);
+    REQUIRE(c.w.roots == empty.roots);
+    REQUIRE(c.w.Top(12).empty());
+    REQUIRE((c.w.root_self == 0 && c.w.root_incl == 0 && c.w.frames == 0 && c.w.wall == 0));
+}
