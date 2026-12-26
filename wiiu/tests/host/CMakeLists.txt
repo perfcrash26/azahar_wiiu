@@ -108,6 +108,7 @@ add_executable(wiiu_host_tests
     core/waitskip_test.cpp
     core/one_prof_test.cpp
     core/media_swar_test.cpp
+    core/cdp_mode_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp

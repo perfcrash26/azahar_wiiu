@@ -4827,6 +4827,7 @@ INIT_INST_LENGTH: {
 // handlers call (VADD_INST etc.: cpdo, then the exception update), without the interpreter loop
 void JitVfpCdp(ARMul_State* cpu, u32 inst) {
     const u32 t0 = ArmJitPPC::Tick();
+    const u32 fpscr_in = cpu->VFP[VFP_FPSCR]; // (cdpmode: the mode the native path saw)
     const u32 opc = (BIT(inst, 23) << 2) | (BIT(inst, 21) << 1) | BIT(inst, 20);
     if (!BIT(inst, 8) && (opc == 3 || (opc == 2 && !BIT(inst, 6)))) {
         const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
@@ -4854,6 +4855,8 @@ void JitVfpCdp(ARMul_State* cpu, u32 inst) {
     const u32 key = ArmJitPPC::CdpKey(inst);
     ArmJitPPC::g_stats.cdp_calls[key]++;
     ArmJitPPC::g_stats.cdp_ticks[key] += dt;
+    if (ArmJitPPC::g_cdp_mode) [[unlikely]]
+        ArmJitPPC::CdpModeAdd(fpscr_in, dt);
 }
 
 // P4 JIT: runs one instruction translated by JitTranslateOne through its dyncom handler. The

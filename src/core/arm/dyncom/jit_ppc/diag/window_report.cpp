@@ -127,6 +127,7 @@ void ReportWindow(u64 svc_ms) {
     LogLedger(j, svc_ms);
     LogTimeAndSamples(j);
     LogOneProf();
+    LogCdpMode();
     j.runs = j.instrs = j.total = j.interp[0] = j.interp[1] = 0;
 }
 

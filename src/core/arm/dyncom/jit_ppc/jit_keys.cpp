@@ -49,6 +49,7 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_vfp_cold = k.On("jitvcold", true);
     g_vfp_addr = k.On("jitvaddr", true);
     g_one_prof = k.On("onepc", false); // hand-backs by guest PC / op / thread (diag)
+    g_cdp_mode = k.On("cdpmode", false); // FPSCR mode at each VFP fallback (diag)
     g_thread_time = g_one_prof || k.On("threadtime", false); // (onepc: the thread ids)
     g_fwd = k.On("jitfwd", true);
     g_cached_branch = k.On("jitcb", true);   // J0: conditional branches on cached flags
