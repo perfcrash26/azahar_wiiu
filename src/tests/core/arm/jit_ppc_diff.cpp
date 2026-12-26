@@ -1198,7 +1198,7 @@ TEST_CASE("jit_ppc diff: FE deblock media cost (code per guest instruction)", "[
             for (u32 i = 0; i < counts[k]; i++, at += 4)
                 p.words.emplace_back(at, s.word);
             p.words.emplace_back(at, ArmB(at, p.entry));
-            p.instrs = (counts[k] + 1) * 6;
+            p.instrs = (counts[k] + 1) * 20; // (compiled after 8 dispatches: CompileThreshold)
             const State in = RandomState(rng, false, s.memory);
             const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
                       v0 = ArmJitPPC::g_stats.via_dyncom;
@@ -1220,7 +1220,7 @@ TEST_CASE("jit_ppc diff: FE deblock media cost (code per guest instruction)", "[
         // one hand-back region: the emitted words (uqsub8, then B back)
         Program p;
         p.words = {{p.entry, 0xe666aff2}, {p.entry + 4, ArmB(p.entry + 4, p.entry)}};
-        p.instrs = 12;
+        p.instrs = 2 * 20;
         const State in = RandomState(rng, false, false);
         CHECK(h.Diff(p, in).empty());
         const auto words = h.JitCode();
@@ -1229,23 +1229,25 @@ TEST_CASE("jit_ppc diff: FE deblock media cost (code per guest instruction)", "[
             std::printf(" %08x", w);
         std::printf("\n");
     }
-    // the real loop: r0 a row base in the data pages, [sp] the counter (3 iterations), [sp, 4] / [sp, 8] thresholds
+    // the real loop: r0 a row base in the data pages, [sp] the counter (160 iterations: region k of the 453-word
+    // body is compiled after 8 more dispatches than region k - 1), [sp, 4] / [sp, 8] thresholds
     u32 differ = 0;
-    for (u32 c = 0; c < 16; c++) {
+    for (u32 c = 0; c < 8; c++) {
         Program p;
         VAddr at = p.entry;
         for (u32 w : FeDeblockB1)
             p.words.emplace_back(at, w), at += 4;
         p.words.emplace_back(at, 0xeafffffe); // b . after the loop
         const u32 n = static_cast<u32>(std::size(FeDeblockB1));
-        p.instrs = 3 * n + 2;
+        p.instrs = 160 * n + 2;
         State in = RandomState(rng, false, false);
         in.reg[0] = DataBase + 0x200 + 4 * rng.Below(16);
         in.reg[13] = DataMid + 0x800;
         const u32 sp = in.reg[13] - DataBase;
         for (u32 b = 0; b < 12; b++)
             in.data[sp + b] = 0;
-        in.data[sp] = 96; // 3 x 32
+        in.data[sp] = 0x00; // 5120 = 160 x 32
+        in.data[sp + 1] = 0x14;
         in.data[sp + 4] = static_cast<u8>(rng.Next());
         in.data[sp + 8] = static_cast<u8>(rng.Next());
         const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
