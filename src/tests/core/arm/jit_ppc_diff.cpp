@@ -33,6 +33,7 @@
 
 #if defined(CITRA_JIT_PPC32)
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <functional>
@@ -1109,5 +1110,160 @@ TEST_CASE("jit_ppc diff: guest hook ends the slice", "[jit][hooks]") {
         }
     }
     CHECK(cases == 48);
+}
+
+// Exp7 FE deblock profile: what the JIT emits for the ARMv6 media instructions of Fire Emblem Echoes' deblock
+// loops (hand-backs) vs native ones, and the real hottest loop (census .code 0x13f684..0x13fd94, 453 words, 29 %
+// of the video's guest instructions with waitskip=1) run in both engines. Prints the sizes; checks equality.
+namespace {
+// census fe_echoes .code 0x13f684..0x13fd94 (ends in bgt back to its start)
+constexpr u32 FeDeblockB1[] = {
+    0xe5906204, 0xe5905208, 0xe5903604, 0xe590b608, 0xe5907004, 0xe5904008, 0xe5902404, 0xe5901408, 0xe686a813,
+    0xe6833856, 0xe6876812, 0xe6822857, 0xe68b7855, 0xe685581b, 0xe681b854, 0xe6844811, 0xe6cf1073, 0xe6cfe072,
+    0xe18e1401, 0xe6cf3473, 0xe6cf2472, 0xe1822403, 0xe6cfa47a, 0xe6cf6476, 0xe186640a, 0xe6cf3075, 0xe6cfa074,
+    0xe18a3403, 0xe6cf5475, 0xe6cf4474, 0xe1844405, 0xe6cf7077, 0xe6cfb07b, 0xe18b7407, 0xe672cf93, 0xe666aff2,
+    0xe662bff6, 0xe67c6f96, 0xe65aaf9b, 0xe65aaff9, 0xe6816fb6, 0xe6675ff3, 0xe663bff7, 0xe59de004, 0xe1e0a004,
+    0xe67aaf91, 0xe67c7f97, 0xe67aaf9e, 0xe6555f9b, 0xe67aaf9e, 0xe59de008, 0xe6555ff9, 0xe6847fb7, 0xe66abffe,
+    0xe66eaffa, 0xe66c5f9b, 0xe66ccffb, 0xe6655ffa, 0xe66ccf9a, 0xe661aff2, 0xe662bff1, 0xe663eff4, 0xe65aaf9b,
+    0xe65aaff9, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe664bff3, 0xe662aff3, 0xe65eef9b, 0xe65eeff9,
+    0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe663bff2, 0xf5d0f020, 0xe65aaf9b, 0xe65aaff8, 0xe6825fb5,
+    0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe5c06006, 0xe5c05007, 0xe5c0c008, 0xe5c07009, 0xe1a06426, 0xe1a05425,
+    0xe1a0c42c, 0xe1a07427, 0xe5c06206, 0xe5c05207, 0xe5c0c208, 0xe5c07209, 0xe1a06426, 0xe1a05425, 0xe1a0c42c,
+    0xe1a07427, 0xe5c06406, 0xe5c05407, 0xe5c0c408, 0xe5c07409, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427,
+    0xe5c06606, 0xe5c05607, 0xe5c0c608, 0xe5c07609, 0xe590620c, 0xe5905210, 0xe590360c, 0xe590b610, 0xe590700c,
+    0xe5904010, 0xe590240c, 0xe5901410, 0xe686a813, 0xe6833856, 0xe6876812, 0xe6822857, 0xe68b7855, 0xe685581b,
+    0xe681b854, 0xe6844811, 0xe6cf1073, 0xe6cfe072, 0xe18e1401, 0xe6cf3473, 0xe6cf2472, 0xe1822403, 0xe6cfa47a,
+    0xe6cf6476, 0xe186640a, 0xe6cf3075, 0xe6cfa074, 0xe18a3403, 0xe6cf5475, 0xe6cf4474, 0xe1844405, 0xe6cf7077,
+    0xe6cfb07b, 0xe18b7407, 0xe672cf93, 0xe666aff2, 0xe662bff6, 0xe67c6f96, 0xe65aaf9b, 0xe65aaff9, 0xe6816fb6,
+    0xe6675ff3, 0xe663bff7, 0xe59de004, 0xe1e0a004, 0xe67aaf91, 0xe67c7f97, 0xe67aaf9e, 0xe6555f9b, 0xe67aaf9e,
+    0xe59de008, 0xe6555ff9, 0xe6847fb7, 0xe66abffe, 0xe66eaffa, 0xe66c5f9b, 0xe66ccffb, 0xe6655ffa, 0xe66ccf9a,
+    0xe661aff2, 0xe662bff1, 0xe663eff4, 0xe65aaf9b, 0xe65aaff9, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7,
+    0xe664bff3, 0xe662aff3, 0xe65eef9b, 0xe65eeff9, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe663bff2,
+    0xf5d0f220, 0xe65aaf9b, 0xe65aaff8, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe5c0600e, 0xe5c0500f,
+    0xe5c0c010, 0xe5c07011, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0620e, 0xe5c0520f, 0xe5c0c210,
+    0xe5c07211, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0640e, 0xe5c0540f, 0xe5c0c410, 0xe5c07411,
+    0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0660e, 0xe5c0560f, 0xe5c0c610, 0xe5c07611, 0xe5906214,
+    0xe5905218, 0xe5903614, 0xe590b618, 0xe5907014, 0xe5904018, 0xe5902414, 0xe5901418, 0xe686a813, 0xe6833856,
+    0xe6876812, 0xe6822857, 0xe68b7855, 0xe685581b, 0xe681b854, 0xe6844811, 0xe6cf1073, 0xe6cfe072, 0xe18e1401,
+    0xe6cf3473, 0xe6cf2472, 0xe1822403, 0xe6cfa47a, 0xe6cf6476, 0xe186640a, 0xe6cf3075, 0xe6cfa074, 0xe18a3403,
+    0xe6cf5475, 0xe6cf4474, 0xe1844405, 0xe6cf7077, 0xe6cfb07b, 0xe18b7407, 0xe672cf93, 0xe666aff2, 0xe662bff6,
+    0xe67c6f96, 0xe65aaf9b, 0xe65aaff9, 0xe6816fb6, 0xe6675ff3, 0xe663bff7, 0xe59de004, 0xe1e0a004, 0xe67aaf91,
+    0xe67c7f97, 0xe67aaf9e, 0xe6555f9b, 0xe67aaf9e, 0xe59de008, 0xe6555ff9, 0xe6847fb7, 0xe66abffe, 0xe66eaffa,
+    0xe66c5f9b, 0xe66ccffb, 0xe6655ffa, 0xe66ccf9a, 0xe661aff2, 0xe662bff1, 0xe663eff4, 0xe65aaf9b, 0xe65aaff9,
+    0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe664bff3, 0xe662aff3, 0xe65eef9b, 0xe65eeff9, 0xe6825fb5,
+    0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe663bff2, 0xf5d0f420, 0xe65aaf9b, 0xe65aaff8, 0xe6825fb5, 0xe683cfbc,
+    0xe6816fb6, 0xe6847fb7, 0xe5c06016, 0xe5c05017, 0xe5c0c018, 0xe5c07019, 0xe1a06426, 0xe1a05425, 0xe1a0c42c,
+    0xe1a07427, 0xe5c06216, 0xe5c05217, 0xe5c0c218, 0xe5c07219, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427,
+    0xe5c06416, 0xe5c05417, 0xe5c0c418, 0xe5c07419, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c06616,
+    0xe5c05617, 0xe5c0c618, 0xe5c07619, 0xe590621c, 0xe5905220, 0xe590361c, 0xe590b620, 0xe590701c, 0xe5904020,
+    0xe590241c, 0xe5901420, 0xe686a813, 0xe6833856, 0xe6876812, 0xe6822857, 0xe68b7855, 0xe685581b, 0xe681b854,
+    0xe6844811, 0xe6cf1073, 0xe6cfe072, 0xe18e1401, 0xe6cf3473, 0xe6cf2472, 0xe1822403, 0xe6cfa47a, 0xe6cf6476,
+    0xe186640a, 0xe6cf3075, 0xe6cfa074, 0xe18a3403, 0xe6cf5475, 0xe6cf4474, 0xe1844405, 0xe6cf7077, 0xe6cfb07b,
+    0xe18b7407, 0xe672cf93, 0xe666aff2, 0xe662bff6, 0xe67c6f96, 0xe65aaf9b, 0xe65aaff9, 0xe6816fb6, 0xe6675ff3,
+    0xe663bff7, 0xe59de004, 0xe1e0a004, 0xe67aaf91, 0xe67c7f97, 0xe67aaf9e, 0xe6555f9b, 0xe67aaf9e, 0xe59de008,
+    0xe6555ff9, 0xe6847fb7, 0xe66abffe, 0xe66eaffa, 0xe66c5f9b, 0xe66ccffb, 0xe6655ffa, 0xe66ccf9a, 0xe661aff2,
+    0xe662bff1, 0xe663eff4, 0xe65aaf9b, 0xe65aaff9, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe664bff3,
+    0xe662aff3, 0xe65eef9b, 0xe65eeff9, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe663bff2, 0xf5d0f640,
+    0xe65aaf9b, 0xe65aaff8, 0xe6825fb5, 0xe683cfbc, 0xe6816fb6, 0xe6847fb7, 0xe5c0601e, 0xe5c0501f, 0xe5c0c020,
+    0xe5c07021, 0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0621e, 0xe5c0521f, 0xe5c0c220, 0xe5c07221,
+    0xe1a06426, 0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0641e, 0xe5c0541f, 0xe5c0c420, 0xe5c07421, 0xe1a06426,
+    0xe1a05425, 0xe1a0c42c, 0xe1a07427, 0xe5c0661e, 0xe5c0561f, 0xe5c0c620, 0xe5c07621, 0xe59d1000, 0xe2800020,
+    0xe2511020, 0xc58d1000, 0xcafffe3a
+};
+
+struct CostSample {
+    const char* name;
+    u32 word;
+    bool memory;
+};
+} // namespace
+
+TEST_CASE("jit_ppc diff: FE deblock media cost (code per guest instruction)", "[jit][fedeblock]") {
+    ApplyConfig(defaults);
+    Harness& h = TheHarness();
+    static const CostSample samples[] = {
+        {"uqsub8", 0xe666aff2, false}, {"sel", 0xe6816fb6, false},   {"uxtb16", 0xe6cf1073, false},
+        {"uhadd8", 0xe672cf93, false}, {"uadd8", 0xe65aaf9b, false}, {"usub8", 0xe65aaff9, false},
+        {"pkhbt", 0xe686a813, false},  {"pkhtb", 0xe6833856, false}, {"uqadd8", 0xe66c5f9b, false},
+        {"ssub8", 0xe61aaff2, false},  {"orr-lsl", 0xe18e1401, false}, {"lsr", 0xe1a06426, false},
+        {"mvn", 0xe1e0a004, false},    {"ldr", 0xe5946004, true},    {"strb", 0xe5c46006, true},
+    };
+    Rng rng{77};
+    for (const auto& s : samples) {
+        u64 code[2] = {}, instrs[2] = {}, back[2] = {};
+        const u32 counts[2] = {4, 28};
+        for (int k = 0; k < 2; k++) {
+            Program p;
+            VAddr at = p.entry;
+            for (u32 i = 0; i < counts[k]; i++, at += 4)
+                p.words.emplace_back(at, s.word);
+            p.words.emplace_back(at, ArmB(at, p.entry));
+            p.instrs = (counts[k] + 1) * 6;
+            const State in = RandomState(rng, false, s.memory);
+            const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
+                      v0 = ArmJitPPC::g_stats.via_dyncom;
+            const std::string d = h.Diff(p, in);
+            CHECK(d.empty());
+            code[k] = ArmJitPPC::g_stats.tier1_code - c0;
+            instrs[k] = ArmJitPPC::g_stats.tier1_instrs - i0;
+            back[k] = ArmJitPPC::g_stats.via_dyncom - v0;
+        }
+        const double per = instrs[1] > instrs[0] ? double(code[1] - code[0]) / 4.0 / double(instrs[1] - instrs[0]) : 0.0;
+        std::printf("FECOST %-8s %08x: PPC words per guest instruction %.1f (regions of 5 / 29: %llu / %llu bytes, "
+                    "%llu / %llu instrs, hand-backs %llu / %llu)\n",
+                    s.name, s.word, per, static_cast<unsigned long long>(code[0]), static_cast<unsigned long long>(code[1]),
+                    static_cast<unsigned long long>(instrs[0]), static_cast<unsigned long long>(instrs[1]),
+                    static_cast<unsigned long long>(back[0]), static_cast<unsigned long long>(back[1]));
+        CHECK(instrs[1] > instrs[0]);
+    }
+    {
+        // one hand-back region: the emitted words (uqsub8, then B back)
+        Program p;
+        p.words = {{p.entry, 0xe666aff2}, {p.entry + 4, ArmB(p.entry + 4, p.entry)}};
+        p.instrs = 12;
+        const State in = RandomState(rng, false, false);
+        CHECK(h.Diff(p, in).empty());
+        const auto words = h.JitCode();
+        std::printf("FECOST code of [uqsub8; b] (%zu words):", words.size());
+        for (u32 w : words)
+            std::printf(" %08x", w);
+        std::printf("\n");
+    }
+    // the real loop: r0 a row base in the data pages, [sp] the counter (3 iterations), [sp, 4] / [sp, 8] thresholds
+    u32 differ = 0;
+    for (u32 c = 0; c < 16; c++) {
+        Program p;
+        VAddr at = p.entry;
+        for (u32 w : FeDeblockB1)
+            p.words.emplace_back(at, w), at += 4;
+        p.words.emplace_back(at, 0xeafffffe); // b . after the loop
+        const u32 n = static_cast<u32>(std::size(FeDeblockB1));
+        p.instrs = 3 * n + 2;
+        State in = RandomState(rng, false, false);
+        in.reg[0] = DataBase + 0x200 + 4 * rng.Below(16);
+        in.reg[13] = DataMid + 0x800;
+        const u32 sp = in.reg[13] - DataBase;
+        for (u32 b = 0; b < 12; b++)
+            in.data[sp + b] = 0;
+        in.data[sp] = 96; // 3 x 32
+        in.data[sp + 4] = static_cast<u8>(rng.Next());
+        in.data[sp + 8] = static_cast<u8>(rng.Next());
+        const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
+                  v0 = ArmJitPPC::g_stats.via_dyncom, r0 = ArmJitPPC::g_stats.compiled, j0 = h.jit_instrs;
+        const std::string d = h.Diff(p, in);
+        if (!d.empty() && differ++ < 4)
+            std::printf("DIFF fe-b1 case %u:%s\n", c, d.c_str());
+        if (c == 0)
+            std::printf("FECOST fe-b1 (453 words, 264 media): %llu regions, %llu instrs compiled into %llu bytes "
+                        "(%.1f PPC words per guest instruction), hand-backs compiled %llu, JIT ran %llu instrs\n",
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.compiled - r0),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_instrs - i0),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_code - c0),
+                        double(ArmJitPPC::g_stats.tier1_code - c0) / 4.0 /
+                            double(std::max<u64>(ArmJitPPC::g_stats.tier1_instrs - i0, 1)),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.via_dyncom - v0),
+                        static_cast<unsigned long long>(h.jit_instrs - j0));
+    }
+    CHECK(differ == 0);
 }
 #endif // CITRA_JIT_PPC32
