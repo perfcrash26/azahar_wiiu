@@ -331,7 +331,21 @@ bool PageMarks::AsyncInvalidate(VAddr start, u32 size) {
         }
         async_snapped++;
     }
-    GpuThread::Push([this, ps, pe] { host.FlushVirtualRegion(ps, pe - ps, FlushMode::Invalidate); });
+    // invexact: on the end pages, only the bytes the GPU doesn't write (write_map.h AsyncInvRange)
+    VAddr is = ps, ie = pe;
+    if (VideoCore::GpuWriteMap::inv_exact) {
+        PAddr pa = 0;
+        if (start >= LINEAR_HEAP_VADDR && start < LINEAR_HEAP_VADDR_END)
+            pa = FCRAM_PADDR + (start - LINEAR_HEAP_VADDR);
+        else if (start >= NEW_LINEAR_HEAP_VADDR && start < NEW_LINEAR_HEAP_VADDR_END)
+            pa = FCRAM_PADDR + (start - NEW_LINEAR_HEAP_VADDR);
+        if (pa) {
+            const auto r = VideoCore::GpuWriteMap::AsyncInvRange(pa, size);
+            is = start - (pa - r.lo);
+            ie = start + (r.hi - pa);
+        }
+    }
+    GpuThread::Push([this, is, ie] { host.FlushVirtualRegion(is, ie - is, FlushMode::Invalidate); });
     async_recent[async_next++ % async_recent.size()] = {ps, last + 1};
     async_pushed++;
     if (VideoCore::GpuWriteMap::inv_log) [[unlikely]]
