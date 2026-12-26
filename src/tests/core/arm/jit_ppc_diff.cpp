@@ -21,7 +21,9 @@
 //                           around 2^32: r0 / r1, the timer and the returned count compared (jitsvc)
 //   guest hooks             a hooked PC reached mid-block / by fallthrough, by a branch and by a call:
 //                           the hook runs once per arrival in both engines; a replacing hook equals
-//                           the guest code it replaces; an empty table emits the same JIT code
+//                           the guest code it replaces; an empty table emits the same JIT code;
+//                           a hook that ends the slice (waitskip) at its n-th arrival: both engines
+//                           stop at the hooked PC with the same registers, the whole budget counted
 // Each block loops (it ends with a branch back) so the JIT compiles it after its threshold and
 // runs it for the remaining iterations; instruction budgets are uneven so regions also meet a
 // short budget. A group fails if the JIT ran none of its code.
@@ -1042,4 +1044,70 @@ TEST_CASE("jit_ppc diff: guest hooks", "[jit][hooks]") {
     CHECK(AzaharGuestHooks::g_table.count == 0);
 }
 
+
+namespace {
+
+u64 g_end_at = 0;       // waitskip test: the arrival that ends the slice
+u32 g_end_instrs = 0;   // the instructions run before it (AzaharGuestHooks::g_slice_instrs)
+
+AzaharGuestHooks::Result EndSliceHook(ARMul_State&, void*) {
+    g_hook_hits++;
+    AzaharGuestHooks::Result r;
+    if (g_hook_hits == g_end_at) {
+        g_end_instrs = AzaharGuestHooks::g_slice_instrs;
+        r.end_slice = true;
+    }
+    return r;
+}
+
+} // namespace
+
+// waitskip: a hook that ends the slice at its n-th arrival. Both engines stop at the hooked PC with the
+// registers of a plain run cut at the same instruction count, and count the whole budget
+TEST_CASE("jit_ppc diff: guest hook ends the slice", "[jit][hooks]") {
+    ApplyConfig(defaults);
+    Harness& h = TheHarness();
+    Rng rng{1234};
+    AzaharGuestHooks::Clear();
+    u64 cases = 0;
+    for (int which = 0; which < 3; which++) {
+        for (u32 k = 0; k < 16; k++) {
+            const u64 budget = 40 * 8 + 200 + rng.Below(64);
+            HookCase c = MakeHookCase(which, budget);
+            const State in = RandomState(rng, false, false);
+            // the arrivals in this budget, then end at one of the later ones (the JIT is warm by then)
+            REQUIRE(AzaharGuestHooks::Install(c.hook, ObserveHook, nullptr));
+            g_hook_hits = 0;
+            h.RunOne(false, c.p, in);
+            const u64 arrivals = g_hook_hits;
+            REQUIRE(arrivals > 4);
+            g_end_at = arrivals - 1 - rng.Below(3);
+            REQUIRE(AzaharGuestHooks::Install(c.hook, EndSliceHook, nullptr));
+            g_hook_hits = 0;
+            const State ref = h.RunOne(false, c.p, in);
+            const u32 ref_instrs = g_end_instrs;
+            g_hook_hits = 0;
+            const u64 before = ArmJitPPC::g_stats.instrs;
+            const State jit = h.RunOne(true, c.p, in);
+            const u64 jit_ran = ArmJitPPC::g_stats.instrs - before;
+            const u32 jit_instrs = g_end_instrs;
+            AzaharGuestHooks::Clear();
+            // a plain run with the budget cut where the hook ended the slice
+            Program cut = c.p;
+            cut.instrs = ref_instrs;
+            const State plain = h.RunOne(false, cut, in);
+            CHECK(ref.reg[15] == c.hook);
+            CHECK(jit.reg[15] == c.hook);
+            CHECK(ref.reg == jit.reg);
+            CHECK(ref.nzcv == jit.nzcv);
+            CHECK(ref.reg == plain.reg);
+            CHECK(ref_instrs == jit_instrs);
+            CHECK(ref.ran == budget); // the rest of the slice counted
+            CHECK(jit.ran == budget);
+            CHECK(jit_ran > 0);
+            cases++;
+        }
+    }
+    CHECK(cases == 48);
+}
 #endif // CITRA_JIT_PPC32

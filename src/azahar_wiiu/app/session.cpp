@@ -26,6 +26,7 @@
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
+#include "core/wiiu/waitskip/waitskip.h"
 #include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
@@ -127,6 +128,9 @@ bool Session::LoadGame() {
     Fastmem::g_sticky = KeyOn("fmsticky", false); // core-0 stall hunt: no runtime remaps
     if (ok) {
         StartFastmem();
+        // waitskip (Exp7, off by default): the uMovie player busy-wait ends the slice when idle (core/wiiu/waitskip)
+        if (KeyOn("waitskip", false))
+            AzaharWiiU::WaitSkip::Start(system);
     } else {
         LOG_CRITICAL(Frontend, "Failed to load {}: {} {}", path, static_cast<int>(result),
                      system.GetStatusDetails());

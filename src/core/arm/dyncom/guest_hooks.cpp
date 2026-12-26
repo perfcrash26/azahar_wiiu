@@ -8,6 +8,7 @@
 namespace AzaharGuestHooks {
 
 Table g_table;
+u32 g_slice_instrs = 0;
 
 bool Install(u32 pc, Fn fn, void* user) {
     if ((pc & 3) || !fn)

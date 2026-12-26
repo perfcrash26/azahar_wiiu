@@ -57,6 +57,10 @@ add_library(azahar_host_src STATIC
     ${AZAHAR_SRC}/video_core/pica/shader_setup.cpp
     ${AZAHAR_SRC}/video_core/pica/shader_unit.cpp
     ${AZAHAR_SRC}/video_core/pica/primitive_assembly.cpp # shadowskip (gpu/shadow_skip_test.cpp)
+    # guest hook table (core/guest_hooks_test.cpp; ResetTranslationBuffer is a stub there)
+    ${AZAHAR_SRC}/core/arm/dyncom/guest_hooks.cpp
+    # waitskip: loop signatures (core/waitskip_test.cpp)
+    ${AZAHAR_SRC}/core/wiiu/waitskip/waitskip_sigs.cpp
 )
 target_include_directories(azahar_host_src PUBLIC
     ${AZAHAR_SRC}
@@ -100,6 +104,8 @@ add_executable(wiiu_host_tests
     core/byte_order_test.cpp
     core/exclusive_rules_test.cpp
     core/guest_prof_test.cpp
+    core/guest_hooks_test.cpp
+    core/waitskip_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp

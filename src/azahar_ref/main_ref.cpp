@@ -48,6 +48,7 @@
 #include "core/hle/kernel/thread.h"
 #include "core/hle/service/service.h"
 #include "input_common/main.h"
+#include "core/wiiu/waitskip/waitskip.h"
 #include "video_core/gpu.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
@@ -340,6 +341,9 @@ int main(int argc, char** argv) {
             ret = 1;
         } else {
             system.RegisterCoreLoopThreadId();
+            // waitskip=1 (off by default): as the Wii U app's Session::LoadGame
+            if (Battery::Flag("waitskip", false))
+                AzaharWiiU::WaitSkip::Start(system);
             // Script development: AZAHAR_SAVE_AT=<frame> writes a save state to AZAHAR_STATE;
             // AZAHAR_LOAD=<file> starts from one (the frame count continues from the saved frame)
             const char* state_path = Common::AzaharEnv("STATE");

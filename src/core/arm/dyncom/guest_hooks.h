@@ -22,6 +22,11 @@ constexpr u32 MaxHooks = 8;
 struct Result {
     bool replaced = false; // the hook did the guest code's work and set the registers (PC too)
     u32 charge = 0;        // guest instructions to count for it (replaced only)
+    // waitskip: the slice ends here, before the guest code at the PC runs (registers untouched), and
+    // the rest of the slice budget is counted as executed: the core's time jumps to the slice end
+    // (the next scheduled event, or the max slice). The next slice starts at the same PC, so the hook
+    // runs again there. Ignored when replaced.
+    bool end_slice = false;
 };
 
 /// Called at DISPATCH with cpu->Reg[15] == the hooked PC (ARM state, budget left). Not replaced:
@@ -37,6 +42,11 @@ struct Table {
 };
 
 extern Table g_table;
+
+/// Guest instructions run in the current slice since it began or since its last SVC (DISPATCH sets it
+/// before each hook call): the core timer's GetTicks() + this = the tick of the arrival, and
+/// ARMul_State::NumInstrsToExecute - this = the budget left in the slice.
+extern u32 g_slice_instrs;
 
 /// The hook index for an ARM PC, or -1
 inline int Find(u32 pc) {

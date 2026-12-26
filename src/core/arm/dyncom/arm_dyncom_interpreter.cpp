@@ -1777,10 +1777,16 @@ DISPATCH: {
                 goto END;
             auto& t = AzaharGuestHooks::g_table;
             t.calls[h]++;
+            AzaharGuestHooks::g_slice_instrs = num_instrs;
             const AzaharGuestHooks::Result r = t.fn[h](*cpu, t.user[h]);
             if (r.replaced) {
                 num_instrs += r.charge;
                 goto DISPATCH;
+            }
+            // waitskip: the rest of the budget counted, the slice ends at the hooked PC
+            if (r.end_slice) {
+                num_instrs = static_cast<unsigned>(cpu->NumInstrsToExecute);
+                goto END;
             }
         }
     }
