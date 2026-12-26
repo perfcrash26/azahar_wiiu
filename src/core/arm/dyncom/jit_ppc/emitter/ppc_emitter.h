@@ -82,6 +82,9 @@ public:
     void FMUL(u32 d, u32 a, u32 c) { Emit((63u << 26) | (d << 21) | (a << 16) | (c << 6) | (25u << 1)); }
     void FDIVS(u32 d, u32 a, u32 b) { Emit((59u << 26) | (d << 21) | (a << 16) | (b << 11) | (18u << 1)); }
     void MFFS(u32 d) { Emit((63u << 26) | (d << 21) | (583u << 1)); }
+    // FPSCR bit crb set / cleared (bit 31 = RN low bit: 00 nearest, 01 toward zero)
+    void MTFSB0(u32 crb) { Emit((63u << 26) | (crb << 21) | (70u << 1)); }
+    void MTFSB1(u32 crb) { Emit((63u << 26) | (crb << 21) | (38u << 1)); }
     void FCMPU(u32 crf, u32 a, u32 b) { Emit((63u << 26) | (crf << 23) | (a << 16) | (b << 11)); }
     void ORIS(u32 a, u32 s, u32 uimm) { Emit(D(25, s, a, uimm)); }
     void XORI(u32 a, u32 s, u32 uimm) { Emit(D(26, s, a, uimm)); }

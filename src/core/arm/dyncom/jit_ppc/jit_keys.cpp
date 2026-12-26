@@ -64,6 +64,7 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_svc_tick = k.On("svctick", true);      // exp5; console A/B 12-21 (with markwords): MH Stories +7.3 %
     g_jit_svc = g_svc_tick && k.On("jitsvc", false); // exp5: SVC 0x28 inside regions (JitSvcTick)
     g_jit_media = k.On("jitmedia", false);   // Exp7: ARMv6 media ops natively (translate/media.cpp)
+    g_vfp_rz = k.On("vfprz", false);         // Exp7: native VFP under round-toward-zero (translate/vfp_rz.h)
     g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
     // G3: VFP arithmetic straight on the FPU: no operand/result class checks, no inexact flag
     // (normal results identical; sticky flags, flush-to-zero and NaN details may differ)

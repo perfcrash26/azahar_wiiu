@@ -109,6 +109,7 @@ add_executable(wiiu_host_tests
     core/one_prof_test.cpp
     core/media_swar_test.cpp
     core/cdp_mode_test.cpp
+    core/vfp_rz_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp
@@ -132,3 +133,6 @@ if (AZAHAR_CAFEGLSL_X86_DIR)
     target_link_libraries(standin_gen PRIVATE azahar_host_src
         ${AZAHAR_CAFEGLSL_X86_DIR}/lib/libcafeglsl.a z pthread dl)
 endif()
+
+# vfprz: the host FPU's rounding mode is changed at run time in this file
+set_source_files_properties(core/vfp_rz_test.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math")

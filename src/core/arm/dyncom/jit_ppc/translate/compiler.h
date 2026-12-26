@@ -255,6 +255,15 @@ private:
     static inline bool VfpFastSupported(u32 inst);
 
     inline void VfpFast(u32 inst);
+    // vfprz: the checked body of VfpFast (exact; RN or RZ, bank-0 destinations ignore LEN / STRIDE)
+    inline void VfpFastChecked(u32 inst);
+    // vfprz: guest FPSCR (loaded into r4) -> nearest / toward zero fall through, anything else the returned branch
+    // (translate/vfp_rz.h Gate); scalar: LEN / STRIDE ignored
+    inline u32* VfpModeGate(bool scalar);
+    // the rounding instruction `op`: as it is (key off), else twice: the host FPSCR[RN] set to toward zero around
+    // it when the guest FPSCR (r4) has RMode = RZ
+    template <typename F>
+    void VfpRounded(F op);
 
     // VMLA/VMLS/VNMLS/VNMLA.F32 (dyncom's multiply_accumulate: a = +-d, p = +-(n*m), a + p rounded
     // once; bit 20 negates d, bit 6 the product), natively in the two exact cases (plain FPSCR,
