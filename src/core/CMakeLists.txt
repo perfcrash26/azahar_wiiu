@@ -24,6 +24,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/diag/fp_exact_test.cpp
     arm/dyncom/jit_ppc/diag/guest_funcs.cpp
     arm/dyncom/jit_ppc/diag/hooks.h
+    arm/dyncom/jit_ppc/diag/one_prof.cpp
+    arm/dyncom/jit_ppc/diag/one_prof_core.h
     arm/dyncom/jit_ppc/diag/jit_diag.h
     arm/dyncom/jit_ppc/diag/region_dump.cpp
     arm/dyncom/jit_ppc/diag/stats_report.cpp

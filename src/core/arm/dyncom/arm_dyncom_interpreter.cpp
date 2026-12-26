@@ -4860,6 +4860,7 @@ void JitVfpCdp(ARMul_State* cpu, u32 inst) {
 // caller's flags are in the N/Z/C/V/T fields, which the loop's entry reloads from Cpsr.
 void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
     const u32 t0 = ArmJitPPC::Tick();
+    const u32 pc = cpu->Reg[15]; // (set by the region before the call)
     SAVE_NZCVT;
     const u64 budget = cpu->NumInstrsToExecute;
     cpu->NumInstrsToExecute = 1;
@@ -4870,7 +4871,10 @@ void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
     if (ArmJitPPC::g_stats.interp[cpu->TFlag & 1]) // (ARM or Thumb: jitthumb hands back Thumb ones)
         ArmJitPPC::g_stats.interp[cpu->TFlag & 1]--;
     ArmJitPPC::g_stats.one_calls[cls & 15]++;
-    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += dt;
+    if (ArmJitPPC::g_one_prof) [[unlikely]]
+        ArmJitPPC::OneProfAdd(cpu, pc, dt);
 }
 
 // jitexcl: LDREX / STREX (word, byte, halfword) and MRC / MCR p15 without the interpreter loop: the
@@ -4906,7 +4910,10 @@ void JitRunFast(ARMul_State* cpu, u32 inst, u32 cls) {
     }
     cpu->Reg[15] += 4;
     ArmJitPPC::g_stats.one_calls[cls & 15]++;
-    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += dt;
+    if (ArmJitPPC::g_one_prof) [[unlikely]]
+        ArmJitPPC::OneProfAdd(cpu, cpu->Reg[15] - 4, dt);
 }
 
 #ifdef CITRA_WIIU_OPHIST

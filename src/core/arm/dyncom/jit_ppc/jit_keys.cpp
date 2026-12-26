@@ -48,7 +48,8 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     // p131/p134 (exact, hashes unchanged): with jitvaddr MK7 +0.9% play / +1.6% steady, NSMB2 +2.2%
     g_vfp_cold = k.On("jitvcold", true);
     g_vfp_addr = k.On("jitvaddr", true);
-    g_thread_time = k.On("threadtime", false);
+    g_one_prof = k.On("onepc", false); // hand-backs by guest PC / op / thread (diag)
+    g_thread_time = g_one_prof || k.On("threadtime", false); // (onepc: the thread ids)
     g_fwd = k.On("jitfwd", true);
     g_cached_branch = k.On("jitcb", true);   // J0: conditional branches on cached flags
     g_sched_lookup = k.On("jitsched", true); // memory checks around the table load

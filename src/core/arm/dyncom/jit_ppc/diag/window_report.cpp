@@ -126,6 +126,7 @@ void ReportWindow(u64 svc_ms) {
         LOG_INFO(Core_ARM11, "{}", DispReport());
     LogLedger(j, svc_ms);
     LogTimeAndSamples(j);
+    LogOneProf();
     j.runs = j.instrs = j.total = j.interp[0] = j.interp[1] = 0;
 }
 

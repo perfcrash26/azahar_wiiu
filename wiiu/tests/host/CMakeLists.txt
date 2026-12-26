@@ -106,6 +106,7 @@ add_executable(wiiu_host_tests
     core/guest_prof_test.cpp
     core/guest_hooks_test.cpp
     core/waitskip_test.cpp
+    core/one_prof_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp
