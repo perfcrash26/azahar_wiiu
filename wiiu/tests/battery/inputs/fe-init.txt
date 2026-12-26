@@ -1,0 +1,5 @@
+# FE blank save: A on "The game must be initialized" and any follow-up prompt, then nothing
+300 press A 4
+400 press A 4
+500 press A 4
+600 press A 4
