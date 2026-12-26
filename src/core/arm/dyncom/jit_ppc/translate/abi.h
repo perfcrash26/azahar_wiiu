@@ -41,6 +41,7 @@ struct Offsets {
     s32 n, z, c, v, t;
     s32 extreg; // VFP registers (ExtReg[0])
     s32 fpscr;
+    s32 cpsr; // jitmedia: the GE flags (bits 19:16) live here
 };
 
 inline Offsets MakeOffsets(const ARMul_State& cpu) {
@@ -58,6 +59,7 @@ inline Offsets MakeOffsets(const ARMul_State& cpu) {
     o.t = at(&cpu.TFlag);
     o.extreg = at(&cpu.ExtReg[0]);
     o.fpscr = at(&cpu.VFP[VFP_FPSCR]);
+    o.cpsr = at(&cpu.Cpsr);
     return o;
 }
 

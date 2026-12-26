@@ -288,6 +288,8 @@ bool Compiler::Supported(u32 inst) const {
         return true;
     if ((inst & 0x0fff0ff0) == 0x016f0f10) // CLZ
         return Bits(inst, 12, 15) != 15 && Bits(inst, 0, 3) != 15;
+    if (g_jit_media && MediaSupported(inst)) // before the extend test (UXTB16 shares its mask)
+        return true;
     if ((inst & 0x0f8f03f0) == 0x068f0070) { // SXTB/SXTH/UXTB/UXTH (no add)
         const u32 op1 = Bits(inst, 20, 22);
         return (op1 == 2 || op1 == 3 || op1 == 6 || op1 == 7) &&
@@ -348,6 +350,10 @@ void Compiler::Body(u32 inst, u32 pc) {
         Load(Bits(inst, 0, 3), R4);
         e.CNTLZW(R4, R4);
         StoreReg(R4, Bits(inst, 12, 15));
+        return;
+    }
+    if (g_jit_media && MediaSupported(inst)) {
+        Media(inst, pc);
         return;
     }
     if ((inst & 0x0f8f03f0) == 0x068f0070) {

@@ -105,6 +105,8 @@ public:
     void OR(u32 a, u32 s, u32 b, bool rc = false) { Emit(X(31, s, a, b, 444, rc)); }
     void XOR(u32 a, u32 s, u32 b, bool rc = false) { Emit(X(31, s, a, b, 316, rc)); }
     void NOR(u32 a, u32 s, u32 b, bool rc = false) { Emit(X(31, s, a, b, 124, rc)); }
+    void ORC(u32 a, u32 s, u32 b) { Emit(X(31, s, a, b, 412, false)); } // a = s | ~b
+    void EQV(u32 a, u32 s, u32 b) { Emit(X(31, s, a, b, 284, false)); } // a = ~(s ^ b)
     void MR(u32 a, u32 s) { OR(a, s, s); }
     void NOT(u32 a, u32 s) { NOR(a, s, s); }
     void SLW(u32 a, u32 s, u32 b) { Emit(X(31, s, a, b, 24, false)); }

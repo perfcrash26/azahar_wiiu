@@ -355,6 +355,14 @@ private:
 
     inline void Extend(u32 inst);
 
+    // jitmedia (translate/media.cpp): ARMv6 media ops as SWAR on the cached registers (media_swar.h); GE in CPSR
+    inline bool MediaSupported(u32 inst) const;
+    inline void Media(u32 inst, u32 pc);
+    /// CPSR GE3..0 = bit 7 of each byte of m (inverted: xoris)
+    inline void EmitGeBytes(u32 m, bool invert);
+    /// CPSR GE1:0 = bit 16 of lo, GE3:2 = bit 16 of hi (inverted: xoris)
+    inline void EmitGeHalves(u32 lo, u32 hi, bool invert);
+
     /// The shifter operand into out, and its carry-out into carry when wanted.
     /// Operand 2 of a data-processing instruction; returns the register holding it (`out`, or
     /// with jitfwd the cached register of an unshifted Rm)

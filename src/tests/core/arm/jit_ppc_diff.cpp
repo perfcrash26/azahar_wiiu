@@ -89,6 +89,7 @@ struct Rng {
 struct State {
     std::array<u32, 16> reg{};
     u32 nzcv = 0; // bits 31-28
+    u32 ge = 0;   // CPSR GE3..0, bits 19-16 (in and compared; jitmedia)
     bool thumb = false;
     std::vector<u8> data;
     std::array<u32, 64> ext{}; // VFP registers (S0-S63 / D0-D31 as dyncom keeps them)
@@ -135,6 +136,10 @@ public:
             }
         if (a.nzcv != b.nzcv) {
             std::snprintf(buf, sizeof(buf), " nzcv %x/%x", a.nzcv >> 28, b.nzcv >> 28);
+            out += buf;
+        }
+        if (a.ge != b.ge) {
+            std::snprintf(buf, sizeof(buf), " ge %x/%x", a.ge >> 16, b.ge >> 16);
             out += buf;
         }
         if (a.thumb != b.thumb)
@@ -198,7 +203,7 @@ private:
         cpu.ExtReg = in.ext;
         cpu.VFP[VFP_FPSCR] = in.fpscr;
         // user mode, IRQs masked (DISPATCH stops on a pending IRQ otherwise), flags and T
-        cpu.Cpsr = 0x10 | 0x80 | (in.nzcv & 0xf0000000u) | (p.thumb ? 0x20 : 0);
+        cpu.Cpsr = 0x10 | 0x80 | (in.nzcv & 0xf0000000u) | (in.ge & 0x000f0000u) | (p.thumb ? 0x20 : 0);
         cpu.TFlag = p.thumb;
         cpu.NumInstrsToExecute = p.instrs;
         auto& timer = &cpu == &jit_cpu ? jit_timer : ref_timer;
@@ -209,6 +214,7 @@ private:
         out.ran = ran;
         out.reg = cpu.Reg;
         out.nzcv = cpu.Cpsr & 0xf0000000u;
+        out.ge = cpu.Cpsr & 0x000f0000u;
         out.thumb = (cpu.Cpsr >> 5) & 1;
         out.ext = cpu.ExtReg;
         out.fpscr = cpu.VFP[VFP_FPSCR];
@@ -1258,6 +1264,216 @@ TEST_CASE("jit_ppc diff: FE deblock media cost (code per guest instruction)", "[
         if (c == 0)
             std::printf("FECOST fe-b1 (453 words, 264 media): %llu regions, %llu instrs compiled into %llu bytes "
                         "(%.1f PPC words per guest instruction), hand-backs compiled %llu, JIT ran %llu instrs\n",
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.compiled - r0),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_instrs - i0),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_code - c0),
+                        double(ArmJitPPC::g_stats.tier1_code - c0) / 4.0 /
+                            double(std::max<u64>(ArmJitPPC::g_stats.tier1_instrs - i0, 1)),
+                        static_cast<unsigned long long>(ArmJitPPC::g_stats.via_dyncom - v0),
+                        static_cast<unsigned long long>(h.jit_instrs - j0));
+    }
+    CHECK(differ == 0);
+}
+
+// Exp7 jitmedia: ARMv6 media ops compiled natively (translate/media.cpp). Per op: random blocks of that op (random
+// registers, rd == rn / rd == rm / rn == rm, every rotate / shift, any condition) among flag-setting ALU ops, from
+// registers built of edge lanes (00 01 7f 80 81 fe ff) and a random GE; every op x condition x NZCV; mixed blocks
+// with media forms that still hand back (GE written by one engine, read by the other inside a region). Under
+// jitmedia=1 with and without the register cache, without the C5 fixed registers, and jitmedia=0 (hand-backs).
+// Registers, NZCV, GE (CPSR 19:16) and memory compared after every case. The FE loop with jitmedia=1: no hand-back.
+namespace {
+struct MediaForm {
+    const char* name;
+    u32 base;
+    int kind; // 0: Rn Rd Rm; 1: PKH (imm5); 2: UXTB16 (rotate, Rn = PC); 3: UXTAB16 (rotate)
+};
+constexpr MediaForm media_forms[] = {
+    {"uqsub8", 0x06600ff0, 0}, {"sel", 0x06800fb0, 0},    {"uxtb16", 0x06cf0070, 2}, {"uhadd8", 0x06700f90, 0},
+    {"uadd8", 0x06500f90, 0},  {"pkhbt", 0x06800010, 1},  {"pkhtb", 0x06800050, 1},  {"usub8", 0x06500ff0, 0},
+    {"uqadd8", 0x06600f90, 0}, {"ssub8", 0x06100ff0, 0},  {"uxtab16", 0x06c00070, 3}, {"uhsub8", 0x06700ff0, 0},
+    {"sadd8", 0x06100f90, 0},  {"uadd16", 0x06500f10, 0}, {"usub16", 0x06500f70, 0},
+};
+constexpr u32 MediaForms = static_cast<u32>(std::size(media_forms));
+// media forms the JIT still hands back: uqadd16, qadd8, shadd8, uqsub16, sadd16 (Rn Rd Rm), sxtb16 (Rn = PC)
+constexpr u32 media_handback[] = {0x06600f10, 0x06200f90, 0x06300f90, 0x06600f70, 0x06100f10};
+
+u32 MediaOp(Rng& rng, u32 form, int cond = -1) {
+    static constexpr u32 regs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14};
+    const auto reg = [&] { return regs[rng.Below(14)]; };
+    const u32 c = cond >= 0 ? static_cast<u32>(cond) : rng.Coin() ? 0xe : rng.Below(15);
+    const u32 rd = reg();
+    const u32 rn = rng.Below(4) == 0 ? rd : reg();
+    const u32 rm = rng.Below(4) == 0 ? rd : rng.Below(6) == 0 ? rn : reg();
+    const MediaForm& f = media_forms[form];
+    u32 w = (c << 28) | f.base | (rd << 12) | rm;
+    if (f.kind != 2)
+        w |= rn << 16;
+    if (f.kind == 1)
+        w |= rng.Below(32) << 7;
+    if (f.kind >= 2)
+        w |= rng.Below(4) << 10;
+    return w;
+}
+u32 MediaHandback(Rng& rng) {
+    const u32 rd = rng.Below(13), rn = rng.Below(13), rm = rng.Below(13);
+    if (rng.Below(6) == 0)
+        return 0xe68f0070 | (rd << 12) | (rng.Below(4) << 10) | rm; // sxtb16
+    const u32 c = rng.Coin() ? 0xe : rng.Below(15);
+    return (c << 28) | media_handback[rng.Below(5)] | (rn << 16) | (rd << 12) | rm;
+}
+u32 EdgeWord(Rng& rng) {
+    static constexpr u32 lanes[] = {0x00, 0x01, 0x7f, 0x80, 0x81, 0xfe, 0xff};
+    if (rng.Below(3) == 0)
+        return rng.Next();
+    u32 v = 0;
+    for (int i = 0; i < 4; i++)
+        v |= (rng.Below(8) == 7 ? rng.Next() & 0xff : lanes[rng.Below(7)]) << (8 * i);
+    return v;
+}
+State MediaState(Rng& rng) {
+    State s = RandomState(rng, false, false);
+    for (u32 r = 0; r < 15; r++)
+        if (r != 13 && rng.Below(4) != 0)
+            s.reg[r] = EdgeWord(rng);
+    s.ge = rng.Next() & 0x000f0000u;
+    return s;
+}
+/// form < MediaForms: mostly that op; else any lowered op, now and then a hand-back form
+Group MediaGroup(const char* name, u32 cases, u32 form) {
+    return Group{name, cases, [form](Rng& rng, u32) {
+                     const auto gen = [form](Rng& r) {
+                         const u32 k = r.Below(10);
+                         if (form < MediaForms)
+                             return k < 7 ? MediaOp(r, form) : k < 9 ? ArmAlu(r, false) : MediaOp(r, r.Below(MediaForms));
+                         return k < 6 ? MediaOp(r, r.Below(MediaForms)) : k < 8 ? ArmAlu(r, false) : MediaHandback(r);
+                     };
+                     return std::make_pair(ArmLoop(rng, 1 + rng.Below(16), gen, 12), MediaState(rng));
+                 }};
+}
+/// every lowered op x condition x NZCV: [op<cond>; B back]
+const Group media_cond{"media-cond", MediaForms * 15 * 16, [](Rng& rng, u32 index) {
+                           const u32 form = index % MediaForms, cond = (index / MediaForms) % 15,
+                                     nzcv = index / (MediaForms * 15);
+                           Program p;
+                           p.words = {{p.entry, MediaOp(rng, form, static_cast<int>(cond))},
+                                      {p.entry + 4, ArmB(p.entry + 4, p.entry)}};
+                           p.instrs = 2 * 12 + rng.Below(2);
+                           State st = MediaState(rng);
+                           st.nzcv = nzcv << 28;
+                           return std::make_pair(p, st);
+                       }};
+
+const std::map<std::string, std::string> media_on{{"jitmedia", "1"}};
+const std::map<std::string, std::string> media_plain{{"jitmedia", "1"}, {"jitfwd", "0"}, {"jitcb", "0"}};
+const std::map<std::string, std::string> media_noc5{{"jitmedia", "1"}, {"c5", "0"}};
+const std::map<std::string, std::string> media_off{{"jitmedia", "0"}};
+
+/// Regions of n copies of word (and B back): code bytes, instructions compiled, hand-backs
+struct Cost {
+    u64 code, instrs, back;
+};
+Cost CostOf(u32 word, u32 n, Rng& rng) {
+    Harness& h = TheHarness();
+    Program p;
+    VAddr at = p.entry;
+    for (u32 i = 0; i < n; i++, at += 4)
+        p.words.emplace_back(at, word);
+    p.words.emplace_back(at, ArmB(at, p.entry));
+    p.instrs = (n + 1) * 20;
+    State in = MediaState(rng);
+    const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
+              v0 = ArmJitPPC::g_stats.via_dyncom;
+    CHECK(h.Diff(p, in).empty());
+    return {ArmJitPPC::g_stats.tier1_code - c0, ArmJitPPC::g_stats.tier1_instrs - i0,
+            ArmJitPPC::g_stats.via_dyncom - v0};
+}
+} // namespace
+
+TEST_CASE("jit_ppc diff: ARMv6 media ops (jitmedia)", "[jit][jitmedia]") {
+    u32 cases = 0;
+    for (const auto* keys : {&media_on, &media_plain, &media_noc5}) {
+        for (u32 f = 0; f < MediaForms; f++) {
+            const Group g = MediaGroup(media_forms[f].name, 300, f);
+            const u64 back = ArmJitPPC::g_stats.via_dyncom;
+            CHECK(RunGroup(g, *keys, 11 + f) == 0);
+            INFO(media_forms[f].name);
+            CHECK(ArmJitPPC::g_stats.via_dyncom == back); // compiled natively, never handed back
+            cases += g.cases;
+        }
+        CHECK(RunGroup(media_cond, *keys, 12) == 0);
+        cases += media_cond.cases;
+        const Group mixed = MediaGroup("media-mixed", 1500, MediaForms);
+        const u64 back = ArmJitPPC::g_stats.via_dyncom;
+        CHECK(RunGroup(mixed, *keys, 13) == 0);
+        CHECK(ArmJitPPC::g_stats.via_dyncom > back); // the hand-back forms are there
+        cases += mixed.cases;
+    }
+    {
+        // jitmedia=0: every media op handed back, the same results
+        const Group mixed = MediaGroup("media-mixed", 600, MediaForms);
+        const u64 back = ArmJitPPC::g_stats.via_dyncom;
+        CHECK(RunGroup(mixed, media_off, 14) == 0);
+        CHECK(ArmJitPPC::g_stats.via_dyncom > back);
+        cases += mixed.cases;
+    }
+    // ARM / Thumb blocks with the key on: unchanged
+    CHECK(RunGroup(arm_alu, media_on, 15) == 0);
+    CHECK(RunGroup(arm_mem, media_on, 15) == 0);
+    cases += arm_alu.cases + arm_mem.cases;
+    std::printf("JITMEDIA %u cases\n", cases);
+}
+
+TEST_CASE("jit_ppc diff: FE deblock with jitmedia (code per op, the real loop)", "[jit][jitmedia][fedeblock]") {
+    Rng rng{99};
+    // the key off emits what 2fa0d3d4b emitted (fdjit.log): a hand-back region of 5 / 29 = 620 / 2732 bytes
+    ApplyConfig(media_off);
+    {
+        const Cost c5 = CostOf(0xe666aff2, 4, rng), c29 = CostOf(0xe666aff2, 28, rng);
+        CHECK(c5.code == 620);
+        CHECK(c29.code == 2732);
+        CHECK(c29.back == 28);
+    }
+    ApplyConfig(media_on);
+    for (u32 f = 0; f < MediaForms; f++) {
+        // the FE form where there is one (fixed registers: Rd = Rn for uadd8 / usub8 as in the loop)
+        static constexpr u32 fe_words[] = {0xe666aff2, 0xe6816fb6, 0xe6cf1073, 0xe672cf93, 0xe65aaf9b, 0xe686a813,
+                                           0xe6833856, 0xe65aaff9, 0xe66c5f9b, 0xe61aaff2, 0xe6c21473, 0xe6710ff2,
+                                           0xe6110f92, 0xe6510f12, 0xe6510f72};
+        const Cost a = CostOf(fe_words[f], 4, rng), b = CostOf(fe_words[f], 28, rng);
+        const double per = b.instrs > a.instrs ? double(b.code - a.code) / 4.0 / double(b.instrs - a.instrs) : 0.0;
+        std::printf("JMCOST %-8s %08x: PPC words per guest instruction %.1f (hand-backs %llu)\n", media_forms[f].name,
+                    fe_words[f], per, static_cast<unsigned long long>(a.back + b.back));
+        CHECK(a.back + b.back == 0);
+    }
+    // the real loop, as in [fedeblock], jitmedia=1
+    Harness& h = TheHarness();
+    u32 differ = 0;
+    for (u32 c = 0; c < 8; c++) {
+        Program p;
+        VAddr at = p.entry;
+        for (u32 w : FeDeblockB1)
+            p.words.emplace_back(at, w), at += 4;
+        p.words.emplace_back(at, 0xeafffffe);
+        const u32 n = static_cast<u32>(std::size(FeDeblockB1));
+        p.instrs = 160 * n + 2;
+        State in = MediaState(rng);
+        in.reg[0] = DataBase + 0x200 + 4 * rng.Below(16);
+        in.reg[13] = DataMid + 0x800;
+        const u32 sp = in.reg[13] - DataBase;
+        for (u32 b = 0; b < 12; b++)
+            in.data[sp + b] = 0;
+        in.data[sp + 1] = 0x14; // 5120 = 160 x 32
+        in.data[sp + 4] = static_cast<u8>(rng.Next());
+        in.data[sp + 8] = static_cast<u8>(rng.Next());
+        const u64 c0 = ArmJitPPC::g_stats.tier1_code, i0 = ArmJitPPC::g_stats.tier1_instrs,
+                  v0 = ArmJitPPC::g_stats.via_dyncom, r0 = ArmJitPPC::g_stats.compiled, j0 = h.jit_instrs;
+        const std::string d = h.Diff(p, in);
+        if (!d.empty() && differ++ < 4)
+            std::printf("DIFF fe-b1 jitmedia case %u:%s\n", c, d.c_str());
+        CHECK(ArmJitPPC::g_stats.via_dyncom == v0);
+        if (c == 0)
+            std::printf("JMCOST fe-b1 (453 words, 264 media) jitmedia=1: %llu regions, %llu instrs compiled into %llu "
+                        "bytes (%.1f PPC words per guest instruction), hand-backs compiled %llu, JIT ran %llu instrs\n",
                         static_cast<unsigned long long>(ArmJitPPC::g_stats.compiled - r0),
                         static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_instrs - i0),
                         static_cast<unsigned long long>(ArmJitPPC::g_stats.tier1_code - c0),

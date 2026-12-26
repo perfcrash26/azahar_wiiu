@@ -36,6 +36,7 @@ bool g_dual = true;
 bool g_vfp_movrr = true;
 bool g_svc_tick = true;
 bool g_jit_svc = false;
+bool g_jit_media = false;
 std::string g_dump;
 bool g_cold = false;
 bool g_vfp_cold = false;

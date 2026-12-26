@@ -59,6 +59,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/translate/handback.cpp
     arm/dyncom/jit_ppc/translate/thumb.cpp
     arm/dyncom/jit_ppc/translate/load_store.cpp
+    arm/dyncom/jit_ppc/translate/media.cpp
+    arm/dyncom/jit_ppc/translate/media_swar.h
     arm/dyncom/jit_ppc/translate/memory_access.cpp
     arm/dyncom/jit_ppc/translate/slow_paths.cpp
     arm/dyncom/jit_ppc/translate/slow_paths.h
@@ -572,6 +574,7 @@ set(AZAHAR_JIT_TRANSLATOR_SOURCES
     arm/dyncom/jit_ppc/translate/vfp_data.cpp
     arm/dyncom/jit_ppc/translate/vfp_load_store.cpp
     arm/dyncom/jit_ppc/translate/handback.cpp
+    arm/dyncom/jit_ppc/translate/media.cpp
     arm/dyncom/jit_ppc/translate/thumb.cpp
     arm/dyncom/jit_ppc/regions/compile.cpp
 )
