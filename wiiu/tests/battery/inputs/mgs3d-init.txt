@@ -1,0 +1,3 @@
+# MGS3D blank save: A on "Save data formatted. OK" (f620 / f720, as the guest profiler's reference runs), then nothing
+620 press A 4
+720 press A 4
