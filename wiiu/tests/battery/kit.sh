@@ -5,8 +5,8 @@
 #     battery  name in batteries/ (e4c, fx2, nslong, ...) or a .cfg path
 #     build    a build dir (azahar_wiiu.rpx, else citra_wiiu.rpx)
 #     kit dir  default $KIT_DIR/<battery>
-#   Kit: sd/wiiu/apps/azahar/<wuhb>.wuhb (the battery, its input scripts and log filter in the content),
-#   sd/wiiu/azahar/states/ (only with STATES=1 and runs that loadstate), battery.cfg, build.txt, COPY.txt.
+#   Kit: sd/$SD_APPS/<wuhb>.wuhb (the tile folder, lib.sh; the battery, its input scripts and log filter in the content),
+#   sd/$SD_DATA/states/ (the data folder; only with STATES=1 and runs that loadstate), battery.cfg, build.txt, COPY.txt.
 #   The wuhb file name and tile title come from the battery's "#@ wuhb:" and "#@ title:" lines, COPY.txt's run notes
 #   from its "#@ copy:" lines. wuhbtool runs in Docker ($PACK_IMAGE on $CTX, claimed as kind pack).
 set -eEuo pipefail
@@ -26,10 +26,10 @@ N=$(cfg_runs "$CFG" | wc -l | tr -d ' ')
 
 trap 'release_claim' EXIT
 claim pack "kit $BID"
-rm -rf "${KIT:?}"; mkdir -p "$KIT/sd/wiiu/apps/azahar"
+rm -rf "${KIT:?}"; mkdir -p "$KIT/sd/$SD_APPS"
 stage_content "$CFG" "$KIT/content"
 say "packing $NAME.wuhb ($N runs) from $RPX"
-pack_wuhb "$RPX" "$KIT/content" "$KIT/sd/wiiu/apps/azahar/$NAME.wuhb" "$TITLE"
+pack_wuhb "$RPX" "$KIT/content" "$KIT/sd/$SD_APPS/$NAME.wuhb" "$TITLE"
 release_claim
 cp "$CFG" "$KIT/battery.cfg"; basename "$BUILD" > "$KIT/build.txt"; rm -rf "$KIT/content"
 
@@ -37,9 +37,9 @@ STATES_NOTE=""
 states=$(cfg_values "$CFG" loadstate)
 if [[ -n $states ]]; then
     if [[ -n ${STATES:-} ]]; then
-        mkdir -p "$KIT/sd/wiiu/azahar/states"
-        for s in $states; do cp -L "${STATES_DIR:?set STATES_DIR in local.env}/$(basename "$s")" "$KIT/sd/wiiu/azahar/states/"; done
-        STATES_NOTE="Copy: sd/wiiu/azahar/states/* -> sd:/wiiu/azahar/states/ (skip files already on the card with the same size)"
+        mkdir -p "$KIT/sd/$SD_DATA/states"
+        for s in $states; do cp -L "${STATES_DIR:?set STATES_DIR in local.env}/$(basename "$s")" "$KIT/sd/$SD_DATA/states/"; done
+        STATES_NOTE="Copy: sd/$SD_DATA/states/* -> sd:/$SD_DATA/states/ (skip files already on the card with the same size)"
     else
         STATES_NOTE="Needs on the card (not staged; STATES=1 stages them): $(sed "s|^|sd:/|" <<< "$states" | tr "\n" " ")"
     fi
@@ -48,13 +48,13 @@ games=$(cfg_values "$CFG" game | sed 's|^|sd:/|' | tr '\n' ' ')
 {
     echo "Azahar for Wii U: $TITLE ($BID). Build $(basename "$BUILD"). $N runs, press nothing."
     cfg_meta "$CFG" copy | sed 's/^/  /'
-    echo "Copy: sd/wiiu/apps/azahar/$NAME.wuhb -> sd:/wiiu/apps/azahar/"
+    echo "Copy: sd/$SD_APPS/$NAME.wuhb -> sd:/$SD_APPS/"
     [[ -z $STATES_NOTE ]] || echo "$STATES_NOTE"
     echo "Games it needs on the card: $games"
-    echo "Before a rerun: delete sd:/wiiu/azahar/battery/$BID/ (the battery's state). No settings.txt in sd:/wiiu/azahar/."
-    echo "Results: sd:/wiiu/azahar/battery/$BID/<run>/ (the run log: HASH and RESULT lines); read them with"
+    echo "Before a rerun: delete sd:/$SD_DATA/battery/$BID/ (the battery's state). No settings.txt in sd:/$SD_DATA/."
+    echo "Results: sd:/$SD_DATA/battery/$BID/<run>/ (the run log: HASH and RESULT lines); read them with"
     echo "  wiiu/tests/battery/compare.sh -c $(basename "$CFG" .cfg) <folder A> <folder B>"
 } > "$KIT/COPY.txt"
-ls -la "$KIT/sd/wiiu/apps/azahar"
+ls -la "$KIT/sd/$SD_APPS"
 cat "$KIT/COPY.txt"
 say "done: $KIT (copy to the SD card by hand)"

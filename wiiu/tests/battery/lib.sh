@@ -4,6 +4,13 @@
 BAT_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$BAT_HOME/../../.." && pwd)
 
+# The SD folders, named once in src/common/wiiu/home.h: the tile folder (SD_APPS) and the data folder (SD_DATA),
+# relative to the SD root (the release zip layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/)
+home_name() { sed -n "s/^#define AZAHAR_WIIU_$1 \"\(.*\)\"$/\1/p" "$REPO_ROOT/src/common/wiiu/home.h"; }
+AZ_OWNER=$(home_name OWNER) AZ_APP=$(home_name APP)
+[[ -n $AZ_OWNER && -n $AZ_APP ]] || { echo "!! no AZAHAR_WIIU_OWNER / AZAHAR_WIIU_APP in src/common/wiiu/home.h" >&2; exit 1; }
+SD_APPS=wiiu/apps/${AZ_OWNER}_$AZ_APP SD_DATA=wiiu/$AZ_OWNER/$AZ_APP
+
 say() { echo "--> $(date +%T) $*"; }
 warn() { echo "!! $*" >&2; }
 die() { warn "$*"; exit 1; }

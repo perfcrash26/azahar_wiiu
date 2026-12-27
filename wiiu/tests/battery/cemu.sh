@@ -40,7 +40,7 @@ exec > >(tee -a "$OUT/harness.log") 2>&1
 say "battery $BID ($CFG), ${#WANT[@]} of ${#ALL[@]} runs, build $BUILD -> $OUT"
 
 SD=/home/cemu/.local/share/Cemu/sdcard
-AZ=$SD/wiiu/azahar
+AZ=$SD/$SD_DATA
 BDIR=$AZ/battery/$BID
 LOCKED=0
 cleanup() {
@@ -99,7 +99,9 @@ else
     say "packing $WUHB from $RPX"
     pack_wuhb "$RPX" "$OUT/content" "$WUHB" "Azahar $BID"
 fi
-APP=/apps/azbat-$RTAG.wuhb
+# the tile goes where a card has it (the release zip layout): the tile folder on the SD card
+APP=$SD/$SD_APPS/azbat-$RTAG.wuhb
+dk 60 exec "$CONTAINER" sh -c "mkdir -p '$SD/$SD_APPS' && rm -f '$SD/$SD_APPS'/azbat-*.wuhb" > /dev/null
 dk 300 cp "$WUHB" "$CONTAINER:$APP" > /dev/null
 dk 60 exec -u root "$CONTAINER" rm -rf "$BDIR" > /dev/null
 dk 60 exec "$CONTAINER" sh -c "mkdir -p '$BDIR' && touch '$AZ/battery-norelaunch'" > /dev/null
