@@ -41,6 +41,8 @@ jobs:
         run: git submodule update --init --depth 1 externals/catch2 externals/fmt externals/boost externals/xxHash externals/nihstro
       - name: Build and ctest (wiiu/tests/host/run-docker.sh)
         run: JOBS="$(nproc)" wiiu/tests/host/run-docker.sh
+      - name: Release zip tools (wiiu/tests/release)
+        run: python3 -I wiiu/tests/release/test-zip-layout.py
 
   # The app in the build image (wiiu/Dockerfile), release and diag presets; rpx and wuhb as artifacts
   wiiu-build:
