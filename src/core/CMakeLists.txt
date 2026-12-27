@@ -318,6 +318,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/service/cam/cam_u.h
     hle/service/cam/y2r_u.cpp
     hle/service/cam/y2r_u.h
+    hle/service/cam/y2r_types.h
     hle/service/cecd/cecd.cpp
     hle/service/cecd/cecd.h
     hle/service/cecd/cecd_ndm.cpp
@@ -524,6 +525,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hw/unique_data.h
     hw/y2r.cpp
     hw/y2r.h
+    hw/y2r_fast.h
+    hw/y2r_ref.h
     loader/3dsx.cpp
     loader/3dsx.h
     loader/artic.cpp

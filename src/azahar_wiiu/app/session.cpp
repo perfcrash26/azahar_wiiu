@@ -27,6 +27,7 @@
 #include "core/loader/loader.h"
 #include "core/memory.h"
 #include "core/wiiu/waitskip/waitskip.h"
+#include "core/hw/y2r.h"
 #include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
@@ -128,6 +129,8 @@ bool Session::LoadGame() {
     Fastmem::g_sticky = KeyOn("fmsticky", false); // core-0 stall hunt: no runtime remaps
     if (ok) {
         StartFastmem();
+        // y2rfast (Exp7, off by default): bit-exact fast Y2R conversion (core/hw/y2r_fast.h)
+        HW::Y2R::g_fast = KeyOn("y2rfast", false);
         // waitskip (Exp7, off by default): the uMovie player busy-wait ends the slice when idle (core/wiiu/waitskip)
         if (KeyOn("waitskip", false))
             AzaharWiiU::WaitSkip::Start(system);

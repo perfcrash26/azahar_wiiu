@@ -110,6 +110,7 @@ add_executable(wiiu_host_tests
     core/media_swar_test.cpp
     core/cdp_mode_test.cpp
     core/vfp_rz_test.cpp
+    core/y2r_fast_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp

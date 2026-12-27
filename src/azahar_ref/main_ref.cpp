@@ -49,6 +49,7 @@
 #include "core/hle/service/service.h"
 #include "input_common/main.h"
 #include "core/wiiu/waitskip/waitskip.h"
+#include "core/hw/y2r.h"
 #include "video_core/gpu.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
@@ -341,6 +342,8 @@ int main(int argc, char** argv) {
             ret = 1;
         } else {
             system.RegisterCoreLoopThreadId();
+            // y2rfast=1 (off by default): as the Wii U app's Session::LoadGame
+            HW::Y2R::g_fast = Battery::Flag("y2rfast", false);
             // waitskip=1 (off by default): as the Wii U app's Session::LoadGame
             if (Battery::Flag("waitskip", false))
                 AzaharWiiU::WaitSkip::Start(system);
