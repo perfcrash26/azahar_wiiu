@@ -208,7 +208,7 @@ void Session::SaveState() {
     std::string file = save_file;
     const bool hotkey = window.hotkey_save;
     if (hotkey) {
-        // Save-state hotkey: sd:/wiiu/azahar/states/<game>-<frame>.state
+        // Save-state hotkey: <data folder>/states/<game>-<frame>.state
         file = AppStorage::HotkeyStatePath(path, window.EmulatedFrames());
         window.hotkey_save = false;
     }

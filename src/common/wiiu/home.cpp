@@ -2,12 +2,13 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstring>
 #include <sys/stat.h>
 #include "common/wiiu/home.h"
 
 namespace {
 constexpr const char* SdRoot = "fs:/vol/external01/";
-constexpr const char* Home = "fs:/vol/external01/wiiu/azahar/";
+constexpr const char* Home = AZAHAR_WIIU_HOME;
 
 bool IsDir(std::string path) {
     path.pop_back(); // no trailing slash for stat
@@ -20,8 +21,11 @@ extern "C" const char* WiiUHomeDir(void) {
 #if defined(__WIIU__)
     static const char* const home = [] {
         if (!IsDir(Home)) {
-            mkdir("fs:/vol/external01/wiiu", 0777);
-            mkdir("fs:/vol/external01/wiiu/azahar", 0777);
+            // each folder below the SD root ("fs:/vol/external01/" itself can't be created)
+            const std::string home_dir = Home;
+            for (auto slash = home_dir.find('/', std::strlen(SdRoot)); slash != std::string::npos;
+                 slash = home_dir.find('/', slash + 1))
+                mkdir(home_dir.substr(0, slash).c_str(), 0777);
         }
         return Home;
     }();
@@ -36,7 +40,7 @@ namespace Common {
 std::string WiiUSdPath(const std::string& path) {
     if (path.empty() || path.rfind("fs:/", 0) == 0)
         return path;
-    const std::string p = "wiiu/azahar/";
+    const std::string p = AZAHAR_WIIU_DATA_REL;
     if (path.rfind(p, 0) == 0)
         return WiiUHome() + path.substr(p.size());
     return SdRoot + path;

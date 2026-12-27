@@ -15,7 +15,7 @@ TEST_CASE("battery.cfg: globals, runs, comments and blank lines", "[app][battery
                          "# a comment line\n"
                          "run=hello;app=hello.3dsx;seconds=30;hash=60,120\n"
                          "noequals\n"
-                         "run= nsmb2 ;game=wiiu/azahar/games/nsmb2.cci\n");
+                         "run= nsmb2 ;game=wiiu/perfcrash26/azahar/games/nsmb2.cci\n");
     CHECK(f.globals.size() == 2);
     CHECK(f.globals.at("battery") == "p1");
     CHECK(f.globals.at("deterministic") == "0");

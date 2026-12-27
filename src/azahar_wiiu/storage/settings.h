@@ -4,7 +4,7 @@
 
 #pragma once
 
-// Where the app's files are and what they say: the SD folder (sd:/wiiu/azahar/, common/wiiu_home.h),
+// Where the app's files are and what they say: the data folder (common/wiiu/home.h),
 // the WUHB content, settings.txt and the feature keys, and which game to run.
 
 #include <string>
@@ -31,7 +31,7 @@ bool KeyOn(const char* key, bool def);
 u32 KeyNum(const char* key, u32 def);
 
 // The game to run: argv[1], the battery run's app / game, game.txt, a boot.* file, else the game
-// picker (sd:/wiiu/azahar/games/). Empty when there is none.
+// picker (<data folder>/games/). Empty when there is none.
 std::string FindApplication(int argc, char** argv);
 
 } // namespace AppStorage

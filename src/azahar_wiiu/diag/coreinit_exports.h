@@ -4,6 +4,6 @@
 
 #pragma once
 
-// Once per card: coreinit's run-time function addresses to sd:/wiiu/azahar/coreinit-exports.txt
+// Once per card: coreinit's run-time function addresses to <data folder>/coreinit-exports.txt
 // (names from coreinit-names.txt in the WUHB content), so profiler PCs in OS code can be named
 void DumpCoreinitExports();

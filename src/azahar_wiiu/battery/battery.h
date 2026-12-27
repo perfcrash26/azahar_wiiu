@@ -10,12 +10,12 @@
 
 // Battery: one app runs a list of test runs unattended, one run per launch (fresh process each
 // time), and relaunches itself until the list is done. battery.cfg (bundled in the WUHB, or in
-// the app's SD folder, sd:/wiiu/azahar/) holds "key=value" lines for every run plus one "run=" line per run:
+// the app's data folder, common/wiiu/home.h) holds "key=value" lines for every run plus one "run=" line per run:
 //
 //   battery=p1                                   battery id: names the state files
 //   deterministic=1                              fixed clock, ticks and entropy (default 1)
 //   run=hello;app=hello.3dsx;seconds=30;hash=60,120
-//   run=nsmb2;game=wiiu/azahar/games/nsmb2.cci;input=nsmb2-boot.txt;seconds=300;hash=300,600
+//   run=nsmb2;game=wiiu/perfcrash26/azahar/games/nsmb2.cci;input=nsmb2-boot.txt;seconds=300;hash=300,600
 //
 // Run keys: app (a .3dsx in the WUHB content), game (path relative to the SD root), input
 // (input script in the content), seconds (wall-clock cap), frames (stop at that emulated frame),

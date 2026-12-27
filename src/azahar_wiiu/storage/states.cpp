@@ -35,7 +35,7 @@ bool WriteStateFile(const std::string& path, u32 frame, const std::vector<u8>& b
 std::string HotkeyStatePath(const std::string& game_path, u32 frame) {
     std::string stem = game_path.substr(game_path.find_last_of('/') + 1);
     stem = stem.substr(0, stem.find_last_of('.'));
-    const std::string dir = Common::WiiUSdPath("wiiu/azahar/states");
+    const std::string dir = Common::WiiUHome("states");
     ::mkdir(dir.c_str(), 0777);
     return dir + "/" + stem + "-" + std::to_string(frame) + ".state";
 }

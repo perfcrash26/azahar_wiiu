@@ -7,6 +7,7 @@
 #include <gx2/event.h>
 #include "azahar_wiiu/ui/ui.h"
 #include "common/logging/log.h"
+#include "common/wiiu/home.h"
 #include "core/core.h"
 
 namespace AzaharUi::LoadScreen {
@@ -87,7 +88,7 @@ std::string ResultText(u32 result) {
     case Status::ErrorLoader_ErrorGbaTitle:
         return "GBA Virtual Console games are not supported.";
     case Status::ErrorSystemFiles:
-        return "3DS system files are missing (sd:/wiiu/azahar/sysdata/).";
+        return "3DS system files are missing (" AZAHAR_WIIU_HOME_SD "sysdata/).";
     case Status::ErrorN3DSApplication:
         return "This game needs a New 3DS.";
     default:

@@ -65,7 +65,7 @@ std::string BatteryApplication() {
 }
 
 // game.txt (an absolute fs:/ path, or a path relative to the SD root, e.g.
-// "wiiu/azahar/games/game.cci"), else a boot.* file
+// "wiiu/perfcrash26/azahar/games/game.cci"), else a boot.* file
 std::string NamedApplication() {
     if (const std::string file = SettingFile("game.txt"); !file.empty()) {
         const std::string game = Common::WiiUSdPath(ReadLine(file));

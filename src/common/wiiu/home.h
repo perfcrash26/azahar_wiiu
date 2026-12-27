@@ -4,12 +4,26 @@
 
 #pragma once
 
+// Where the app's files are on the SD card: the one place that names them. Release zips follow one layout for all of
+// the owner's Wii U builds: the tile in wiiu/apps/<owner>_<app>/, the data in wiiu/<owner>/<app>/. The release zip
+// script and the test harness (wiiu/tools/release-zip.sh, wiiu/tests/battery) read the two names from here.
+#define AZAHAR_WIIU_OWNER "perfcrash26"
+#define AZAHAR_WIIU_APP "azahar"
+
+/// The data folder relative to the SD root: "wiiu/perfcrash26/azahar/"
+#define AZAHAR_WIIU_DATA_REL "wiiu/" AZAHAR_WIIU_OWNER "/" AZAHAR_WIIU_APP "/"
+/// The tile folder relative to the SD root: "wiiu/apps/perfcrash26_azahar/"
+#define AZAHAR_WIIU_APPS_REL "wiiu/apps/" AZAHAR_WIIU_OWNER "_" AZAHAR_WIIU_APP "/"
+/// The data folder as Cafe OS's file functions open it, and as the user sees it (on-screen messages)
+#define AZAHAR_WIIU_HOME "fs:/vol/external01/" AZAHAR_WIIU_DATA_REL
+#define AZAHAR_WIIU_HOME_SD "sd:/" AZAHAR_WIIU_DATA_REL
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/// The app's SD folder, with a trailing slash: "fs:/vol/external01/wiiu/azahar/" (created when missing;
-/// the old sd:/wiiu/citra/ folder is no longer read since Exp3). Elsewhere: "./".
+/// The app's data folder, with a trailing slash: AZAHAR_WIIU_HOME (created when missing; the folders of Exp6 and
+/// older are not read). Elsewhere: "./".
 const char* WiiUHomeDir(void);
 
 #ifdef __cplusplus
@@ -19,13 +33,13 @@ const char* WiiUHomeDir(void);
 
 namespace Common {
 
-/// A file or folder in the app's SD folder
+/// A file or folder in the app's data folder
 inline std::string WiiUHome(const char* sub = "") {
     return std::string(WiiUHomeDir()) + sub;
 }
 
-/// A path from a setting file: absolute ("fs:/...") as is, else relative to the SD root ("wiiu/azahar/..." goes to
-/// the app folder).
+/// A path from a setting file: absolute ("fs:/...") as is, else relative to the SD root
+/// (AZAHAR_WIIU_DATA_REL "..." goes to the data folder).
 std::string WiiUSdPath(const std::string& path);
 
 } // namespace Common

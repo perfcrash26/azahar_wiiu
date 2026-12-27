@@ -16,7 +16,7 @@ namespace AppStorage {
 // False when the file is missing or short
 bool ReadStateFile(const std::string& path, u32& frame, std::vector<u8>& buffer);
 bool WriteStateFile(const std::string& path, u32 frame, const std::vector<u8>& buffer);
-// The save-state hotkey's file: sd:/wiiu/azahar/states/<game>-<frame>.state (makes the folder)
+// The save-state hotkey's file: <data folder>/states/<game>-<frame>.state (makes the folder)
 std::string HotkeyStatePath(const std::string& game_path, u32 frame);
 
 } // namespace AppStorage

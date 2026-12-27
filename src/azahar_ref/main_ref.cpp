@@ -12,7 +12,7 @@
 // Environment switches are AZAHAR_<name>; the old CITRA_<name> still works (common/wiiu/env.h).
 //
 // content-dir holds battery.cfg, .3dsx files and input scripts (the WUHB content); sd-root is
-// where game= paths start (wiiu/azahar/games/...); out-dir gets battery/<id>/<run>/ (user data).
+// where game= paths start (wiiu/perfcrash26/azahar/games/...); out-dir gets battery/<id>/<run>/ (user data).
 // Without stop-frame it stops at the run's last hash frame (or frames=); seconds= is ignored.
 
 #include <algorithm>
