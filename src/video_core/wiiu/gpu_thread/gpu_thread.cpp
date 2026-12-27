@@ -221,7 +221,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     // exp7 borderfix: asyncinv invalidates only the gap between markexact's spans on the end pages, not
     // the whole pages (Pokemon USUM: whole pages dropped unflushed rows of the screen buffers beside the
     // CPU write: black / shaking edge columns). Off by default until the console A/B
-    VideoCore::GpuWriteMap::inv_exact = k.On("invexact", false);
+    VideoCore::GpuWriteMap::inv_exact = k.On("invexact", true);
 }
 
 void Enable(bool on) {

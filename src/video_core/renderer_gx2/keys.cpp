@@ -74,7 +74,7 @@ Vertex::PathChoice ApplyVertexKeys(const Common::FeatureKeys& k, bool gx2) {
     Pica::Shader::Generator::GLSL::g_shadow_lit = k.On("gx2_shadowlit", true);
     // shadowskip (Exp7 Luigi S0, default off): shadow-mode draws, which GX2 drops (DropShadowDraw),
     // dropped before the CPU shades their vertices (pica/shadow_skip.h); HWVS shadowskip line
-    Pica::ShadowSkip::g_on = gx2 && k.On("shadowskip", false);
+    Pica::ShadowSkip::g_on = gx2 && k.On("shadowskip", true);
     // p79/p80: fixed the console missing glyphs under the branchy reads (gsel off)
     SetNestedIndexOnCpu(k.On("hwnest", !vs_gsel));
     // I1b gx2_vs_cfsplit (default = gsel): each compiled VS's predicate-then-ALU site is split at

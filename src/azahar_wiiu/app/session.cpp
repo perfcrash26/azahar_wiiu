@@ -131,13 +131,13 @@ bool Session::LoadGame() {
     if (ok) {
         StartFastmem();
         // y2rfast (Exp7, off by default): bit-exact fast Y2R conversion (core/hw/y2r_fast.h)
-        HW::Y2R::g_fast = KeyOn("y2rfast", false);
+        HW::Y2R::g_fast = KeyOn("y2rfast", true);
 #ifndef CITRA_WIIU_RELEASE
         // fbprof (diag builds; core/hw/y2r_prof.h): Y2RPROF lines (the GPU side reads the key in GX2::ApplyKeys)
         HW::Y2R::Prof::g_on = KeyOn("fbprof", false);
 #endif
         // waitskip (Exp7, off by default): the uMovie player busy-wait ends the slice when idle (core/wiiu/waitskip)
-        if (KeyOn("waitskip", false))
+        if (KeyOn("waitskip", true))
             AzaharWiiU::WaitSkip::Start(system);
     } else {
         LOG_CRITICAL(Frontend, "Failed to load {}: {} {}", path, static_cast<int>(result),
