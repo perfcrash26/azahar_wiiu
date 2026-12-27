@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The release zip of a built Azahar Wii U app (the owner's release layout). Packs only: it publishes nothing.
 
-    release-zip.py <app.wuhb> <level> [--diag] [-o <out dir>]      e.g. build-wiiu/azahar_wiiu.wuhb Exp7
+    release-zip.py <app.wuhb> <level> [--diag] [--draft] [-o <out dir>]   e.g. build-wiiu/azahar_wiiu.wuhb Exp7
 
 Writes <out dir>/Azahar-WiiU-<level>.zip (default out dir: the current one) holding one top folder of the same name:
   wiiu/apps/<owner>_azahar/azahar.wuhb   the app (tile "Azahar <level>"); --diag: Azahar-WiiU-<level>-diag.zip with
                                          azdiag.wuhb (tile "Azahar <level> diag")
-  README.txt                             wiiu/RELEASE-README-WiiU.txt (its first line must name the level)
+  README.txt                             wiiu/RELEASE-README-WiiU.txt (its first line must name the level; no "TODO"
+                                         in it unless --draft, for test zips)
   LICENSE.TXT                            license.txt
   THIRD-PARTY-NOTICES.txt                wiiu/THIRD-PARTY-NOTICES-WiiU.md
   SHA256SUMS                             every other file, by its path under the top folder
@@ -43,7 +44,7 @@ def layout():
     return mod
 
 
-def files_for(wuhb, level, diag, root=ROOT):
+def files_for(wuhb, level, diag, root=ROOT, draft=False):
     """{path under the top folder: bytes}, SHA256SUMS included; raises SystemExit on a wrong input"""
     owner, app = home_names(root)
     tile = "Azahar %s%s" % (level, " diag" if diag else "")
@@ -54,6 +55,8 @@ def files_for(wuhb, level, diag, root=ROOT):
     readme = open(os.path.join(root, "wiiu", "RELEASE-README-WiiU.txt"), "rb").read()
     if not re.search(rb"\b%s\b" % re.escape(level.encode()), readme.split(b"\n", 1)[0]):
         raise SystemExit("wiiu/RELEASE-README-WiiU.txt: the first line does not name %s" % level)
+    if b"TODO" in readme and not draft:
+        raise SystemExit("wiiu/RELEASE-README-WiiU.txt: still has TODO lines (--draft packs it anyway, for test zips)")
     files = {
         "wiiu/apps/%s_%s/%s" % (owner, app, WUHB[diag]): data,
         "README.txt": readme,
@@ -76,13 +79,13 @@ def zip_bytes(top, files):
     return buf.getvalue()
 
 
-def make(wuhb, level, diag=False, out_dir=".", root=ROOT):
+def make(wuhb, level, diag=False, out_dir=".", root=ROOT, draft=False):
     if not re.fullmatch(r"Exp[0-9]+(\.[0-9]+)?", level):
         raise SystemExit("level %r: want Exp<N>, e.g. Exp7" % level)
     top = "Azahar-WiiU-%s%s" % (level, "-diag" if diag else "")
     path = os.path.join(out_dir, top + ".zip")
     with open(path + ".tmp", "wb") as f:
-        f.write(zip_bytes(top, files_for(wuhb, level, diag, root)))
+        f.write(zip_bytes(top, files_for(wuhb, level, diag, root, draft)))
     os.replace(path + ".tmp", path)
     owner, app = home_names(root)
     problems = layout().problems(path, owner, app)
@@ -92,10 +95,12 @@ def make(wuhb, level, diag=False, out_dir=".", root=ROOT):
 
 
 def main(argv):
-    args, diag, out_dir = [], False, "."
+    args, diag, draft, out_dir = [], False, False, "."
     it = iter(argv[1:])
     for a in it:
-        if a == "--diag":
+        if a == "--draft":
+            draft = True
+        elif a == "--diag":
             diag = True
         elif a == "-o":
             out_dir = next(it, ".")
@@ -104,7 +109,7 @@ def main(argv):
     if len(args) != 2:
         print(__doc__.strip().splitlines()[2].strip())
         return 2
-    path = make(args[0], args[1], diag, out_dir)
+    path = make(args[0], args[1], diag, out_dir, draft=draft)
     print("%s  %s (layout ok)" % (hashlib.sha256(open(path, "rb").read()).hexdigest(), path))
     return 0
 

@@ -7,7 +7,8 @@ zip-layout: a good zip passes; each rule is caught alone (a second top folder, a
 a file outside the two folders, the Exp6-and-older folders, no .wuhb, a big top-level file, SHA256SUMS missing /
 short / wrong / naming a file that is not there).
 release-zip: a release and a diag zip from a stand-in wuhb pass the check and hold exactly the expected files; the
-same input gives the same bytes; a wuhb with the wrong tile, a README for another level and a bad level are refused.
+same input gives the same bytes; a wuhb with the wrong tile, a README for another level or with TODO lines (unless
+--draft) and a bad level are refused.
 """
 import hashlib
 import importlib.util
@@ -122,6 +123,9 @@ with tempfile.TemporaryDirectory() as d:
     refused("diag wuhb as the release", lambda: rz.make(dg, "Exp9", False, out, root), "want 'Azahar Exp9'")
     refused("release wuhb as the diag", lambda: rz.make(rel, "Exp9", True, out, root), "want 'Azahar Exp9 diag'")
     refused("wuhb of another level", lambda: rz.make(rel, "Exp10", False, out, root), "tile")
+    open(readme, "w").write("Azahar (Citra) for Wii U - Exp9 (2027-01)\nSPEED\n  TODO Exp9\n")
+    refused("README with TODO lines", lambda: rz.make(rel, "Exp9", False, out, root), "TODO")
+    check("README with TODO lines, --draft", p(rz.make(rel, "Exp9", False, out, root, draft=True)), None)
     open(readme, "w").write("Azahar (Citra) for Wii U - Exp8 (2026-12)\n")
     refused("README of another level", lambda: rz.make(rel, "Exp9", False, out, root), "does not name Exp9")
     refused("bad level", lambda: rz.make(rel, "7", False, out, root), "want Exp<N>")
