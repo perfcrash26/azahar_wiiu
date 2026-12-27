@@ -23,4 +23,3 @@ This is an independent build. It is **not supported by** the Azahar project or i
 
 - **Do not report bugs in this build to Azahar**: not on its GitHub, forums or Discord. Problems here are most
   likely caused by this build, not by Azahar.
-- Report Wii U issues in this repository's [Issues](../../issues).
