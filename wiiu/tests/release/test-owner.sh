@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Unit test of the owner rules, in CMake (CMakeModules/WiiUOwner.cmake, as configure runs it) and in the scripts
 # (wiiu/tools/wiiu-owner.sh), on a temporary git repo with no global or system git config:
-# option (-DWIIU_OWNER / $WIIU_OWNER) > git config wiiu.owner > origin's GitHub owner (https and ssh URLs, lower-cased,
-# the upstream skipped, other hosts ignored) > the default; a bad name fails from every source.
+# option (-DWIIU_OWNER / $WIIU_OWNER) > git config wiiu.owner > the default "dev" (the origin remote plays no part);
+# a bad name fails from every source.
 # Needs bash, git and cmake. ctest runs it (wiiu/tests/host); by hand: wiiu/tests/release/test-owner.sh
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -25,24 +25,11 @@ both() {    # what want [cmake -D args]: CMake and the script (WIIU_OWNER from t
     check "cmake:  $what" "$(cm "$@")" "$want"
     check "script: $what" "$(scr)" "$want"
 }
-origin() { git -C "$T/repo" remote remove origin 2>/dev/null; [[ -z $1 ]] || git -C "$T/repo" remote add origin "$1"; }
-
 both "nothing set -> default" "dev default"
-origin https://github.com/azahar-emu/azahar.git
-both "origin = upstream azahar-emu (https) -> skipped, default" "dev default"
-origin git@github.com:Azahar-Emu/azahar.git
-both "origin = upstream (ssh, mixed case) -> skipped" "dev default"
-origin https://github.com/Fork_User-2/azahar
-both "origin https, no .git, lower-cased" "fork_user-2 origin"
-origin git@github.com:someone/azahar_wiiu.git
-both "origin ssh" "someone origin"
-origin https://gitlab.com/someone/azahar.git
-both "origin not on GitHub -> default" "dev default"
-origin https://github.com/some.one/azahar.git
-both "origin owner with a dot -> fails" "FAIL"
-origin git@github.com:someone/azahar_wiiu.git
+git -C "$T/repo" remote add origin https://github.com/someone/azahar.git
+both "an origin remote is ignored -> default" "dev default"
 git -C "$T/repo" config wiiu.owner cfg-owner_1
-both "git config beats origin" "cfg-owner_1 git config"
+both "git config wiiu.owner" "cfg-owner_1 git config"
 check "cmake:  -DWIIU_OWNER beats git config" "$(cm -DWIIU_OWNER=explicit)" "explicit option"
 check "script: WIIU_OWNER beats git config" "$(WIIU_OWNER=explicit scr)" "explicit option"
 check "cmake:  -DWIIU_OWNER= (empty) -> git config" "$(cm -DWIIU_OWNER=)" "cfg-owner_1 git config"

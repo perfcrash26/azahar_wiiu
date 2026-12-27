@@ -31,19 +31,23 @@ docker build -t azahar-wiiu wiiu
 docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake --build --preset wiiu"
 ```
 
-The result is `build-wiiu/azahar_wiiu.wuhb`. The release zip is made from it (Python 3; on a Mac in Docker):
+The result is `build-wiiu/azahar_wiiu.wuhb`. A release is built for the GitHub account that publishes it
+(`-DWIIU_OWNER=<login>`, below) and zipped offline with that login (Python 3; on a Mac in Docker):
 
 ```
-python3 wiiu/tools/release-zip.py build-wiiu/azahar_wiiu.wuhb Exp7            # -> Azahar-WiiU-Exp7.zip
-python3 wiiu/tools/release-zip.py build-wiiu-diag/azahar_wiiu.wuhb Exp7 --diag # -> Azahar-WiiU-Exp7-diag.zip
+python3 wiiu/tools/release-zip.py build-wiiu/azahar_wiiu.wuhb Exp7 --owner <login>            # Azahar-WiiU-Exp7.zip
+python3 wiiu/tools/release-zip.py build-wiiu-diag/azahar_wiiu.wuhb Exp7 --owner <login> --diag # ...-Exp7-diag.zip
 ```
 
-The zip holds one top folder of the same name with `wiiu/apps/perfcrash26_azahar/azahar.wuhb` (diag: `azdiag.wuhb`),
+The zip holds one top folder of the same name with `wiiu/apps/<login>_azahar/azahar.wuhb` (diag: `azdiag.wuhb`),
 `README.txt` (`wiiu/RELEASE-README-WiiU.txt`), `LICENSE.TXT` (`license.txt`), `THIRD-PARTY-NOTICES.txt` and
-`SHA256SUMS`. The script refuses a wuhb whose tile is not "Azahar Exp7" ("Azahar Exp7 diag") and a README whose first
+`SHA256SUMS`. The script refuses the owner `dev`, a wuhb built for another owner (the wuhb records its owner in
+`wiiu-owner.txt` in its content), a wuhb whose tile is not "Azahar Exp7" ("Azahar Exp7 diag") and a README whose first
 line names another level or that still has `TODO` lines (`--draft` packs it anyway, for test zips), and checks the
-result with `wiiu/tools/zip-layout.py` (unit test: `wiiu/tests/release/test-zip-layout.py`). It only packs. The earlier
-builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
+result with `wiiu/tools/zip-layout.py`. Publishing is a separate step, run in the publishing container with that
+account's token: `wiiu/tools/release-publish.sh <zip> <login>/<repo> <tag>` reads the token's login and refuses a zip,
+wuhb or repo that is not the login's (`release-zip.py --check-publish`). Unit tests, offline with fake logins:
+`wiiu/tests/release/test-zip-layout.py`. The earlier builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
 
 - **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
   with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
@@ -82,15 +86,13 @@ For test builds, package `build-wiiu-diag/src/azahar_wiiu/azahar_wiiu.rpx` with 
 | `sd:/wiiu/perfcrash26/azahar/states/` | save states used by battery runs |
 | `sd:/wiiu/perfcrash26/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
 
-The paths above are this repo's (owner `perfcrash26`). The owner is a build setting (`CMakeModules/WiiUOwner.cmake`,
-printed at configure): `-DWIIU_OWNER=<name>`, else `git config wiiu.owner <name>` (set to `perfcrash26` in this
-repo), else a fork's GitHub owner taken from its `origin` URL automatically (upstream `azahar-emu` skipped), else
-`dev` for plain local builds; `[a-z0-9_-]` only. The tile then goes to `wiiu/apps/<owner>_azahar/`, the data to
-`wiiu/<owner>/azahar/`. The release zip and the battery tools apply the same rules (`wiiu/tools/wiiu-owner.sh`;
-`WIIU_OWNER=` overrides); `release-zip.py` refuses `dev`. Paths in `game=`, `loadstate=`, `statefile=` and `game.txt`
-are relative to the SD root (`wiiu/perfcrash26/azahar/games/...`). Since Exp7 only these folders are used; on a card
-set up for Exp6 or older, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
-`sd:/wiiu/apps/azahar/`.
+The paths above are this repo's release owner, `perfcrash26`. Local builds are `dev` (`wiiu/apps/dev_azahar/`,
+`wiiu/dev/azahar/`) unless you set `git config wiiu.owner <name>` (set to `perfcrash26` in this repo) or
+`-DWIIU_OWNER=<name>` (`[a-z0-9_-]`; printed at configure; `CMakeModules/WiiUOwner.cmake`); release zips carry the
+publishing GitHub account's name. The battery tools use the same rules (`wiiu/tools/wiiu-owner.sh`, `WIIU_OWNER=`).
+Paths in `game=`, `loadstate=`, `statefile=` and `game.txt` are relative to the SD root
+(`wiiu/perfcrash26/azahar/games/...`). Since Exp7 only these folders are used; on a card set up for Exp6 or older,
+move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete `sd:/wiiu/apps/azahar/`.
 
 **Which game starts** (outside a battery run), in this order:
 1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.

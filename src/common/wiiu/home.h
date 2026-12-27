@@ -6,9 +6,8 @@
 
 // Where the app's files are on the SD card: the one place that names them. Release zips follow one layout for all of
 // the owner's Wii U builds: the tile in wiiu/apps/<owner>_<app>/, the data in wiiu/<owner>/<app>/. The owner comes from
-// the build (AZAHAR_WIIU_OWNER: -DWIIU_OWNER, else git config wiiu.owner, else origin's GitHub owner, else "dev";
-// CMakeModules/WiiUOwner.cmake); the release zip script and the test harness use the same rules (wiiu/tools/wiiu-owner.sh)
-// and read the app name here.
+// the build (AZAHAR_WIIU_OWNER: -DWIIU_OWNER, else git config wiiu.owner, else "dev"; CMakeModules/WiiUOwner.cmake;
+// a release: the publishing GitHub account). The scripts read the app name here.
 #ifndef AZAHAR_WIIU_OWNER
 #error "AZAHAR_WIIU_OWNER is set by CMake (CMakeModules/WiiUOwner.cmake)"
 #endif

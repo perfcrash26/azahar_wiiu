@@ -98,5 +98,9 @@ if (NOT app_name)
     endif()
 endif()
 message(STATUS "Wii U tile: ${app_name}")
-wut_create_wuhb(azahar_wiiu NAME "${app_name}" SHORTNAME "${app_name}" AUTHOR "Azahar Emulator Project"
+# The owner the app was built for (CMakeModules/WiiUOwner.cmake), readable in the wuhb: its content is stored as is,
+# so wiiu/tools/release-zip.py checks this line against the publishing account (the app does not read it)
+set(wuhb_content "${CMAKE_BINARY_DIR}/wuhb-content")
+file(CONFIGURE OUTPUT "${wuhb_content}/wiiu-owner.txt" CONTENT "AZAHAR_WIIU_OWNER=${WIIU_OWNER_RESOLVED}\n")
+wut_create_wuhb(azahar_wiiu NAME "${app_name}" SHORTNAME "${app_name}" AUTHOR "Azahar Emulator Project" CONTENT "${wuhb_content}"
                 ICON "${PROJECT_SOURCE_DIR}/wiiu/azahar-icon-128.png" OUTPUT "${CMAKE_BINARY_DIR}/azahar_wiiu.wuhb")

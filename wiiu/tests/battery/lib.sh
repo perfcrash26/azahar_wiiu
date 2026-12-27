@@ -7,7 +7,7 @@ REPO_ROOT=$(cd "$BAT_HOME/../../.." && pwd)
 
 # The SD folders: the tile folder (SD_APPS) and the data folder (SD_DATA), relative to the SD root (the release zip
 # layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/). The owner by the build's rules (wiiu/tools/wiiu-owner.sh:
-# $WIIU_OWNER, e.g. in local.env, else git config wiiu.owner, else origin's GitHub owner, else "dev"); the app name from
+# $WIIU_OWNER, e.g. in local.env, else git config wiiu.owner, else "dev"); the app name from
 # src/common/wiiu/home.h.
 sd_dirs() {   # called by load_env, after local.env
     AZ_OWNER=$(WIIU_OWNER=${WIIU_OWNER:-} bash "$REPO_ROOT/wiiu/tools/wiiu-owner.sh") || exit 1
