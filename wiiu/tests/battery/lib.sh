@@ -6,11 +6,11 @@ BAT_CFG_OWNER=perfcrash26   # the owner whose data folder the batteries' game= /
 REPO_ROOT=$(cd "$BAT_HOME/../../.." && pwd)
 
 # The SD folders: the tile folder (SD_APPS) and the data folder (SD_DATA), relative to the SD root (the release zip
-# layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/). The owner by the build's rules (wiiu/tools/wiiu-owner.sh:
-# $WIIU_OWNER, e.g. in local.env, else git config wiiu.owner, else "dev"); the app name from
+# layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/). The owner by the build's rules (wiiu/tools/gh-owner.sh:
+# $GH_OWNER, e.g. in local.env, else git config gh.owner, else "githubdev"); the app name from
 # src/common/wiiu/home.h.
 sd_dirs() {   # called by load_env, after local.env
-    AZ_OWNER=$(WIIU_OWNER=${WIIU_OWNER:-} bash "$REPO_ROOT/wiiu/tools/wiiu-owner.sh") || exit 1
+    AZ_OWNER=$(GH_OWNER=${GH_OWNER:-} bash "$REPO_ROOT/wiiu/tools/gh-owner.sh") || exit 1
     AZ_APP=$(sed -n 's/^#define AZAHAR_WIIU_APP "\(.*\)"$/\1/p' "$REPO_ROOT/src/common/wiiu/home.h")
     [[ -n $AZ_APP ]] || { echo "!! no AZAHAR_WIIU_APP in src/common/wiiu/home.h" >&2; exit 1; }
     SD_APPS=wiiu/apps/${AZ_OWNER}_$AZ_APP SD_DATA=wiiu/$AZ_OWNER/$AZ_APP

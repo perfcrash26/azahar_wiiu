@@ -5,11 +5,12 @@ game (or loads a save state), plays an input script, logs `HASH` lines at chosen
 The same `.cfg` runs on the console (from a staged kit) and in headless Cemu (Docker). No game data is in the repo:
 game images and save states come from directories named in `local.env`.
 
-SD folders (the release zip layout): kits and `cemu.sh` put the tile in `sd:/wiiu/apps/perfcrash26_azahar/`; the app's
-data folder is `sd:/wiiu/perfcrash26/azahar/` (`game=` and `loadstate=` paths start with `wiiu/perfcrash26/azahar/`).
-The owner follows the build's rules (`wiiu/tools/wiiu-owner.sh`, `WIIU_OWNER` in `local.env`; see BUILDING-WiiU.md);
-for another owner the batteries' paths are moved to its folder. Kit wuhb names differ from each other and from the
-release's `azahar.wuhb` in their first 6 characters (FAT short names).
+SD folders (the release zip layout): kits and `cemu.sh` put the tile in `sd:/wiiu/apps/<owner>_azahar/`; the app's
+data folder is `sd:/wiiu/<owner>/azahar/`. `<owner>` follows the build's rules (`wiiu/tools/gh-owner.sh`: GH_OWNER,
+e.g. in `local.env`, else `git config gh.owner`, else `githubdev`; see BUILDING-WiiU.md) and must match the build's.
+The batteries' `game=` and `loadstate=` paths name `wiiu/perfcrash26/azahar/`; for another owner they are moved to
+its folder. Kit wuhb names differ from each other and from the release's `azahar.wuhb` in their first 6 characters
+(FAT short names).
 
 | File | Does |
 |---|---|
@@ -43,7 +44,7 @@ Results land in `$RESULTS_DIR/<tag>/`: `summary.txt` (one line per run), `app-ou
 (`NN-<name>/`, Cemu's `app-output.txt`, `cemu-log.txt`, `summary.txt`, screenshot), `attempts/` for retried launches,
 `harness.log`. `DUMPS=1` also copies each run's frame dumps.
 
-On the console, each run keeps its log in its folder `sd:/wiiu/perfcrash26/azahar/battery/<id>/<run>/`; copy the battery folder off
+On the console, each run keeps its log in its folder `sd:/wiiu/<owner>/azahar/battery/<id>/<run>/`; copy the battery folder off
 the card and give it to `compare.sh` as is (it reads every `azahar_log.txt` / `log.txt` under it, in path order).
 
 ## Reading the lines

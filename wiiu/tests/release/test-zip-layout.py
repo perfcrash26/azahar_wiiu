@@ -8,10 +8,10 @@ a file outside the two folders, the Exp6-and-older folders, no .wuhb, a big top-
 short / wrong / naming a file that is not there).
 release-zip: a release and a diag zip from a stand-in wuhb pass the check and hold exactly the expected files; the
 same input gives the same bytes; a wuhb with the wrong tile, a README for another level or with TODO lines (unless
---draft) and a bad level are refused. The owner is the publishing login: missing, "dev", a bad name and a wuhb built
-for another owner (or recording none) are refused; a fork's login names its folders. --check-publish (the publish
-step's checks, with fake logins; nothing talks to GitHub): the login's own zip to the login's repo passes; no login,
-"dev", another account's zip or wuhb, and another owner's repo fail.
+--draft) and a bad level are refused. The owner is the publishing login: missing, "githubdev", a bad name and a wuhb
+built for another owner (or recording none) are refused; a fork's login names its folders. --check-publish (the
+publish step's checks, with fake logins; nothing talks to GitHub): the login's own zip to the login's repo passes; no
+login, "githubdev", another account's zip or wuhb, and another owner's repo fail.
 """
 import hashlib
 import importlib.util
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory() as d:
     ghost = dict(GOOD, SHA256SUMS=sums(dict(GOOD, **{"gone.txt": b"g"})))
     check("listed file missing", p(make(d, ghost, with_sums=False)), "not in the zip")
     # release-zip.py on a stand-in source tree (home.h, the texts) and stand-in wuhbs that record their owner as the
-    # Wii U build does (wiiu-owner.txt in the content); logins are fake, nothing talks to GitHub
+    # Wii U build does (gh-owner.txt in the content); logins are fake, nothing talks to GitHub
     root = os.path.join(d, "repo")
     real = os.path.join(HERE, "..", "..", "..")
     os.makedirs(os.path.join(root, "src", "common", "wiiu"))
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as d:
 
     def wuhb(name, tile, owner):
         path = os.path.join(d, name)
-        marker = b"AZAHAR_WIIU_OWNER=%s\n" % owner.encode() if owner is not None else b""
+        marker = b"AZAHAR_GH_OWNER=%s\n" % owner.encode() if owner is not None else b""
         open(path, "wb").write(b"WUHB\0name=" + tile.encode() + b"\0rpx\0" + marker)
         return path
 
@@ -136,9 +136,9 @@ with tempfile.TemporaryDirectory() as d:
     refused("release wuhb as the diag", lambda: mk(rel, diag=True), "want 'Azahar Exp9 diag'")
     refused("wuhb of another level", lambda: mk(rel, level="Exp10"), "tile")
     refused("bad level", lambda: mk(rel, level="7"), "want Exp<N>")
-    # the owner: the publishing login, never "dev", and the one the wuhb was built for
+    # the owner: the publishing login, never "githubdev", and the one the wuhb was built for
     refused("no owner", lambda: mk(rel, owner=""), "no login")
-    refused("owner dev", lambda: mk(wuhb("dev.wuhb", "Azahar Exp9", "dev"), owner="dev"), "default")
+    refused("owner githubdev", lambda: mk(wuhb("dev.wuhb", "Azahar Exp9", "githubdev"), owner="githubdev"), "default")
     refused("owner with a dot", lambda: mk(rel, owner="some.one"), "lower-case letters")
     refused("wuhb built for another owner", lambda: mk(rel, owner="someone"), "built for ['perfcrash26'], not for someone")
     refused("wuhb with no recorded owner", lambda: mk(wuhb("none.wuhb", "Azahar Exp9", None)), "no recorded owner")
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as d:
     check("publish: perfcrash26 to perfcrash26/azahar_wiiu", pp(z, "perfcrash26", "perfcrash26/azahar_wiiu"), None)
     check("publish: login case is ignored", pp(z, "PerfCrash26", "PerfCrash26/azahar_wiiu"), None)
     check("publish: no login", pp(z, "", "perfcrash26/azahar_wiiu"), "no login")
-    check("publish: login dev", pp(z, "dev", "dev/azahar_wiiu"), "default")
+    check("publish: login githubdev", pp(z, "githubdev", "githubdev/azahar_wiiu"), "default")
     check("publish: another account's zip", pp(z, "someone", "someone/azahar_wiiu"), "outside")
     check("publish: another account's zip (wuhb)", pp(z, "someone", "someone/azahar_wiiu"), "not for someone")
     check("publish: to another owner's repo", pp(z, "perfcrash26", "azahar-emu/azahar"), "not one of perfcrash26's")

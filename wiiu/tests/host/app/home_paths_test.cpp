@@ -16,7 +16,7 @@
 #endif
 
 TEST_CASE("home: the owner's folders", "[app][paths]") {
-    CHECK(std::string(AZAHAR_WIIU_OWNER) == OWNER);
+    CHECK(std::string(AZAHAR_GH_OWNER) == OWNER);
     CHECK(std::string(AZAHAR_WIIU_DATA_REL) == "wiiu/" OWNER "/azahar/");
     CHECK(std::string(AZAHAR_WIIU_APPS_REL) == "wiiu/apps/" OWNER "_azahar/");
     CHECK(std::string(AZAHAR_WIIU_HOME) == "fs:/vol/external01/wiiu/" OWNER "/azahar/");

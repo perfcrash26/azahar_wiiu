@@ -6,7 +6,7 @@
 # From the repo root:
 #   git submodule update --init --recursive
 #   docker build -t azahar-wiiu wiiu
-#   docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake --build --preset wiiu"
+#   docker run --rm -e GH_OWNER -v "$PWD":/src azahar-wiiu sh -c 'cmake --preset wiiu -DGH_OWNER=$GH_OWNER && cmake --build --preset wiiu'
 # devkitPPC image of 2026-10-16 (GCC 16.2, wut 1.9.1), the toolchain Exp1 to Exp3 were built with
 FROM devkitpro/devkitppc@sha256:d50f8a886f2ce1d3c22685a774afb0845379876b47d9b41a9b729f4f63a54813
 

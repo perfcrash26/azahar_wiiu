@@ -44,6 +44,9 @@ Requires a Wii U running the Aroma homebrew environment.
 (games, sysdata, settings, states, shader cache) to `sd:/wiiu/perfcrash26/azahar/`, then delete
 `sd:/wiiu/apps/azahar/` (the old tile).
 
+The folder names carry the publishing GitHub account (`perfcrash26` for this repository's releases). Local builds
+use `githubdev` unless GH_OWNER or `git config gh.owner` is set ([BUILDING-WiiU.md](BUILDING-WiiU.md)).
+
 The first time a game shows a new effect, its pixel shader is compiled on the console in the background; a simpler
 stand-in draws meanwhile, so the first minutes of a new game can stutter. Compiled shaders are kept on the SD card.
 

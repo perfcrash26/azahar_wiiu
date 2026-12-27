@@ -5,18 +5,18 @@
 #pragma once
 
 // Where the app's files are on the SD card: the one place that names them. Release zips follow one layout for all of
-// the owner's Wii U builds: the tile in wiiu/apps/<owner>_<app>/, the data in wiiu/<owner>/<app>/. The owner comes from
-// the build (AZAHAR_WIIU_OWNER: -DWIIU_OWNER, else git config wiiu.owner, else "dev"; CMakeModules/WiiUOwner.cmake;
-// a release: the publishing GitHub account). The scripts read the app name here.
-#ifndef AZAHAR_WIIU_OWNER
-#error "AZAHAR_WIIU_OWNER is set by CMake (CMakeModules/WiiUOwner.cmake)"
+// the owner's Wii U builds: the tile in wiiu/apps/<owner>_<app>/, the data in wiiu/<owner>/<app>/. The owner comes
+// from the build (AZAHAR_GH_OWNER: -DGH_OWNER, else git config gh.owner, else "githubdev";
+// CMakeModules/GhOwner.cmake; a release: the publishing GitHub account). The scripts read the app name here.
+#ifndef AZAHAR_GH_OWNER
+#error "AZAHAR_GH_OWNER is set by CMake (CMakeModules/GhOwner.cmake)"
 #endif
 #define AZAHAR_WIIU_APP "azahar"
 
 /// The data folder relative to the SD root: "wiiu/<owner>/azahar/"
-#define AZAHAR_WIIU_DATA_REL "wiiu/" AZAHAR_WIIU_OWNER "/" AZAHAR_WIIU_APP "/"
+#define AZAHAR_WIIU_DATA_REL "wiiu/" AZAHAR_GH_OWNER "/" AZAHAR_WIIU_APP "/"
 /// The tile folder relative to the SD root: "wiiu/apps/<owner>_azahar/"
-#define AZAHAR_WIIU_APPS_REL "wiiu/apps/" AZAHAR_WIIU_OWNER "_" AZAHAR_WIIU_APP "/"
+#define AZAHAR_WIIU_APPS_REL "wiiu/apps/" AZAHAR_GH_OWNER "_" AZAHAR_WIIU_APP "/"
 /// The data folder as Cafe OS's file functions open it, and as the user sees it (on-screen messages)
 #define AZAHAR_WIIU_HOME "fs:/vol/external01/" AZAHAR_WIIU_DATA_REL
 #define AZAHAR_WIIU_HOME_SD "sd:/" AZAHAR_WIIU_DATA_REL

@@ -6,9 +6,9 @@ Offline: it never talks to GitHub (wiiu/tools/release-publish.sh does, after --c
         e.g. release-zip.py build-wiiu/azahar_wiiu.wuhb Exp7 --owner perfcrash26
     release-zip.py --check-publish <zip> <login> <owner>/<repo>
 
-The owner of a release is the GitHub account that publishes it (<login>, lower-cased, [a-z0-9_-], never "dev"). The
-app must be built for it (-DWIIU_OWNER=<login>): the wuhb records the owner it was built for (wiiu-owner.txt in its
-content, "AZAHAR_WIIU_OWNER=<owner>"), and a wuhb built for anyone else is refused.
+The owner of a release is the GitHub account that publishes it (<login>, lower-cased, [a-z0-9_-], never
+"githubdev"). The app must be built for it (GH_OWNER=<login>): the wuhb records the owner it was built for
+(gh-owner.txt in its content, "AZAHAR_GH_OWNER=<owner>"), and a wuhb built for anyone else is refused.
 
 Writes <out dir>/Azahar-WiiU-<level>.zip (default out dir: the current one) holding one top folder of the same name:
   wiiu/apps/<login>_azahar/azahar.wuhb   the app (tile "Azahar <level>"); --diag: Azahar-WiiU-<level>-diag.zip with
@@ -21,8 +21,9 @@ Writes <out dir>/Azahar-WiiU-<level>.zip (default out dir: the current one) hold
 No data folder (wiiu/<login>/azahar/): games and system files come from the user. The app name comes from
 src/common/wiiu/home.h. Same files = same zip bytes (sorted, one fixed date). The zip is checked with zip-layout.py.
 
---check-publish: the zip may be published by <login> to <owner>/<repo>: the login is a valid name and not "dev", the
-repo's owner is the login, the zip has the layout for the login and its wuhb was built for the login. Exit 1 otherwise.
+--check-publish: the zip may be published by <login> to <owner>/<repo>: the login is a valid name and not
+"githubdev", the repo's owner is the login, the zip has the layout for the login and its wuhb was built for the login.
+Exit 1 otherwise.
 Run it anywhere with Python 3 (on a Mac host: in Docker, e.g. python:3.12-slim with the repo mounted).
 """
 import hashlib
@@ -37,8 +38,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 DATE = (1980, 1, 1, 0, 0, 0)   # the earliest date a zip holds: no build time in the archive
 WUHB = {False: "azahar.wuhb", True: "azdiag.wuhb"}   # distinct in the first 6 characters (FAT short names)
-DEFAULT_OWNER = "dev"   # ordinary builds (CMakeModules/WiiUOwner.cmake); never a release
-MARKER = re.compile(rb"AZAHAR_WIIU_OWNER=([^\r\n\0]*)\r?\n")
+DEFAULT_OWNER = "githubdev"   # ordinary builds (CMakeModules/GhOwner.cmake); never a release
+MARKER = re.compile(rb"AZAHAR_GH_OWNER=([^\r\n\0]*)\r?\n")
 
 
 def app_name(root=ROOT):
@@ -62,7 +63,7 @@ def login_problems(login):
 def wuhb_owner_problems(data, login, what):
     owners = sorted(set(m.decode("utf-8", "replace") for m in MARKER.findall(data)))
     if owners != [login]:
-        return ["%s: built for %s, not for %s (build it with -DWIIU_OWNER=%s)" % (
+        return ["%s: built for %s, not for %s (build it with -DGH_OWNER=%s)" % (
             what, owners or "no recorded owner", login, login)]
     return []
 

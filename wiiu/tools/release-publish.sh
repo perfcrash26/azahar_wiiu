@@ -3,7 +3,7 @@
 # container, with the publishing account's token, and only on the maintainer's explicit go.
 #   GITHUB_TOKEN=... wiiu/tools/release-publish.sh <zip> <owner>/<repo> <tag> [title]
 # Steps: the token's login (gh api user, else GET https://api.github.com/user), lower-cased; then
-# release-zip.py --check-publish <zip> <login> <owner>/<repo> (a valid login, not "dev"; the repo is the login's; the
+# release-zip.py --check-publish <zip> <login> <owner>/<repo> (a valid login, not "githubdev"; the repo is the login's; the
 # zip's folders and its wuhb's recorded owner are the login): any failure stops here, before anything is sent.
 # Then: no release exists for <tag> yet; create it (body: the zip's README.txt; full release, latest) and upload the
 # zip. Needs bash, curl and python3. Its checks are unit-tested offline (wiiu/tests/release/test-zip-layout.py).
