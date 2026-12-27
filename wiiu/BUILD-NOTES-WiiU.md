@@ -2,6 +2,14 @@
 
 By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); known issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
+## Exp7 (not released yet)
+- SD card folders: the owner's release layout. The app is `sd:/wiiu/apps/perfcrash26_azahar/azahar.wuhb`, its data
+  folder `sd:/wiiu/perfcrash26/azahar/` (games, sysdata, settings, states, shader cache); `sd:/wiiu/azahar/` is no
+  longer read. When updating, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
+  `sd:/wiiu/apps/azahar/`.
+- Release download: `Azahar-WiiU-Exp7.zip`, one top folder holding the `wiiu` folder to copy to the SD root, the
+  release notes, licences and `SHA256SUMS`.
+
 ## Exp6 (2026-12)
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Monster Hunter Stories intro 33.4 fps (Exp5: 21.2), Pokemon
   Omega Ruby title 48.5 fps (45.2), New Super Mario Bros. 2 from boot 55.0 fps (45.8). Other games within ~2 %.

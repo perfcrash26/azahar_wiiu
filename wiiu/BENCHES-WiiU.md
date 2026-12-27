@@ -5,6 +5,10 @@ Speed measured on a Wii U with the build's automated battery (the app's `battery
 boot), plays a scripted input file, and is measured over the played frames; the figure is the emulated screen's
 frame rate, 60 fps = full speed (= 100%). Free-play figures are averages over a few minutes of play.
 
+To run a bench: `wiiu/tests/battery/kit.sh <battery> <diag build>` stages the tile for
+`sd:/wiiu/apps/perfcrash26_azahar/` and a `COPY.txt`; the games and save states its runs name go in
+`sd:/wiiu/perfcrash26/azahar/games/` and `states/` (since Exp7). Details: [the battery README](tests/battery/README.md).
+
 - Known problems per game: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)
 
 ## Exp6

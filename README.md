@@ -16,6 +16,10 @@ An experimental native Wii U build of Azahar (based on Citra), targeting gamepla
 
 You need your own 3DS games, dumped from cartridges you own; none are included.
 
+**Install:** download `Azahar-WiiU-Exp<N>.zip` from the release, unzip it and copy the `wiiu` folder inside its top
+folder to the root of the SD card; games go in `sd:/wiiu/perfcrash26/azahar/games/`. Details and moving from Exp6
+or older: [Installing](wiiu/README-WiiU.md#installing).
+
 
 ## Disclaimer
 

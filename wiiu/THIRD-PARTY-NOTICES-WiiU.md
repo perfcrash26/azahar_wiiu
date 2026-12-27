@@ -1,7 +1,8 @@
 # Azahar Wii U: third-party code and licences
 
 Azahar (and Citra, which it is based on) is free software under the GNU General Public License, version 2 or (at
-your option) any later version (`license.txt`). The Wii U app as a whole is distributed under the same terms.
+your option) any later version (`license.txt`; `LICENSE.TXT` in the release zip). The Wii U app as a whole is
+distributed under the same terms.
 
 The parts linked into the Wii U app (from the `externals/` folder unless noted):
 

@@ -33,14 +33,21 @@ See also:
 
 Requires a Wii U running the Aroma homebrew environment.
 
-1. Copy `azahar-exp6.wuhb` to `sd:/wiiu/apps/azahar/` (delete an older `azahar-exp*.wuhb`).
-2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/azahar/games/`.
-3. Launch **Azahar Exp6** from the Wii U Menu and pick a game.
+1. Unzip `Azahar-WiiU-Exp7.zip` and copy the `wiiu` folder from inside `Azahar-WiiU-Exp7/` to the root of the SD
+   card (merge it with the `wiiu` folder already there). The app goes to
+   `sd:/wiiu/apps/perfcrash26_azahar/azahar.wuhb`. The other files in the zip (release notes, licences, checksums)
+   are not needed on the card.
+2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/perfcrash26/azahar/games/`.
+3. Launch **Azahar Exp7** from the Wii U Menu and pick a game.
+
+**From Exp6 or older:** the folders moved and the old ones are no longer read. Move everything in `sd:/wiiu/azahar/`
+(games, sysdata, settings, states, shader cache) to `sd:/wiiu/perfcrash26/azahar/`, then delete
+`sd:/wiiu/apps/azahar/` (the old tile).
 
 The first time a game shows a new effect, its pixel shader is compiled on the console in the background; a simpler
 stand-in draws meanwhile, so the first minutes of a new game can stutter. Compiled shaders are kept on the SD card.
 
-Files under `sd:/wiiu/azahar/`:
+Files under `sd:/wiiu/perfcrash26/azahar/`:
 
 | Path | Contents |
 |---|---|

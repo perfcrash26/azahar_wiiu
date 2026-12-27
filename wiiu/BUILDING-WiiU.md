@@ -31,9 +31,19 @@ docker build -t azahar-wiiu wiiu
 docker run --rm -v "$PWD":/src azahar-wiiu sh -c "cmake --preset wiiu && cmake --build --preset wiiu"
 ```
 
-The result is `build-wiiu/azahar_wiiu.wuhb`. Install it as described in [Installing](README-WiiU.md#installing); a
-published build ships it with `license.txt`, `wiiu/THIRD-PARTY-NOTICES-WiiU.md` and `wiiu/RELEASE-README-WiiU.txt` (as
-`README.txt`); the earlier builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
+The result is `build-wiiu/azahar_wiiu.wuhb`. The release zip is made from it (Python 3; on a Mac in Docker):
+
+```
+python3 wiiu/tools/release-zip.py build-wiiu/azahar_wiiu.wuhb Exp7            # -> Azahar-WiiU-Exp7.zip
+python3 wiiu/tools/release-zip.py build-wiiu-diag/azahar_wiiu.wuhb Exp7 --diag # -> Azahar-WiiU-Exp7-diag.zip
+```
+
+The zip holds one top folder of the same name with `wiiu/apps/perfcrash26_azahar/azahar.wuhb` (diag: `azdiag.wuhb`),
+`README.txt` (`wiiu/RELEASE-README-WiiU.txt`), `LICENSE.TXT` (`license.txt`), `THIRD-PARTY-NOTICES.txt` and
+`SHA256SUMS`. The script refuses a wuhb whose tile is not "Azahar Exp7" ("Azahar Exp7 diag") and a README whose first
+line names another level or that still has `TODO` lines (`--draft` packs it anyway, for test zips), and checks the
+result with `wiiu/tools/zip-layout.py` (unit test: `wiiu/tests/release/test-zip-layout.py`). It only packs. The earlier
+builds' READMEs are `wiiu/RELEASE-README-WiiU-Exp*.txt`.
 
 - **The image** (`wiiu/Dockerfile`) is devkitPro's devkitPPC image, pinned to the version the Exp builds were made
   with (GCC 16.2, wut 1.9.1, `wuhbtool`, the wiiu-sdl2 portlib), plus cmake and ninja, and CafeGLSL's Wii U release
@@ -66,22 +76,26 @@ For test builds, package `build-wiiu-diag/src/azahar_wiiu/azahar_wiiu.rpx` with 
 
 | path | contents |
 |---|---|
-| `sd:/wiiu/apps/azahar/*.wuhb` | the app(s) |
-| `sd:/wiiu/azahar/` | user data: sysdata, saves, config, `log.txt` |
-| `sd:/wiiu/azahar/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
-| `sd:/wiiu/azahar/states/` | save states used by battery runs |
-| `sd:/wiiu/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
+| `sd:/wiiu/apps/perfcrash26_azahar/*.wuhb` | the app (`azahar.wuhb`), test kits |
+| `sd:/wiiu/perfcrash26/azahar/` | user data: sysdata, saves, config, `log.txt` |
+| `sd:/wiiu/perfcrash26/azahar/games/` | game images (`.cci`, `.cxi`, `.3ds`, `.3dsx`) |
+| `sd:/wiiu/perfcrash26/azahar/states/` | save states used by battery runs |
+| `sd:/wiiu/perfcrash26/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
 
-Since Exp3 the app uses only `sd:/wiiu/azahar/`; paths in `game=`, `loadstate=`, `statefile=` and `game.txt` start with `wiiu/azahar/...`. Cards set up for Exp1-Exp2.1 move by renaming `sd:/wiiu/citra/` to `sd:/wiiu/azahar/` and `sd:/wiiu/apps/citra/` to `sd:/wiiu/apps/azahar/`.
+The two folders are named once, in `src/common/wiiu/home.h` (owner `perfcrash26`, app `azahar`); the battery tools
+and the release zip read them from there. Paths in `game=`, `loadstate=`, `statefile=` and `game.txt` are relative to
+the SD root (`wiiu/perfcrash26/azahar/games/...`). Since Exp7 only these folders are used; on a card set up for Exp6
+or older, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
+`sd:/wiiu/apps/azahar/`.
 
 **Which game starts** (outside a battery run), in this order:
 1. `game.txt`: one line, an `fs:/` path or a path relative to the SD root.
-2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/azahar/`.
-3. Otherwise the game picker: the games in `sd:/wiiu/azahar/games/` on the TV and GamePad.
+2. Otherwise the first of `boot.3dsx` (content), then `boot.3dsx`, `boot.cci`, `boot.cxi` or `boot.3ds` in `sd:/wiiu/perfcrash26/azahar/`.
+3. Otherwise the game picker: the games in `sd:/wiiu/perfcrash26/azahar/games/` on the TV and GamePad.
    Up/Down (D-pad or left stick) chooses, L/R or Left/Right pages, A or + starts. The game
    picked last (`last_game.txt`) is selected at the next launch.
 
-**Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/azahar/` (or the WUHB content):
+**Settings:** a normal launch reads `settings.txt` from `sd:/wiiu/perfcrash26/azahar/` (or the WUHB content):
 the same `key=value` syntax as battery keys (below), one per line or `;`-separated; `#` starts a
 comment line. Every key has the console-proven default, so the file is only for changes, e.g.
 
@@ -95,11 +109,11 @@ The other files there hold content: `game.txt`, `last_game.txt`, `input.txt` (in
 
 A battery app runs a list of test runs unattended, one run per launch, and relaunches itself until the list is done. Then it returns to the Wii U Menu.
 
-**battery.cfg** (in the WUHB content, or in `sd:/wiiu/azahar/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
+**battery.cfg** (in the WUHB content, or in `sd:/wiiu/perfcrash26/azahar/`) holds `key=value` lines that apply to every run, plus one `run=` line per run with `;`-separated keys:
 
     battery=mk7test
     deterministic=1
-    run=mk7-vst;game=wiiu/azahar/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/azahar/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
+    run=mk7-vst;game=wiiu/perfcrash26/azahar/games/mk7.cci;input=mk7-play.txt;frames=2300;seconds=600;loadstate=wiiu/perfcrash26/azahar/states/mk7-1900.state;ffwd=1901;hash=1902,2300;vsthreads=2
 
 `src/azahar_wiiu/battery/battery.h` documents the format and the state files. The harness in `wiiu/tests/battery/` (see its README) holds the batteries and input scripts, stages console kits (`kit.sh`), runs a battery in headless Cemu (`cemu.sh`, `ab.sh`) and compares HASH lines and times (`compare.sh`); `.github/workflows/wiiu.yml` runs the host tests and the build in CI.
 
@@ -115,7 +129,7 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | renderer | `renderer` (`gx2` default, or `software`), `gx2present`, `hwvs` and `hwlit`, `vtxdirect`, `gx2async` (default 0 in batteries, 1 in play), `shadercache`, `frameskip=N`, `sdl` |
 | GX2 per-draw work | `lutcache`, `lutsame`, `statecache`, `pipememo`, `vtxinplace`, `unidelta`, `unireuse` (all default 1) |
 | vertex fetch | `vtxalign` (default 1: arrays with an unaligned stride or attribute offset get a repacked copy; Latte fetches at 4-byte aligned offsets only), `vtxwordfetch` (default 1: an unaligned byte attribute inside one aligned word is fetched as 8_8_8_8 from that word instead, so the array needs no repack and stays in place; NSMB2's u2@38, +25 % on console; 0: repack as before; counts in the diag build's `VTXWF` lines) |
-| GPU vertex shaders | `intattr` and `hwaddr` (default 1: deep-stack programs on GX2), `flatjmp` (default 0: 1 miscompiles NSMB2's skinned lighting on the console), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/azahar/glsl/`), `glslvar` |
+| GPU vertex shaders | `intattr` and `hwaddr` (default 1: deep-stack programs on GX2), `flatjmp` (default 0: 1 miscompiles NSMB2's skinned lighting on the console), `hwmul` (default 0: plain multiplies), `mulsel` (default 1: one-select NaN-safe multiply); A/B and debug: `offreg`, `glsldump` (writes and overrides GLSL in `sd:/wiiu/perfcrash26/azahar/glsl/`), `glslvar` |
 | geometry shaders | `gsgpu` (default 1; 0: all geometry-shader draws on the CPU as before; 1: point-mode geometry-shader draws with a straight-line GS run on the GPU, VS and GS in one shader drawn instanced, one instance per point; the rest stays on the CPU, reasons in the diag build's `HWVS gs` and `VSPATH` lines); `gsgpuskip` (test only, with `gsgpu=1`: covered GS draws are routed and counted but not drawn, a negative control for hash checks) |
 | `gx2dbg=<mask>` | debug and A/B bits (see `core/util.h`, `core/rasterizer.h`, `vertex/hw_vertex.cpp`); e.g. `33554432` (0x2000000) turns the bind cache off |
 | CPU and cores | `jit` (default 1), `jitdiag` (JIT bisect modes), `jitvldst`, `jitvcdp`, `jitvmov`, `jitvfast` (VFP in the JIT, default 1), `jitvcmp` (native VCMP, default 1), `jitvmla` (native VMLA with a zero operand, default 1), `jitvcvt` (native int<->float VCVT, default 1), `tier2`, `t2opt`, `vsthreads` (default 2), `vstgpucore`, `fastvs` (default 1), `gputhread`, `gx2core2` (default 1), `predictirq` (default 1), `predzero` (dcbz the predictor's list copies, default 1), `strzero` (dcbz the uniform and index streams, default 1), `pipedirty` (pipeline memo dirty flag, default 1), `jitldm` (one page check per LDM/STM/VLDM/VSTM, default 1), `jitcold` (memory slow paths out of line, default 1), `jitldcount` (JITLDST counts of single loads/stores by base, default 0), `jitdump=<hex pc>,...` (JITDUMP of regions covering them), `flushskip` (default 1), `vrammap` (default 1: the GPU write map covers VRAM, so CPU reads of VRAM wait once per page; ALBW about 2x), `markexact` (default 1: write-map marks are two byte spans per FCRAM page, and display transfers mark their exact size; SM3DL +26 %), `markwords` (default 1: write-map marks set 32 pages per atomic and skip what is already set) |
@@ -132,11 +146,11 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | output | `tv_both`, `noaudio` |
 | menu | `splash` (default 1: logo, version, Exp level and the experimental-build warning for 3 s before the picker; A skips), `gametitles` (default 1: SMDH titles next to the file names in the picker, cached in `titles.txt`), `loadscreen` (default 1: game name and loading stage after a game is picked, the load result if it fails) |
 
-`sd:/wiiu/azahar/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
+`sd:/wiiu/perfcrash26/azahar/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
 
 ## Log lines
 
-Everything logged goes to `sd:/wiiu/azahar/log.txt` and, as UDP broadcast on port 4405, to any UDP log listener on the network, with each line tagged `[azahar]`. The lines worth reading:
+Everything logged goes to `sd:/wiiu/perfcrash26/azahar/log.txt` and, as UDP broadcast on port 4405, to any UDP log listener on the network, with each line tagged `[azahar]`. The lines worth reading:
 
 | line | meaning |
 |---|---|

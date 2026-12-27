@@ -101,7 +101,7 @@ pd2) or with an earlier console result of the same battery, not with Cemu.
 
 | Job | When | Does |
 |---|---|---|
-| `host-tests` | push / PR | `wiiu/tests/host/run-docker.sh`: ctest, native and big-endian |
+| `host-tests` | push / PR | `wiiu/tests/host/run-docker.sh`: ctest, native and big-endian; `wiiu/tests/release/test-zip-layout.py` |
 | `wiiu-build` | push / PR | `wiiu` and `wiiu-diag` presets in the `wiiu/Dockerfile` image; rpx + wuhb as artifacts |
 | `per-commit` | by hand (`job=per-commit`, `base=<sha>`) | builds every commit in `base..HEAD` (restacked branches) |
 | `cemu-smoke` | by hand (`job=cemu-smoke`) | self-hosted runner labelled `azahar-cemu`: `cemu.sh smoke` on the diag artifact, then `compare.sh` against `reference/ref-summary.txt`. Its env file lives outside the checkout: `$HOME/azahar-battery.env` or the repository variable `AZ_BATTERY_ENV` |
