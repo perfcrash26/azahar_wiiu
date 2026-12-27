@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The release zip of a built Azahar Wii U app (the owner's release layout). Packs only: it publishes nothing.
 
-    release-zip.py <app.wuhb> <level> [--diag] [--draft] [-o <out dir>]   e.g. build-wiiu/azahar_wiiu.wuhb Exp7
+    release-zip.py <app.wuhb> <level> [--diag] [--draft] [--owner <name>] [-o <out dir>]
+    e.g. release-zip.py build-wiiu/azahar_wiiu.wuhb Exp7
 
 Writes <out dir>/Azahar-WiiU-<level>.zip (default out dir: the current one) holding one top folder of the same name:
   wiiu/apps/<owner>_azahar/azahar.wuhb   the app (tile "Azahar <level>"); --diag: Azahar-WiiU-<level>-diag.zip with
@@ -11,8 +12,10 @@ Writes <out dir>/Azahar-WiiU-<level>.zip (default out dir: the current one) hold
   LICENSE.TXT                            license.txt
   THIRD-PARTY-NOTICES.txt                wiiu/THIRD-PARTY-NOTICES-WiiU.md
   SHA256SUMS                             every other file, by its path under the top folder
-No data folder (wiiu/<owner>/azahar/): games and system files come from the user. The owner and app names come from
-src/common/wiiu/home.h. Same files = same zip bytes (sorted, one fixed date). The zip is checked with zip-layout.py.
+No data folder (wiiu/<owner>/azahar/): games and system files come from the user. The owner: --owner, else
+$WIIU_OWNER, else git config wiiu.owner, else origin's GitHub owner (wiiu/tools/wiiu-owner.sh, the build's rules; the
+default "dev" is refused); it must be the one the app was built with. The app name comes from src/common/wiiu/home.h.
+Same files = same zip bytes (sorted, one fixed date). The zip is checked with zip-layout.py.
 Run it anywhere with Python 3 (on a Mac host: in Docker, e.g. python:3.12-slim with the repo mounted).
 """
 import hashlib
@@ -20,6 +23,7 @@ import importlib.util
 import io
 import os
 import re
+import subprocess
 import sys
 import zipfile
 
@@ -29,12 +33,24 @@ DATE = (1980, 1, 1, 0, 0, 0)   # the earliest date a zip holds: no build time in
 WUHB = {False: "azahar.wuhb", True: "azdiag.wuhb"}   # distinct in the first 6 characters (FAT short names)
 
 
-def home_names(root=ROOT):
+def home_names(root=ROOT, owner=None):
+    """(owner, app): the owner by the build's rules (wiiu/tools/wiiu-owner.sh: the given one or $WIIU_OWNER, else
+    git config wiiu.owner of <root>, else origin's GitHub owner), the app name from src/common/wiiu/home.h. The
+    default owner ("dev", plain local builds) is refused: a release needs a real owner."""
     text = open(os.path.join(root, "src", "common", "wiiu", "home.h")).read()
-    names = {k: re.search(r'^#define AZAHAR_WIIU_%s "([^"]+)"$' % k, text, re.M) for k in ("OWNER", "APP")}
-    if not all(names.values()):
-        raise SystemExit("no AZAHAR_WIIU_OWNER / AZAHAR_WIIU_APP in src/common/wiiu/home.h")
-    return names["OWNER"].group(1), names["APP"].group(1)
+    app = re.search(r'^#define AZAHAR_WIIU_APP "([^"]+)"$', text, re.M)
+    if not app:
+        raise SystemExit("no AZAHAR_WIIU_APP in src/common/wiiu/home.h")
+    env = dict(os.environ, WIIU_OWNER=owner or os.environ.get("WIIU_OWNER", ""))
+    run = subprocess.run(["bash", os.path.join(root, "wiiu", "tools", "wiiu-owner.sh"), "--source", root], env=env,
+                         stdout=subprocess.PIPE, universal_newlines=True)
+    if run.returncode != 0:
+        raise SystemExit("no valid owner (wiiu/tools/wiiu-owner.sh)")
+    name, source = run.stdout.strip().split(None, 1)
+    if source == "default":
+        raise SystemExit("owner %r is the default: a release needs a real owner (--owner, WIIU_OWNER or "
+                         "git config wiiu.owner, as the app was built with)" % name)
+    return name, app.group(1)
 
 
 def layout():
@@ -44,9 +60,9 @@ def layout():
     return mod
 
 
-def files_for(wuhb, level, diag, root=ROOT, draft=False):
+def files_for(wuhb, level, diag, root=ROOT, draft=False, owner=None):
     """{path under the top folder: bytes}, SHA256SUMS included; raises SystemExit on a wrong input"""
-    owner, app = home_names(root)
+    owner, app = home_names(root, owner)
     tile = "Azahar %s%s" % (level, " diag" if diag else "")
     data = open(wuhb, "rb").read()
     tiles = set(re.findall(rb"Azahar Exp[0-9.]+(?: diag)?", data))
@@ -79,15 +95,15 @@ def zip_bytes(top, files):
     return buf.getvalue()
 
 
-def make(wuhb, level, diag=False, out_dir=".", root=ROOT, draft=False):
+def make(wuhb, level, diag=False, out_dir=".", root=ROOT, draft=False, owner=None):
     if not re.fullmatch(r"Exp[0-9]+(\.[0-9]+)?", level):
         raise SystemExit("level %r: want Exp<N>, e.g. Exp7" % level)
     top = "Azahar-WiiU-%s%s" % (level, "-diag" if diag else "")
     path = os.path.join(out_dir, top + ".zip")
     with open(path + ".tmp", "wb") as f:
-        f.write(zip_bytes(top, files_for(wuhb, level, diag, root, draft)))
+        f.write(zip_bytes(top, files_for(wuhb, level, diag, root, draft, owner)))
     os.replace(path + ".tmp", path)
-    owner, app = home_names(root)
+    owner, app = home_names(root, owner)
     problems = layout().problems(path, owner, app)
     if problems:
         raise SystemExit("\n".join("%s: %s" % (os.path.basename(path), p) for p in problems))
@@ -95,13 +111,15 @@ def make(wuhb, level, diag=False, out_dir=".", root=ROOT, draft=False):
 
 
 def main(argv):
-    args, diag, draft, out_dir = [], False, False, "."
+    args, diag, draft, out_dir, owner = [], False, False, ".", None
     it = iter(argv[1:])
     for a in it:
         if a == "--draft":
             draft = True
         elif a == "--diag":
             diag = True
+        elif a == "--owner":
+            owner = next(it, None)
         elif a == "-o":
             out_dir = next(it, ".")
         else:
@@ -109,7 +127,7 @@ def main(argv):
     if len(args) != 2:
         print(__doc__.strip().splitlines()[2].strip())
         return 2
-    path = make(args[0], args[1], diag, out_dir, draft=draft)
+    path = make(args[0], args[1], diag, out_dir, draft=draft, owner=owner)
     print("%s  %s (layout ok)" % (hashlib.sha256(open(path, "rb").read()).hexdigest(), path))
     return 0
 

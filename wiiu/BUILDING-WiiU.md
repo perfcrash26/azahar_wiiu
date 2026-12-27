@@ -82,10 +82,14 @@ For test builds, package `build-wiiu-diag/src/azahar_wiiu/azahar_wiiu.rpx` with 
 | `sd:/wiiu/perfcrash26/azahar/states/` | save states used by battery runs |
 | `sd:/wiiu/perfcrash26/azahar/battery/<id>/` | battery state (`next.txt`, `pending.txt`, `last.txt`) and per-run output: dumps, `profile.txt` |
 
-The two folders are named once, in `src/common/wiiu/home.h` (owner `perfcrash26`, app `azahar`); the battery tools
-and the release zip read them from there. Paths in `game=`, `loadstate=`, `statefile=` and `game.txt` are relative to
-the SD root (`wiiu/perfcrash26/azahar/games/...`). Since Exp7 only these folders are used; on a card set up for Exp6
-or older, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
+The paths above are this repo's (owner `perfcrash26`). The owner is a build setting (`CMakeModules/WiiUOwner.cmake`,
+printed at configure): `-DWIIU_OWNER=<name>`, else `git config wiiu.owner <name>` (set to `perfcrash26` in this
+repo), else a fork's GitHub owner taken from its `origin` URL automatically (upstream `azahar-emu` skipped), else
+`dev` for plain local builds; `[a-z0-9_-]` only. The tile then goes to `wiiu/apps/<owner>_azahar/`, the data to
+`wiiu/<owner>/azahar/`. The release zip and the battery tools apply the same rules (`wiiu/tools/wiiu-owner.sh`;
+`WIIU_OWNER=` overrides); `release-zip.py` refuses `dev`. Paths in `game=`, `loadstate=`, `statefile=` and `game.txt`
+are relative to the SD root (`wiiu/perfcrash26/azahar/games/...`). Since Exp7 only these folders are used; on a card
+set up for Exp6 or older, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
 `sd:/wiiu/apps/azahar/`.
 
 **Which game starts** (outside a battery run), in this order:

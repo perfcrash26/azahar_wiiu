@@ -5,9 +5,10 @@ game (or loads a save state), plays an input script, logs `HASH` lines at chosen
 The same `.cfg` runs on the console (from a staged kit) and in headless Cemu (Docker). No game data is in the repo:
 game images and save states come from directories named in `local.env`.
 
-SD folders (the release zip layout, named once in `src/common/wiiu/home.h`): kits and `cemu.sh` put the tile in
-`sd:/wiiu/apps/perfcrash26_azahar/`; the app's data folder is `sd:/wiiu/perfcrash26/azahar/` (`game=` and
-`loadstate=` paths start with `wiiu/perfcrash26/azahar/`). Kit wuhb names differ from each other and from the
+SD folders (the release zip layout): kits and `cemu.sh` put the tile in `sd:/wiiu/apps/perfcrash26_azahar/`; the app's
+data folder is `sd:/wiiu/perfcrash26/azahar/` (`game=` and `loadstate=` paths start with `wiiu/perfcrash26/azahar/`).
+The owner follows the build's rules (`wiiu/tools/wiiu-owner.sh`, `WIIU_OWNER` in `local.env`; see BUILDING-WiiU.md);
+for another owner the batteries' paths are moved to its folder. Kit wuhb names differ from each other and from the
 release's `azahar.wuhb` in their first 6 characters (FAT short names).
 
 | File | Does |

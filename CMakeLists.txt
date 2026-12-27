@@ -45,6 +45,8 @@ option(CITRA_WIIU_RELEASE "Wii U release build: logging and instrumentation comp
 if (CITRA_WIIU_RELEASE)
     add_compile_definitions(CITRA_WIIU_RELEASE=1)
 endif()
+# The owner's name in the Wii U SD folders: -DWIIU_OWNER, else git config wiiu.owner, else the default
+include(WiiUOwner)
 
 # Some submodules like to pick their own default build type if not specified.
 # Make sure we default to Release build type always, unless the generator has custom types.

@@ -191,3 +191,6 @@ if (BACKTRACE_LIBRARY AND ${CMAKE_SYSTEM_NAME} STREQUAL "Linux" AND CMAKE_CXX_CO
 endif()
 
 target_link_libraries(citra_common PUBLIC xxHash::xxhash)
+# The owner's name in the Wii U SD folders (common/wiiu/home.h; CMakeModules/WiiUOwner.cmake), for every target
+# that includes it
+target_compile_definitions(citra_common PUBLIC AZAHAR_WIIU_OWNER="${WIIU_OWNER_RESOLVED}")

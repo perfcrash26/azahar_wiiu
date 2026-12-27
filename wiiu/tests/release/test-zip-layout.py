@@ -8,12 +8,14 @@ a file outside the two folders, the Exp6-and-older folders, no .wuhb, a big top-
 short / wrong / naming a file that is not there).
 release-zip: a release and a diag zip from a stand-in wuhb pass the check and hold exactly the expected files; the
 same input gives the same bytes; a wuhb with the wrong tile, a README for another level or with TODO lines (unless
---draft) and a bad level are refused.
+--draft) and a bad level are refused. The owner: --owner, $WIIU_OWNER, git config wiiu.owner (with git); the default
+"dev" and an upper-case owner are refused.
 """
 import hashlib
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -91,13 +93,15 @@ with tempfile.TemporaryDirectory() as d:
     check("wrong sha256", p(make(d, wrong, with_sums=False)), "wrong sha256")
     ghost = dict(GOOD, SHA256SUMS=sums(dict(GOOD, **{"gone.txt": b"g"})))
     check("listed file missing", p(make(d, ghost, with_sums=False)), "not in the zip")
-
-    # release-zip.py on a stand-in source tree (home.h, the texts) and stand-in wuhbs
+    # release-zip.py on a stand-in source tree (home.h, the owner rules, the texts) and stand-in wuhbs; no git repo
+    # there and no global or system git config: the owner from WIIU_OWNER until the owner cases
     root = os.path.join(d, "repo")
-    os.makedirs(os.path.join(root, "src", "common", "wiiu"))
-    os.makedirs(os.path.join(root, "wiiu"))
-    real = os.path.join(HERE, "..", "..", "..", "src", "common", "wiiu", "home.h")
-    shutil.copy(real, os.path.join(root, "src", "common", "wiiu", "home.h"))
+    real = os.path.join(HERE, "..", "..", "..")
+    for rel_path in ("src/common/wiiu/home.h", "CMakeModules/WiiUOwner.cmake", "wiiu/tools/wiiu-owner.sh"):
+        os.makedirs(os.path.dirname(os.path.join(root, rel_path)), exist_ok=True)
+        shutil.copy(os.path.join(real, rel_path), os.path.join(root, rel_path))
+    os.environ["WIIU_OWNER"] = "perfcrash26"   # the cases below until the owner ones
+    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     open(os.path.join(root, "license.txt"), "w").write("GPL\n")
     open(os.path.join(root, "wiiu", "THIRD-PARTY-NOTICES-WiiU.md"), "w").write("notices\n")
     readme = os.path.join(root, "wiiu", "RELEASE-README-WiiU.txt")
@@ -129,6 +133,24 @@ with tempfile.TemporaryDirectory() as d:
     open(readme, "w").write("Azahar (Citra) for Wii U - Exp8 (2026-12)\n")
     refused("README of another level", lambda: rz.make(rel, "Exp9", False, out, root), "does not name Exp9")
     refused("bad level", lambda: rz.make(rel, "7", False, out, root), "want Exp<N>")
+    open(readme, "w").write("Azahar (Citra) for Wii U - Exp9 (2027-01)\n")
+    zo = rz.make(rel, "Exp9", False, out, root, owner="fork-user_2")
+    check("--owner fork-user_2: tile in wiiu/apps/fork-user_2_azahar/", [] if TOP +
+          "/wiiu/apps/fork-user_2_azahar/azahar.wuhb" in zipfile.ZipFile(zo).namelist() and
+          not zl.problems(zo, "fork-user_2", "azahar") else [zo], None)
+    os.environ["WIIU_OWNER"] = "env-owner"
+    check("WIIU_OWNER=env-owner", [] if not zl.problems(rz.make(rel, "Exp9", False, out, root), "env-owner",
+                                                        "azahar") else ["layout"], None)
+    del os.environ["WIIU_OWNER"]
+    refused("default owner (no git repo, no WIIU_OWNER)", lambda: rz.make(rel, "Exp9", False, out, root), "the default")
+    refused("owner Bad (upper case)", lambda: rz.make(rel, "Exp9", False, out, root, owner="Bad"), "no valid owner")
+    if shutil.which("git"):
+        subprocess.run(["git", "init", "-q", root], check=True)
+        subprocess.run(["git", "-C", root, "config", "wiiu.owner", "git-owner"], check=True)
+        check("git config wiiu.owner git-owner", [] if not zl.problems(rz.make(rel, "Exp9", False, out, root),
+                                                                       "git-owner", "azahar") else ["layout"], None)
+    else:
+        print("skip git config wiiu.owner (no git here; wiiu/tests/release/test-owner.sh covers it)")
 
 print("test-zip-layout: %s (%d failures)" % ("PASS" if not fails else "FAIL", fails))
 sys.exit(1 if fails else 0)

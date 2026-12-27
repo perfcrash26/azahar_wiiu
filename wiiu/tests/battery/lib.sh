@@ -2,14 +2,19 @@
 # bash + grep/sed/sort only: the tools also run on macOS hosts where no awk/python/perl is wanted.
 
 BAT_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BAT_CFG_OWNER=perfcrash26   # the owner whose data folder the batteries' game= / loadstate= paths name
 REPO_ROOT=$(cd "$BAT_HOME/../../.." && pwd)
 
-# The SD folders, named once in src/common/wiiu/home.h: the tile folder (SD_APPS) and the data folder (SD_DATA),
-# relative to the SD root (the release zip layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/)
-home_name() { sed -n "s/^#define AZAHAR_WIIU_$1 \"\(.*\)\"$/\1/p" "$REPO_ROOT/src/common/wiiu/home.h"; }
-AZ_OWNER=$(home_name OWNER) AZ_APP=$(home_name APP)
-[[ -n $AZ_OWNER && -n $AZ_APP ]] || { echo "!! no AZAHAR_WIIU_OWNER / AZAHAR_WIIU_APP in src/common/wiiu/home.h" >&2; exit 1; }
-SD_APPS=wiiu/apps/${AZ_OWNER}_$AZ_APP SD_DATA=wiiu/$AZ_OWNER/$AZ_APP
+# The SD folders: the tile folder (SD_APPS) and the data folder (SD_DATA), relative to the SD root (the release zip
+# layout: wiiu/apps/<owner>_<app>/, wiiu/<owner>/<app>/). The owner by the build's rules (wiiu/tools/wiiu-owner.sh:
+# $WIIU_OWNER, e.g. in local.env, else git config wiiu.owner, else origin's GitHub owner, else "dev"); the app name from
+# src/common/wiiu/home.h.
+sd_dirs() {   # called by load_env, after local.env
+    AZ_OWNER=$(WIIU_OWNER=${WIIU_OWNER:-} bash "$REPO_ROOT/wiiu/tools/wiiu-owner.sh") || exit 1
+    AZ_APP=$(sed -n 's/^#define AZAHAR_WIIU_APP "\(.*\)"$/\1/p' "$REPO_ROOT/src/common/wiiu/home.h")
+    [[ -n $AZ_APP ]] || { echo "!! no AZAHAR_WIIU_APP in src/common/wiiu/home.h" >&2; exit 1; }
+    SD_APPS=wiiu/apps/${AZ_OWNER}_$AZ_APP SD_DATA=wiiu/$AZ_OWNER/$AZ_APP
+}
 
 say() { echo "--> $(date +%T) $*"; }
 warn() { echo "!! $*" >&2; }
@@ -28,6 +33,7 @@ load_env() {
     : "${CONTAINER:=azahar-battery-cemu}" "${TIMEOUT:=900}" "${RETRIES:=3}"
     : "${RESULTS_DIR:=$PWD/battery-results}" "${KIT_DIR:=$PWD/battery-kits}"
     : "${LOG_FILTER:=*:Info}"
+    sd_dirs
 }
 
 # dk SECONDS docker-args...: docker on $CTX with a bounded wait (macOS has no GNU timeout). A docker CLI call over an
@@ -69,12 +75,20 @@ release_claim() {
     CLAIM_ID=
 }
 
-# battery_file NAME|PATH: the .cfg path
+# battery_file NAME|PATH: the .cfg. Batteries name games and states in perfcrash26's data folder (BAT_CFG_OWNER)
+# (wiiu/perfcrash26/azahar/...); for another owner (sd_dirs) a copy with the paths moved to $SD_DATA is used.
 battery_file() {
-    local b=$1
-    [[ -f $b ]] && { echo "$b"; return; }
-    [[ -f $BAT_HOME/batteries/$b.cfg ]] && { echo "$BAT_HOME/batteries/$b.cfg"; return; }
-    die "no battery $b (batteries/: $(cd "$BAT_HOME/batteries" && ls | sed 's/\.cfg$//' | tr '\n' ' '))"
+    local b=$1 f def=$BAT_CFG_OWNER
+    if [[ -f $b ]]; then f=$b
+    elif [[ -f $BAT_HOME/batteries/$b.cfg ]]; then f=$BAT_HOME/batteries/$b.cfg
+    else die "no battery $b (batteries/: $(cd "$BAT_HOME/batteries" && ls | sed 's/\.cfg$//' | tr '\n' ' '))"
+    fi
+    if [[ -n ${SD_DATA:-} && $SD_DATA != "wiiu/$def/$AZ_APP" ]]; then
+        local d; d=$(mktemp -d "${TMPDIR:-/tmp}/azbat-cfg.XXXXXX")
+        sed "s|wiiu/$def/$AZ_APP/|$SD_DATA/|g" "$f" > "$d/$(basename "$f")"
+        f=$d/$(basename "$f")
+    fi
+    echo "$f"
 }
 # cfg_meta CFG KEY: values of "#@ KEY: value" lines (harness metadata; the app ignores # lines)
 cfg_meta() { { grep -E "^#@ $2:" "$1" || true; } | sed -E "s/^#@ $2: ?//"; }   # no match: empty, not an error

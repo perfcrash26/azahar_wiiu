@@ -68,7 +68,8 @@ target_include_directories(azahar_host_src PUBLIC
 )
 target_compile_definitions(azahar_host_src PUBLIC FMT_HEADER_ONLY XXH_INLINE_ALL MICROPROFILE_ENABLED=0
     ENABLE_SOFTWARE_RENDERER # settings.h wants a renderer; nothing here uses one
-    AZAHAR_R700_MUTANTS) # the direct compiler's planted bugs for T4 (r700/backend.h); never in the Wii U build
+    AZAHAR_R700_MUTANTS # the direct compiler's planted bugs for T4 (r700/backend.h); never in the Wii U build
+    AZAHAR_WIIU_OWNER="perfcrash26") # common/wiiu/home.h; see home_owner_tests below
 target_compile_options(azahar_host_src PRIVATE -w)
 
 add_executable(wiiu_host_tests
@@ -107,6 +108,19 @@ target_compile_definitions(wiiu_host_tests PRIVATE
     AZAHAR_HOST_TEST_DATA_VSDIRECT="${CMAKE_CURRENT_SOURCE_DIR}/vsdirect/data")
 
 catch_discover_tests(wiiu_host_tests)
+
+# The owner's name in the SD folders (common/wiiu/home.h): the app gets it from CMakeModules/WiiUOwner.cmake; here
+# fixed, so the path tests know what to expect: perfcrash26 in wiiu_host_tests, a fork's name in home_owner_tests
+# (home.cpp built again with it). The owner rules themselves: wiiu/tests/release/test-owner.sh (needs git).
+add_executable(home_owner_tests app/home_paths_test.cpp ${AZAHAR_SRC}/common/wiiu/home.cpp)
+target_include_directories(home_owner_tests PRIVATE ${AZAHAR_SRC})
+target_compile_definitions(home_owner_tests PRIVATE AZAHAR_WIIU_OWNER="fork-user_2" AZAHAR_HOST_TEST_FORK_OWNER)
+target_link_libraries(home_owner_tests PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(home_owner_tests TEST_PREFIX "fork owner: ")
+find_program(AZAHAR_HOST_GIT git)
+if (AZAHAR_HOST_GIT)
+    add_test(NAME "owner rules (CMake and wiiu-owner.sh)" COMMAND bash "${AZAHAR_ROOT}/wiiu/tests/release/test-owner.sh")
+endif()
 
 # Optional, not a test: regenerates pixel/standin_ps.inc with an x86 CafeGLSL build (include/, lib/libcafeglsl.a)
 set(AZAHAR_CAFEGLSL_X86_DIR "" CACHE PATH "x86 CafeGLSL (include, lib) for the standin_gen tool")
