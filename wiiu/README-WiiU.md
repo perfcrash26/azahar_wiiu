@@ -36,8 +36,11 @@ Requires a Wii U running the Aroma homebrew environment.
 1. Unzip `Azahar-WiiU-Exp7.zip` and copy the `wiiu` folder from inside `Azahar-WiiU-Exp7/` to the root of the SD
    card (merge it with the `wiiu` folder already there). The app goes to
    `sd:/wiiu/apps/perfcrash26_azahar/azahar.wuhb`. The other files in the zip (release notes, licences, checksums)
-   are not needed on the card.
-2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/perfcrash26/azahar/games/`.
+   are not needed on the card. On a Mac, don't click **Replace** in Finder: it deletes everything in the card's
+   `wiiu` folder. Hold Option and click **Merge**, or copy only `azahar.wuhb` into
+   `wiiu/apps/perfcrash26_azahar/`.
+2. Put your decrypted 3DS games (`.cci`, `.cxi`, `.3ds`, `.3dsx`) in `sd:/wiiu/perfcrash26/azahar/games/` (the app
+   creates the folder on first start).
 3. Launch **Azahar Exp7** from the Wii U Menu and pick a game.
 
 **From Exp6 or older:** the folders moved and the old ones are no longer read. Move everything in `sd:/wiiu/azahar/`

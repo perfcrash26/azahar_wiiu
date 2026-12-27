@@ -5,9 +5,12 @@ fidelity. Not intended for end users in its current state.
 The splash and the game picker show the exact build: "Version 2126.2  Exp7  (build NNNNN, xxxxxxxxx)".
 
 INSTALL
-  Copy the wiiu folder from this zip's top folder (Azahar-WiiU-Exp7/) to the root of the SD card. Then:
+  Copy the wiiu folder from this zip's top folder (Azahar-WiiU-Exp7/) to the root of the SD card, merging it with
+  the wiiu folder already there. On a Mac, don't click Replace in Finder: it deletes everything in the card's wiiu
+  folder. Hold Option and click Merge, or copy only azahar.wuhb. Then:
   sd:/wiiu/apps/perfcrash26_azahar/azahar.wuhb   the app (tile "Azahar Exp7")
-  sd:/wiiu/perfcrash26/azahar/games/             your own decrypted game dumps (.cci .cxi .3ds .3dsx)
+  sd:/wiiu/perfcrash26/azahar/games/             your own decrypted game dumps (.cci .cxi .3ds .3dsx); the app
+                                                 creates the folder on first start
   sd:/wiiu/perfcrash26/azahar/sysdata/           optional: your 3DS system files (fonts, shared data)
   sd:/wiiu/perfcrash26/azahar/settings.txt       optional switches, one key=value per line (see below)
 

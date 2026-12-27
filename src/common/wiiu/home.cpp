@@ -27,6 +27,8 @@ extern "C" const char* WiiUHomeDir(void) {
                  slash = home_dir.find('/', slash + 1))
                 mkdir(home_dir.substr(0, slash).c_str(), 0777);
         }
+        // the game picker's folder, so users only drop their games in (no-op when it exists)
+        mkdir((std::string(Home) + "games").c_str(), 0777);
         return Home;
     }();
     return home;
