@@ -221,6 +221,40 @@ inline bool inv_log = false;
 /// asyncinv=1 (Pokemon A/B, default off): a CPU write to a rasterizer-cached page the GPU never
 /// writes queues the page invalidation behind pending GPU work instead of waiting for it (RunSync)
 inline bool async_inv = false;
+/// invexact=1 (exp7 borderfix, default off): asyncinv invalidates only the bytes of the end pages the
+/// GPU doesn't write (markexact's gap between the two spans), not the whole pages. Whole pages also
+/// dropped the GPU's unflushed rows of the screen buffers on either side (Pokemon USUM: the two bottom
+/// buffers end 0x880 / start 0x980 into one page, CPU writes between them: black edge bands)
+inline bool inv_exact = false;
+
+/// asyncinv: the physical range [lo, hi) to invalidate for a CPU write to [addr, addr + size) that
+/// MayBeWritten says the GPU doesn't write. Whole pages; invexact (FCRAM, markexact): on the first
+/// and last page, only the gap between the spans the GPU may write
+struct InvRange {
+    PAddr lo, hi;
+};
+inline InvRange AsyncInvRange(PAddr addr, u32 size) {
+    const PAddr first = addr & ~(PageSize - 1);
+    const PAddr last = (addr + (size ? size : 1) - 1) & ~(PageSize - 1);
+    InvRange r{first, last + PageSize};
+    if (!inv_exact || !exact)
+        return r;
+    // The span record of a marked FCRAM page (h | t << 16: the GPU may write [0, h) and [t, end)), else 0
+    const auto span = [](PAddr page) -> u32 {
+        if (page < FcramBase || page - FcramBase >= FcramSize)
+            return 0;
+        const u32 p = (page - FcramBase) >> PageBits;
+        if (!(bits[p / 32].load(std::memory_order_acquire) & (1u << (p % 32))))
+            return 0;
+        return spans[p].load(std::memory_order_relaxed);
+    };
+    // A page marked without spans counts as written whole: not expected here, so keep the whole page
+    if (const u32 s = span(first); s != 0 && (s & 0xFFFF) <= addr - first)
+        r.lo = first + (s & 0xFFFF);
+    if (const u32 s = span(last); s != 0 && (s >> 16) >= addr + size - last)
+        r.hi = last + (s >> 16);
+    return r;
+}
 
 /// The pages wholly inside [addr, addr + size): unmarked
 inline void Clear(PAddr addr, u32 size) {

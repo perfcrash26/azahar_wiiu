@@ -26,6 +26,7 @@ void Reset() {
         s.store(0);
     vram_map = false;
     exact = false;
+    inv_exact = false;
     enabled = true;
     disabled.store(false);
 }
@@ -314,5 +315,76 @@ TEST_CASE("write map: markwords directed word edges", "[gpu][writemap][markwords
     CHECK_FALSE(MayBeWritten(kFcram + 30 * kPage, 4));
     CHECK_FALSE(MayBeWritten(kFcram + 129 * kPage, 4));
     mark_words = false;
+    Reset();
+}
+
+// Exp7 borderfix (Pokemon Ultra Moon, console Exp6: black / shaking edge columns on the screens). The two
+// bottom-screen buffers (240x320 RGB8, 0x38400 bytes) sit 0x100 apart: A ends 0x880 into a page, B
+// starts 0x980 into it, and the game's CPU writes land between them. MayBeWritten (markexact) says the
+// GPU doesn't write there, so asyncinv queued an invalidation of the whole page: the rasterizer cache
+// dropped the GPU's unflushed last rows of A and first rows of B and reloaded them from memory (black).
+TEST_CASE("write map: asyncinv range keeps the screen buffers around a CPU write", "[gpu][writemap][invexact]") {
+    Reset();
+    exact = true;
+    constexpr u32 kBuf = 240 * 320 * 3;
+    const PAddr a = kFcram + 0x3438480, b = kFcram + 0x3470980; // as in the console run bc8 / bc7
+    REQUIRE(a + kBuf + 0x100 == b);
+    Mark(a, kBuf, "display transfer");
+    Mark(b, kBuf, "display transfer");
+    const PAddr page = b & ~(kPage - 1);
+    const PAddr cpu = page + 0x900; // the gap: 0x880-0x980
+    REQUIRE_FALSE(MayBeWritten(cpu, 4)); // the async path
+
+    SECTION("whole page without invexact (the bug: the range covers bytes of both buffers)") {
+        const InvRange r = AsyncInvRange(cpu, 4);
+        CHECK(r.lo == page);
+        CHECK(r.hi == page + kPage);
+        CHECK(MayBeWritten(r.lo, r.hi - r.lo));
+    }
+    SECTION("invexact: only the gap") {
+        inv_exact = true;
+        const InvRange r = AsyncInvRange(cpu, 4);
+        CHECK(r.lo == page + 0x880);
+        CHECK(r.hi == page + 0x980);
+        CHECK(r.lo <= cpu);
+        CHECK(r.hi >= cpu + 4);
+        CHECK_FALSE(MayBeWritten(r.lo, r.hi - r.lo));
+        // the whole gap at once
+        const InvRange g = AsyncInvRange(page + 0x880, 0x100);
+        CHECK(g.lo == page + 0x880);
+        CHECK(g.hi == page + 0x980);
+    }
+    SECTION("invexact: unmarked pages stay whole, also across pages") {
+        inv_exact = true;
+        const PAddr free = kFcram + 0x5000000;
+        InvRange r = AsyncInvRange(free + 0x10, 4);
+        CHECK(r.lo == free);
+        CHECK(r.hi == free + kPage);
+        r = AsyncInvRange(free + 0xff0, 0x20); // two pages
+        CHECK(r.lo == free);
+        CHECK(r.hi == free + 2 * kPage);
+    }
+    SECTION("invexact: a write from the gap onto an unmarked next page") {
+        inv_exact = true;
+        // only A on its last page; the page after it is free
+        Reset();
+        exact = true;
+        inv_exact = true;
+        Mark(a, kBuf);
+        const PAddr end = a + kBuf; // 0x880 into the page
+        const PAddr pg = end & ~(kPage - 1);
+        REQUIRE_FALSE(MayBeWritten(pg + 0xff0, 0x20));
+        const InvRange r = AsyncInvRange(pg + 0xff0, 0x20);
+        CHECK(r.lo == pg + 0x880);
+        CHECK(r.hi == pg + 2 * kPage);
+        CHECK_FALSE(MayBeWritten(r.lo, r.hi - r.lo));
+    }
+    SECTION("invexact without markexact: whole pages") {
+        inv_exact = true;
+        exact = false;
+        const InvRange r = AsyncInvRange(cpu, 4);
+        CHECK(r.lo == page);
+        CHECK(r.hi == page + kPage);
+    }
     Reset();
 }
