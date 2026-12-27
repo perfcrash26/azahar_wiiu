@@ -143,6 +143,31 @@ FakeMem RandomMem(std::size_t size, std::mt19937& rng) {
     return m;
 }
 
+
+/// MH Generations' intro video (Y2RFAST line, ref runner 12-26): YUV420 8-bit -> RGB8, 8x8, 512x240, Rec601, Y one
+/// 512-byte line per unit, U / V 256-byte units with 256-byte gaps (the planes interleaved line by line), output one
+/// 12,288-byte strip per unit
+ConversionConfiguration MhGen(std::size_t& mem_size) {
+    ConversionConfiguration cvt{};
+    cvt.input_format = InputFormat::YUV420_Indiv8;
+    cvt.output_format = OutputFormat::RGB8;
+    cvt.rotation = Rotation::None;
+    cvt.block_alignment = BlockAlignment::Block8x8;
+    cvt.input_line_width = 512;
+    cvt.input_lines = 240;
+    cvt.coefficients = kStd[0];
+    cvt.alpha = 0xff;
+    VAddr a = kBase + 64;
+    cvt.src_Y = Buf(a, 512, 0);
+    a += 512 * 240;
+    cvt.src_U = Buf(a, 256, 256);
+    cvt.src_V = Buf(a + 256, 256, 256);
+    a += 512 * 120;
+    cvt.dst = Buf(a, 12288, 0);
+    a += 512 * 240 * 3;
+    mem_size = a - kBase + 64;
+    return cvt;
+}
 } // namespace
 
 TEST_CASE("y2rfast: the folded arithmetic, every Y U V, every standard set", "[y2rfast]") {
@@ -341,6 +366,16 @@ TEST_CASE("y2rfast: refused configurations write nothing", "[y2rfast]") {
     }
 }
 
+TEST_CASE("y2rfast: MH Generations' configuration", "[y2rfast]") {
+    std::mt19937 rng(6);
+    for (int i = 0; i < 4; ++i) {
+        std::size_t size;
+        const ConversionConfiguration cvt = MhGen(size);
+        REQUIRE(Fast::Plan(cvt) == Fast::Path::Fast);
+        CheckSame(RandomMem(size, rng), cvt, "mh_gen");
+    }
+}
+
 TEST_CASE("y2rfast: clamp spans of the standard sets", "[y2rfast]") {
     for (const auto& c : kStd) {
         Fast::Terms t;
@@ -354,7 +389,7 @@ TEST_CASE("y2rfast: clamp spans of the standard sets", "[y2rfast]") {
     }
 }
 
-TEST_CASE("y2rfast: microbenchmark, ms per 400x240 frame", "[.y2rbench]") {
+TEST_CASE("y2rfast: microbenchmark, ms per frame", "[.y2rbench]") {
     struct Case {
         const char* name;
         InputFormat in;
@@ -362,6 +397,7 @@ TEST_CASE("y2rfast: microbenchmark, ms per 400x240 frame", "[.y2rbench]") {
         BlockAlignment blk;
     };
     const Case cases[] = {
+        {"mh_gen 512x240 420->rgb8", InputFormat::YUV420_Indiv8, OutputFormat::RGB8, BlockAlignment::Block8x8},
         {"420-8 -> rgb565 8x8", InputFormat::YUV420_Indiv8, OutputFormat::RGB565, BlockAlignment::Block8x8},
         {"420-8 -> rgba8 8x8", InputFormat::YUV420_Indiv8, OutputFormat::RGBA8, BlockAlignment::Block8x8},
         {"420-8 -> rgb8 8x8", InputFormat::YUV420_Indiv8, OutputFormat::RGB8, BlockAlignment::Block8x8},
@@ -371,9 +407,12 @@ TEST_CASE("y2rfast: microbenchmark, ms per 400x240 frame", "[.y2rbench]") {
     };
     const int reps = std::getenv("Y2R_BENCH_REPS") ? std::atoi(std::getenv("Y2R_BENCH_REPS")) : 40;
     std::mt19937 rng(5);
+    bool first = true;
     for (const Case& k : cases) {
         std::size_t size;
-        const ConversionConfiguration cvt = Plain(k.in, k.out, k.blk, 400, 240, kStd[0], size);
+        // first: MH Gen's own configuration (512x240, chroma units with gaps); the rest 400x240, plain DMA
+        const ConversionConfiguration cvt = first ? MhGen(size) : Plain(k.in, k.out, k.blk, 400, 240, kStd[0], size);
+        first = false;
         FakeMem mem = RandomMem(size, rng);
         Fast::Scratch s;
         using Clock = std::chrono::steady_clock;
@@ -386,6 +425,6 @@ TEST_CASE("y2rfast: microbenchmark, ms per 400x240 frame", "[.y2rbench]") {
         auto t2 = Clock::now();
         const double ref = std::chrono::duration<double, std::milli>(t1 - t0).count() / reps;
         const double fast = std::chrono::duration<double, std::milli>(t2 - t1).count() / reps;
-        std::printf("Y2RBENCH %-24s ref %8.3f ms  fast %8.3f ms  x%.1f\n", k.name, ref, fast, ref / fast);
+        std::printf("Y2RBENCH %-26s ref %8.3f ms  fast %8.3f ms  x%.1f\n", k.name, ref, fast, ref / fast);
     }
 }

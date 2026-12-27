@@ -262,8 +262,11 @@ inline const u8* Receive(Mem& memory, ConversionBuffer& buf, unsigned n, std::si
     }
     u8* out = staging;
     for (std::size_t left = amount; left > 0; left -= out_unit) {
-        for (std::size_t i = 0; i < out_unit; ++i)
-            out[i] = input[i * n];
+        if (n == 1) // e.g. MH Gen's chroma planes: 256-byte units, 256-byte gaps
+            std::memcpy(out, input, out_unit);
+        else
+            for (std::size_t i = 0; i < out_unit; ++i)
+                out[i] = input[i * n];
         out += out_unit;
         input += buf.transfer_unit + buf.gap;
         buf.address += buf.transfer_unit + buf.gap;
@@ -309,6 +312,30 @@ inline void Put2(u8* dst, std::size_t p, const u32* r, const u32* g, const u32* 
         const u32 both = std::endian::native == std::endian::big ? (p0 << 16) | p1 : p0 | (p1 << 16);
         std::memcpy(dst + p * 2, &both, 4);
     }
+}
+
+/// 8x8 order, RGB8 (MH Gen's output): a 2x2 quad is 4 consecutive pixels = 12 bytes (b g r per pixel), written as
+/// three 32-bit stores instead of twelve byte stores (the load / store unit is the 750's bottleneck here)
+inline void Put4Rgb8(u8* o, const u32* r, const u32* g, const u32* b, s32 ya0, s32 ya1, s32 yb0, s32 yb1, s32 rc0,
+                     s32 gc0, s32 bc0, s32 rc1, s32 gc1, s32 bc1) {
+    const auto c = [](const u32* t, s32 v) { return t[static_cast<u32>(v) >> 8]; };
+    const u32 B0 = c(b, ya0 + bc0), G0 = c(g, ya0 + gc0), R0 = c(r, ya0 + rc0);
+    const u32 B1 = c(b, ya1 + bc0), G1 = c(g, ya1 + gc0), R1 = c(r, ya1 + rc0);
+    const u32 B2 = c(b, yb0 + bc1), G2 = c(g, yb0 + gc1), R2 = c(r, yb0 + rc1);
+    const u32 B3 = c(b, yb1 + bc1), G3 = c(g, yb1 + gc1), R3 = c(r, yb1 + rc1);
+    u32 w0, w1, w2;
+    if constexpr (std::endian::native == std::endian::big) {
+        w0 = (B0 << 24) | (G0 << 16) | (R0 << 8) | B1;
+        w1 = (G1 << 24) | (R1 << 16) | (B2 << 8) | G2;
+        w2 = (R2 << 24) | (B3 << 16) | (G3 << 8) | R3;
+    } else {
+        w0 = B0 | (G0 << 8) | (R0 << 16) | (B1 << 24);
+        w1 = G1 | (R1 << 8) | (B2 << 16) | (G2 << 24);
+        w2 = R2 | (B3 << 8) | (G3 << 16) | (R3 << 24);
+    }
+    std::memcpy(o, &w0, 4);
+    std::memcpy(o + 4, &w1, 4);
+    std::memcpy(o + 8, &w2, 4);
 }
 
 /// Two bytes in memory order
@@ -404,11 +431,17 @@ inline void ConvertStrip(const Terms& t, const Writer<F> w, const u8* in_y, cons
                     }
                 }
                 const s32 rc0 = trv[v0], gc0 = tgu[u0] + tgv[v0], bc0 = tbu[u0];
-                Put2<F>(dst, b0 + off, r, g, b, a, ty[ya0], ty[ya1], rc0, gc0, bc0);
-                if constexpr (k420) {
-                    Put2<F>(dst, b1 + off, r, g, b, a, ty[yb0], ty[yb1], rc0, gc0, bc0);
+                s32 rc1 = rc0, gc1 = gc0, bc1 = bc0; // 4:2:0: the quad shares one chroma sample
+                if constexpr (!k420) {
+                    rc1 = trv[v1];
+                    gc1 = tgu[u1] + tgv[v1];
+                    bc1 = tbu[u1];
+                }
+                if constexpr (Block && F == OutputFormat::RGB8) {
+                    Put4Rgb8(dst + (b0 + off) * 3, r, g, b, ty[ya0], ty[ya1], ty[yb0], ty[yb1], rc0, gc0, bc0, rc1,
+                             gc1, bc1);
                 } else {
-                    const s32 rc1 = trv[v1], gc1 = tgu[u1] + tgv[v1], bc1 = tbu[u1];
+                    Put2<F>(dst, b0 + off, r, g, b, a, ty[ya0], ty[ya1], rc0, gc0, bc0);
                     Put2<F>(dst, b1 + off, r, g, b, a, ty[yb0], ty[yb1], rc1, gc1, bc1);
                 }
             }
