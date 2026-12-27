@@ -59,6 +59,7 @@
 #include "core/hle/service/sm/srv.h"
 #include "core/hle/service/soc/soc_u.h"
 #include "core/hle/service/ssl/ssl_c.h"
+#include "core/hw/y2r_prof.h"
 #include "core/loader/loader.h"
 
 namespace Service {
@@ -188,6 +189,7 @@ u32 g_gx_total = 0, g_relay_full = 0;
 
 void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context) {
     WiiUPerf::Scope perf_scope(WiiUPerf::Sub::Service);
+    HW::Y2R::Prof::IpcScope y2r_prof(service_name); // fbprof (diag): y2r:u commands only
     auto itr = handlers.find(context.CommandHeader().command_id.Value());
     const FunctionInfoBase* info = itr == handlers.end() ? nullptr : &itr->second;
     if (info == nullptr || info->handler_callback == nullptr) {

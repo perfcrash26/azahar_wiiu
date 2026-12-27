@@ -477,11 +477,36 @@ inline void ConvertStripIn(InputFormat in, bool block, const Terms& t, const Wri
 }
 
 
+/// fbprof (diag, Wii U glue core/hw/y2r.cpp; host tests): the fast path's phases, reported through these hooks when
+/// Scratch::hooks is set (null, the default: no calls, the same code path). Phases open and close in order, never
+/// nested; Hot is the kernel run a second time on a sampled strip into Scratch::hot (warm caches: inputs just read,
+/// output to a buffer already in the cache), after that strip's KernelS, so KernelS / Hot = the strip's cost cold /
+/// warm. The second run writes only Scratch::hot: the guest sees the same bytes.
+enum class Phase : unsigned {
+    Plan,    // Plan + coefficient tables (once per call)
+    Gather,  // the strip's sources: Receive (read in place, or memcpy / byte gather into staging); bytes = source bytes
+    Kernel,  // the conversion of a strip (bytes = output bytes)
+    KernelS, // the same, on a sampled strip (first run)
+    Hot,     // the sampled strip converted again into Scratch::hot
+    Send,    // staged output copied to the guest in transfer units with gaps (bytes)
+    Direct,  // note: a strip written straight to the guest (bytes)
+    Staged,  // note: a strip written to the strip buffer first (bytes)
+    Count
+};
+struct Hooks {
+    void (*enter)(Phase phase);
+    void (*exit)(std::uint64_t bytes);
+    void (*note)(Phase phase, std::uint64_t bytes);
+    unsigned sample_every = 8; // every Nth strip (from strip sample_every / 2) also runs Hot; 0 = never
+};
+
 /// Scratch kept between calls (emulator thread only): staging for gathered sources and for output that cannot be
 /// written straight to the guest
 struct Scratch {
     std::vector<u8> src, out;
     Cache cache;
+    const Hooks* hooks = nullptr; // fbprof
+    std::vector<u8> hot;          // fbprof: Hot's output
 };
 
 inline bool Overlaps(const u8* a_lo, const u8* a_hi, const u8* b_lo, const u8* b_hi) {
@@ -492,9 +517,14 @@ inline bool Overlaps(const u8* a_lo, const u8* a_hi, const u8* b_lo, const u8* b
 /// The fast conversion. Returns false (nothing done, nothing written) when the reference must run.
 template <class Mem>
 inline bool Convert(Mem& memory, ConversionConfiguration cvt, Scratch& s, Path* why = nullptr) {
+    const Hooks* const h = s.hooks;
+    if (h)
+        h->enter(Phase::Plan);
     Path path = Plan(cvt);
     if (path == Path::Fast && !s.cache.Get(cvt.coefficients, cvt.output_format, static_cast<u8>(cvt.alpha)))
         path = Path::Range;
+    if (h)
+        h->exit(0);
     if (why)
         *why = path;
     if (path != Path::Fast)
@@ -515,31 +545,8 @@ inline bool Convert(Mem& memory, ConversionConfiguration cvt, Scratch& s, Path* 
     for (unsigned i = 0; i < ns; ++i)
         bufs[i] = const_cast<ConversionBuffer*>(uses[i].buf); // points into the local copy cvt
 
-    for (unsigned line = 0; line < cvt.input_lines; line += 8) {
-        // sources: the same three (or one) receives as the reference, in the same order
-        const u8* in[3] = {nullptr, nullptr, nullptr};
-        const u8* lo[3];
-        const u8* hi[3];
-        u8* staging[3] = {s.src.data(), s.src.data() + 8u * width, s.src.data() + 8u * width + 4u * width};
-        if (ns == 1)
-            staging[0] = s.src.data();
-        for (unsigned i = 0; i < ns; ++i)
-            in[i] = Receive(memory, *bufs[i], uses[i].n, uses[i].amount, staging[i], lo[i], hi[i]);
-
-        // output: straight to the guest when the strip is one contiguous span not overlapping a source read in place
-        ConversionBuffer& dst = cvt.dst;
-        u8* out = s.out.data();
-        bool direct = false;
-        if (dst.gap == 0) {
-            u8* g = memory.GetPointer(dst.address);
-            direct = true;
-            for (unsigned i = 0; i < ns; ++i)
-                if (Overlaps(g, g + strip_bytes, lo[i], hi[i]))
-                    direct = false;
-            if (direct)
-                out = g;
-        }
-
+    // one strip's conversion into `out` from the sources `in`
+    const auto convert_strip = [&](const u8* const* in, u8* out) {
         switch (cvt.output_format) {
         case OutputFormat::RGBA8: {
             const Writer<OutputFormat::RGBA8> w{pk.r.data(), pk.g.data(), pk.b.data(), pk.alpha_bits, out};
@@ -562,12 +569,66 @@ inline bool Convert(Mem& memory, ConversionConfiguration cvt, Scratch& s, Path* 
             break;
         }
         }
+    };
+
+    unsigned strip = 0;
+    for (unsigned line = 0; line < cvt.input_lines; line += 8, ++strip) {
+        // sources: the same three (or one) receives as the reference, in the same order
+        const u8* in[3] = {nullptr, nullptr, nullptr};
+        const u8* lo[3];
+        const u8* hi[3];
+        u8* staging[3] = {s.src.data(), s.src.data() + 8u * width, s.src.data() + 8u * width + 4u * width};
+        if (ns == 1)
+            staging[0] = s.src.data();
+        if (h)
+            h->enter(Phase::Gather);
+        for (unsigned i = 0; i < ns; ++i)
+            in[i] = Receive(memory, *bufs[i], uses[i].n, uses[i].amount, staging[i], lo[i], hi[i]);
+        if (h) {
+            std::uint64_t read = 0;
+            for (unsigned i = 0; i < ns; ++i)
+                read += uses[i].amount * uses[i].n;
+            h->exit(read);
+        }
+
+        // output: straight to the guest when the strip is one contiguous span not overlapping a source read in place
+        ConversionBuffer& dst = cvt.dst;
+        u8* out = s.out.data();
+        bool direct = false;
+        if (dst.gap == 0) {
+            u8* g = memory.GetPointer(dst.address);
+            direct = true;
+            for (unsigned i = 0; i < ns; ++i)
+                if (Overlaps(g, g + strip_bytes, lo[i], hi[i]))
+                    direct = false;
+            if (direct)
+                out = g;
+        }
+
+        if (!h) {
+            convert_strip(in, out);
+        } else {
+            h->note(direct ? Phase::Direct : Phase::Staged, strip_bytes);
+            const bool sampled =
+                h->sample_every != 0 && strip % h->sample_every == h->sample_every / 2;
+            h->enter(sampled ? Phase::KernelS : Phase::Kernel);
+            convert_strip(in, out);
+            h->exit(strip_bytes);
+            if (sampled) {
+                s.hot.resize(strip_bytes);
+                h->enter(Phase::Hot);
+                convert_strip(in, s.hot.data());
+                h->exit(strip_bytes);
+            }
+        }
 
         // the reference's SendData bookkeeping (units of transfer_unit bytes, gap skipped after each)
         if (direct) {
             dst.address += static_cast<VAddr>(strip_bytes);
             dst.image_size -= static_cast<u32>(strip_bytes);
         } else {
+            if (h)
+                h->enter(Phase::Send);
             u8* g = memory.GetPointer(dst.address);
             for (std::size_t done = 0; done < strip_bytes; done += dst.transfer_unit) {
                 std::memcpy(g, out + done, dst.transfer_unit);
@@ -575,6 +636,8 @@ inline bool Convert(Mem& memory, ConversionConfiguration cvt, Scratch& s, Path* 
                 dst.address += dst.transfer_unit + dst.gap;
                 dst.image_size -= dst.transfer_unit;
             }
+            if (h)
+                h->exit(strip_bytes);
         }
     }
     return true;

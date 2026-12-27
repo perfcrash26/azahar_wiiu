@@ -28,6 +28,7 @@
 #include "core/memory.h"
 #include "core/wiiu/waitskip/waitskip.h"
 #include "core/hw/y2r.h"
+#include "core/hw/y2r_prof.h"
 #include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
@@ -131,6 +132,10 @@ bool Session::LoadGame() {
         StartFastmem();
         // y2rfast (Exp7, off by default): bit-exact fast Y2R conversion (core/hw/y2r_fast.h)
         HW::Y2R::g_fast = KeyOn("y2rfast", false);
+#ifndef CITRA_WIIU_RELEASE
+        // fbprof (diag builds; core/hw/y2r_prof.h): Y2RPROF lines (the GPU side reads the key in GX2::ApplyKeys)
+        HW::Y2R::Prof::g_on = KeyOn("fbprof", false);
+#endif
         // waitskip (Exp7, off by default): the uMovie player busy-wait ends the slice when idle (core/wiiu/waitskip)
         if (KeyOn("waitskip", false))
             AzaharWiiU::WaitSkip::Start(system);

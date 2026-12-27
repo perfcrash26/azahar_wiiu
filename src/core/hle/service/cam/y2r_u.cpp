@@ -15,6 +15,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/cam/y2r_u.h"
 #include "core/hw/y2r.h"
+#include "core/hw/y2r_prof.h"
 
 SERVICE_CONSTRUCT_IMPL(Service::Y2R::Y2R_U)
 SERIALIZE_EXPORT_IMPL(Service::Y2R::Y2R_U)
@@ -514,6 +515,7 @@ void Y2R_U::GetDitheringWeightParams(Kernel::HLERequestContext& ctx) {
 }
 
 void Y2R_U::StartConversion(Kernel::HLERequestContext& ctx) {
+    HW::Y2R::Prof::Scope prof(HW::Y2R::Prof::Op::Start); // fbprof (diag)
     IPC::RequestParser rp(ctx);
 
     // dst_image_size would seem to be perfect for this, but it doesn't include the gap :(
@@ -521,6 +523,7 @@ void Y2R_U::StartConversion(Kernel::HLERequestContext& ctx) {
         conversion.input_lines * (conversion.dst.transfer_unit + conversion.dst.gap);
     {
         WiiUPerf::Scope perf_flush(WiiUPerf::Sub::Y2rFlush);
+        HW::Y2R::Prof::Scope flush_prof(HW::Y2R::Prof::Op::Flush);
         system.Memory().RasterizerFlushVirtualRegion(conversion.dst.address, total_output_size,
                                                      Memory::FlushMode::FlushAndInvalidate);
     }
@@ -725,6 +728,7 @@ Y2R_U::Y2R_U(Core::System& system) : ServiceFramework("y2r:u", 1), system(system
     completion_event = system.Kernel().CreateEvent(Kernel::ResetType::OneShot, "Y2R:Completed");
     completion_signal_event =
         system.CoreTiming().RegisterEvent("Y2R Completion Signal Event", [this](uintptr_t, s64) {
+            HW::Y2R::Prof::Scope prof(HW::Y2R::Prof::Op::Signal);
             completion_event->Signal();
             is_busy_conversion = false;
         });

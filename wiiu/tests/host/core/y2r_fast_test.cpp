@@ -428,3 +428,150 @@ TEST_CASE("y2rfast: microbenchmark, ms per frame", "[.y2rbench]") {
         std::printf("Y2RBENCH %-26s ref %8.3f ms  fast %8.3f ms  x%.1f\n", k.name, ref, fast, ref / fast);
     }
 }
+
+namespace {
+// fbprof hooks: every call in order (phase, enter / exit / note, bytes), and the open depth
+struct HookLog {
+    struct Ev {
+        char kind; // 'e' enter, 'x' exit, 'n' note
+        Fast::Phase phase;
+        std::uint64_t bytes;
+    };
+    std::vector<Ev> ev;
+    int depth = 0, max_depth = 0;
+    Fast::Phase open = Fast::Phase::Count;
+};
+HookLog g_hooklog;
+void LogEnter(Fast::Phase p) {
+    g_hooklog.ev.push_back({'e', p, 0});
+    g_hooklog.open = p;
+    g_hooklog.max_depth = std::max(g_hooklog.max_depth, ++g_hooklog.depth);
+}
+void LogExit(std::uint64_t b) {
+    g_hooklog.ev.push_back({'x', g_hooklog.open, b});
+    --g_hooklog.depth;
+}
+void LogNote(Fast::Phase p, std::uint64_t b) {
+    g_hooklog.ev.push_back({'n', p, b});
+}
+
+/// Runs the fast path with and without the hooks on copies of `mem`: the bytes must be equal (and equal the
+/// reference's); returns the hook log of the hooked run
+HookLog RunHooked(const FakeMem& mem, const ConversionConfiguration& cvt, unsigned sample_every) {
+    FakeMem plain = mem, hooked = mem, ref = mem;
+    HW::Y2R::Ref::PerformConversion(ref, cvt);
+    Fast::Scratch s0;
+    REQUIRE(Fast::Convert(plain, cvt, s0));
+    const Fast::Hooks hooks{LogEnter, LogExit, LogNote, sample_every};
+    Fast::Scratch s1;
+    s1.hooks = &hooks;
+    g_hooklog = {};
+    REQUIRE(Fast::Convert(hooked, cvt, s1));
+    REQUIRE(hooked.bytes == plain.bytes);
+    REQUIRE(hooked.bytes == ref.bytes);
+    return g_hooklog;
+}
+
+std::size_t Count(const HookLog& l, char kind, Fast::Phase p) {
+    return static_cast<std::size_t>(
+        std::count_if(l.ev.begin(), l.ev.end(), [&](const HookLog::Ev& e) { return e.kind == kind && e.phase == p; }));
+}
+std::uint64_t Bytes(const HookLog& l, char kind, Fast::Phase p) {
+    std::uint64_t b = 0;
+    for (const auto& e : l.ev)
+        if (e.kind == kind && e.phase == p)
+            b += e.bytes;
+    return b;
+}
+} // namespace
+
+TEST_CASE("y2rfast: fbprof hooks change no byte and report each strip's phases", "[y2rfast][fbprof]") {
+    std::mt19937 rng(11);
+    using P = Fast::Phase;
+    SECTION("MH Gen: gathered chroma, direct output, a Hot re-run on strips 4, 12, 20, 28") {
+        std::size_t size;
+        const ConversionConfiguration cvt = MhGen(size);
+        const HookLog l = RunHooked(RandomMem(size, rng), cvt, 8);
+        const std::size_t strips = 240 / 8, strip_bytes = 512 * 8 * 3;
+        CHECK(l.max_depth == 1); // phases never nest
+        CHECK(l.depth == 0);
+        REQUIRE(!l.ev.empty());
+        CHECK(l.ev.front().kind == 'e');
+        CHECK(l.ev.front().phase == P::Plan);
+        CHECK(Count(l, 'e', P::Plan) == 1);
+        CHECK(Count(l, 'e', P::Gather) == strips);
+        CHECK(Bytes(l, 'x', P::Gather) == strips * (512 * 8 + 2 * 256 * 4)); // Y 8 lines, U and V 4 half lines
+        CHECK(Count(l, 'n', P::Direct) == strips);
+        CHECK(Bytes(l, 'n', P::Direct) == strips * strip_bytes);
+        CHECK(Count(l, 'n', P::Staged) == 0);
+        CHECK(Count(l, 'e', P::Send) == 0);
+        CHECK(Count(l, 'e', P::KernelS) == 4);
+        CHECK(Count(l, 'e', P::Hot) == 4);
+        CHECK(Count(l, 'e', P::Kernel) == strips - 4);
+        CHECK(Bytes(l, 'x', P::Kernel) + Bytes(l, 'x', P::KernelS) == strips * strip_bytes);
+        // the sampled strips: KernelS then Hot, strip index 4 + 8k
+        std::size_t strip = 0;
+        for (std::size_t i = 0; i < l.ev.size(); i++) {
+            const auto& e = l.ev[i];
+            if (e.kind != 'e')
+                continue;
+            if (e.phase == P::Gather)
+                strip++;
+            if (e.phase == P::KernelS) {
+                CHECK((strip - 1) % 8 == 4);
+                REQUIRE(i + 2 < l.ev.size());
+                CHECK(l.ev[i + 2].kind == 'e');
+                CHECK(l.ev[i + 2].phase == P::Hot);
+            }
+        }
+    }
+    SECTION("staged output (output gap), 16-bit sources, no sampling") {
+        std::size_t size;
+        ConversionConfiguration cvt =
+            Plain(InputFormat::YUV422_Indiv16, OutputFormat::RGB565, BlockAlignment::Linear, 64, 32, kStd[1], size);
+        cvt.dst.transfer_unit = 64 * 2;
+        cvt.dst.gap = 16;
+        size += 32 * 16 + 64;
+        const HookLog l = RunHooked(RandomMem(size, rng), cvt, 0);
+        const std::size_t strips = 4, strip_bytes = 64 * 8 * 2;
+        CHECK(l.max_depth == 1);
+        CHECK(Count(l, 'n', P::Staged) == strips);
+        CHECK(Count(l, 'n', P::Direct) == 0);
+        CHECK(Count(l, 'e', P::Send) == strips);
+        CHECK(Bytes(l, 'x', P::Send) == strips * strip_bytes);
+        CHECK(Count(l, 'e', P::Hot) == 0);
+        CHECK(Count(l, 'e', P::KernelS) == 0);
+        CHECK(Count(l, 'e', P::Kernel) == strips);
+        CHECK(Bytes(l, 'x', P::Gather) == strips * (64 * 8 * 2 + 2 * 32 * 8 * 2)); // 16-bit samples read
+    }
+    SECTION("every format pair with hooks, sampling every strip") {
+        for (unsigned in = 0; in < 5; ++in)
+            for (unsigned out = 0; out < 4; ++out)
+                for (unsigned blk = 0; blk < 2; ++blk) {
+                    std::size_t size;
+                    const ConversionConfiguration cvt =
+                        Plain(static_cast<InputFormat>(in), static_cast<OutputFormat>(out),
+                              static_cast<BlockAlignment>(blk), 48, 16, kStd[in % 4], size);
+                    const HookLog l = RunHooked(RandomMem(size, rng), cvt, 1);
+                    CHECK(Count(l, 'e', P::Hot) == 2);
+                    CHECK(Count(l, 'e', P::KernelS) == 2);
+                }
+    }
+    SECTION("a refused configuration: Plan only, nothing written") {
+        std::size_t size;
+        ConversionConfiguration cvt =
+            Plain(InputFormat::YUV420_Indiv8, OutputFormat::RGBA8, BlockAlignment::Linear, 64, 16, kStd[0], size);
+        cvt.rotation = Rotation::Clockwise_90;
+        const FakeMem mem = RandomMem(size, rng);
+        FakeMem b = mem;
+        const Fast::Hooks hooks{LogEnter, LogExit, LogNote, 1};
+        Fast::Scratch s;
+        s.hooks = &hooks;
+        g_hooklog = {};
+        REQUIRE_FALSE(Fast::Convert(b, cvt, s));
+        CHECK(b.bytes == mem.bytes);
+        REQUIRE(g_hooklog.ev.size() == 2);
+        CHECK(g_hooklog.ev[0].phase == P::Plan);
+        CHECK(g_hooklog.ev[1].kind == 'x');
+    }
+}

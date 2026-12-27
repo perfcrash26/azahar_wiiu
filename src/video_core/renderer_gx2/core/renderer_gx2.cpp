@@ -12,6 +12,8 @@
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
 #include "video_core/renderer_gx2/core/renderer_gx2.h"
+#include "video_core/wiiu/fbprof.h"
+#include <optional>
 
 namespace GX2 {
 
@@ -52,6 +54,7 @@ void RendererGX2::SwapBuffers() {
     if (++crumbs <= 10) {
         LOG_INFO(Render, "CRUMB SwapBuffers {}", crumbs);
     }
+    FbProf::FrameTick(); // fbprof (diag): the GPU thread's FBPROF window, after each PERF report
     system.perf_stats->StartSwap();
     // The game frame on the top screen was skipped (drew nothing): keep showing the last drawn
     // one, as its framebuffer is an older one of the game's buffers. A checkpoint's readback
@@ -68,6 +71,7 @@ void RendererGX2::SwapBuffers() {
         return;
     }
     const auto& regs_lcd = pica.regs_lcd;
+    std::optional<FbProf::Scope> present_prof(std::in_place, FbProf::Op::Present);
     for (u32 i = 0; i < 3; i++) {
         // The right-eye top screen (i == 1) is only shown in stereo modes; with 3D off the copy-out
         // of it is wasted (a third of the per-frame readback)
@@ -104,6 +108,7 @@ void RendererGX2::SwapBuffers() {
         }
         LoadFBToScreenInfo(i, color_fill);
     }
+    present_prof.reset();
     cpu_screens_requested = false;
     rasterizer->TickFrame();
     system.perf_stats->EndSwap();

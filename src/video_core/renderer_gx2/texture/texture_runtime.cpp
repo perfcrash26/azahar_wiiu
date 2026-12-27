@@ -3,6 +3,7 @@
 // Refer to the license.txt file included.
 
 #include <cstring>
+#include <optional>
 #include <coreinit/cache.h>
 #include <gx2/clear.h>
 #include <gx2/context.h>
@@ -22,6 +23,7 @@
 #include "video_core/renderer_gx2/texture/texture_runtime.h"
 #include "video_core/wiiu_meas.h"
 #include "video_core/renderer_gx2/diag/census_wiiu.h"
+#include "video_core/wiiu/fbprof.h"
 
 namespace VideoCore {
 template class RasterizerCache<GX2::Traits>;
@@ -484,12 +486,18 @@ bool TextureRuntime::ReinterpretD24S8(Surface& source, Surface& dest,
         GX2InitTextureRegs(&d24_bytes);
     }
 
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     GX2Invalidate(GX2_INVALIDATE_MODE_DEPTH_BUFFER, depth.surface.image, depth.surface.imageSize);
     GX2ConvertDepthBufferToTextureSurface(&depth, &s, 0, 0);
     // The conversion sets GX2 state behind the bind cache's back
     ContextLost();
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     g_state_epoch++;
     GX2Invalidate(static_cast<GX2InvalidateMode>(GX2_INVALIDATE_MODE_COLOR_BUFFER |
                                                  GX2_INVALIDATE_MODE_TEXTURE),
@@ -528,6 +536,7 @@ bool TextureRuntime::ReinterpretD24S8(Surface& source, Surface& dest,
     GX2SetPixelSampler(&nearest_sampler, d24_sampler);
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    FbProf::NoteDraw();
     NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
     return true;
@@ -591,7 +600,10 @@ void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32
                  dest.Texture().surface.width, dest.Texture().surface.height,
                  dest.Texture().surface.pitch, static_cast<u32>(dest.Texture().surface.tileMode));
     }
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     g_state_epoch++;
 
     // Memory rows count up from rect.bottom (the GL convention the cache uses), and GX2 puts
@@ -643,6 +655,7 @@ void TextureRuntime::DrawQuad(const Surface* source, const Common::Rectangle<u32
     }
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    FbProf::NoteDraw();
     NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
 }
@@ -675,6 +688,7 @@ bool TextureRuntime::DecodeEtcOnGpu(Surface& dest, const Common::Rectangle<u32>&
     const u32 size = (width / 8) * (height / 8) * tile_bytes;
     if (data.size() < size)
         return false;
+    FbProf::Scope prof(FbProf::Op::GpuDecode, size);
     static int logged = 0;
     if (logged < 8) {
         logged++;
@@ -710,7 +724,10 @@ bool TextureRuntime::DecodeEtcOnGpu(Surface& dest, const Common::Rectangle<u32>&
     raw.compMap = 0x00010203;
     GX2InitTextureRegs(&raw);
 
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     g_state_epoch++;
     // frag_texcoord = pixel position from (rect.left, rect.bottom): x right, y along memory rows
     // (NDC y = +1 is the viewport's first row, as in DrawQuad)
@@ -740,6 +757,7 @@ bool TextureRuntime::DecodeEtcOnGpu(Surface& dest, const Common::Rectangle<u32>&
     GX2SetPixelUniformBlock(etc_block, sizeof(params), block);
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    FbProf::NoteDraw();
     NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
     WiiUMeas::TexUpload(size);
@@ -779,6 +797,7 @@ bool TextureRuntime::DecodeOnGpu(Surface& dest, const Common::Rectangle<u32>& re
     const u32 size = width * height * static_cast<u32>(p->bpp) / 8;
     if (data.size() < size)
         return false;
+    FbProf::Scope prof(FbProf::Op::GpuDecode, size);
     // The raw bytes as an RGBA8 texture, RawWidth words a row, one spare word (the shader reads
     // the word after each pixel's)
     constexpr u32 RawWidth = 1024;
@@ -823,7 +842,10 @@ bool TextureRuntime::DecodeOnGpu(Surface& dest, const Common::Rectangle<u32>& re
     raw.compMap = 0x00010203;
     GX2InitTextureRegs(&raw);
 
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     g_state_epoch++;
     // frag_texcoord = pixel position from (rect.left, rect.bottom), as DecodeEtcOnGpu
     const float w = static_cast<float>(width), h = static_cast<float>(height);
@@ -851,6 +873,7 @@ bool TextureRuntime::DecodeOnGpu(Surface& dest, const Common::Rectangle<u32>& re
     GX2SetPixelUniformBlock(texdec_block, sizeof(params), block);
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    FbProf::NoteDraw();
     NoteRendered(dest.Texture().surface.image, dest.Texture().surface.imageSize);
     MarkBusy();
     WiiUMeas::TexUpload(size);
@@ -877,7 +900,10 @@ void TextureRuntime::ClearDepth(Surface& surface, const VideoCore::TextureClear&
                  clear.texture_rect.left, clear.texture_rect.right, clear.texture_rect.bottom,
                  clear.texture_rect.top, clear.value.depth, clear.value.stencil);
     }
-    context.MakeCurrent();
+    {
+        FbProf::Scope ctx_prof(FbProf::Op::CtxSwitch);
+        context.MakeCurrent();
+    }
     g_state_epoch++;
     const auto& rect = clear.texture_rect;
     static constexpr float vertices[] = {-1, 1, 0, 0, 1, 1, 0, 0, 1, -1, 0, 0, -1, -1, 0, 0};
@@ -910,6 +936,7 @@ void TextureRuntime::ClearDepth(Surface& surface, const VideoCore::TextureClear&
     GX2SetPixelUniformBlock(depth_block, sizeof(value), block);
     GX2SetAttribBuffer(0, sizeof(vertices), 4 * sizeof(float), vertex_data);
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+    FbProf::NoteDraw();
     MarkBusy();
 }
 
@@ -1008,8 +1035,11 @@ void Surface::Allocate() {
         surface.use = GX2_SURFACE_USE_DEPTH_BUFFER;
         surface.tileMode = GX2_TILE_MODE_DEFAULT;
         GX2CalcSurfaceSizeAndAlignment(&surface);
+        std::optional<FbProf::Scope> mem_prof(std::in_place, FbProf::Op::Memset, surface.imageSize);
         surface.image = AllocGPU(surface.imageSize, surface.alignment);
         std::memset(surface.image, 0, surface.imageSize);
+        mem_prof.reset();
+        FbProf::Scope flush_prof(FbProf::Op::CpuFlush, surface.imageSize);
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU, surface.image, surface.imageSize);
         depth_buffer.viewMip = 0;
         depth_buffer.viewFirstSlice = 0;
@@ -1034,10 +1064,13 @@ void Surface::Allocate() {
     // Linear so the CPU can upload and download with row copies
     surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
     GX2CalcSurfaceSizeAndAlignment(&surface);
+    std::optional<FbProf::Scope> mem_prof(std::in_place, FbProf::Op::Memset, surface.imageSize);
     surface.image = AllocGPU(surface.imageSize, surface.alignment);
     // GX2 memory is not zeroed
     std::memset(surface.image, 0, surface.imageSize);
+    mem_prof.emplace(FbProf::Op::CpuFlush, surface.imageSize);
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, surface.image, surface.imageSize);
+    mem_prof.reset();
 
     texture.viewFirstMip = 0;
     texture.viewNumMips = 1;
@@ -1054,6 +1087,9 @@ void Surface::Allocate() {
 }
 
 void Surface::Release() {
+    std::optional<FbProf::Scope> prof; // fbprof: surfaces with memory only (not moved-from ones)
+    if (texture.surface.image || depth_buffer.surface.image)
+        prof.emplace(FbProf::Op::Release);
     if (texture.surface.image || depth_buffer.surface.image) {
         // The GPU may still reference this memory
         runtime->WaitIdle(TextureRuntime::WaitRelease);
@@ -1089,6 +1125,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     if (upload.texture_level != 0 || !texture.surface.image) {
         return;
     }
+    FbProf::Scope prof(FbProf::Op::TexWrite, upload.texture_rect.GetWidth() * upload.texture_rect.GetHeight() * 4);
     runtime->WaitIdle(TextureRuntime::WaitUpload);
     if (VideoCore::WipeLogActive()) {
         LOG_INFO(Render, "WIPE vb {} upload {:08x} {}x{} tiled {} rect x {}-{} y {}-{}",
@@ -1105,6 +1142,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                     staging.mapped.data() + y * row_bytes, row_bytes);
     }
     WiiUMeas::TexUpload(row_bytes * rect.GetHeight());
+    FbProf::Scope flush_prof(FbProf::Op::CpuFlush, texture.surface.imageSize);
     GX2Invalidate(static_cast<GX2InvalidateMode>(GX2_INVALIDATE_MODE_CPU_TEXTURE |
                                                  GX2_INVALIDATE_MODE_COLOR_BUFFER),
                   image, texture.surface.imageSize);

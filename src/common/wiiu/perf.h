@@ -96,6 +96,9 @@ void SetProfilePath(const char* path);
 void SetGuestPc(const std::uint32_t* pc);
 
 std::uint64_t Now();
+/// PERF reports so far (diag profilers log their own lines after each) and FrameEnd calls so far
+std::uint32_t ReportEpoch();
+std::uint32_t FramesDone();
 extern bool g_scopes; // battery key scopes (default on): bucket timing
 extern bool g_gpu_split; // gpusplit=1 (gd2 D14): GpuIdle / Gx2Sync buckets and a fill bucket
 // Release builds (CITRA_WIIU_RELEASE): instrumentation off by default (keys turn it back on)

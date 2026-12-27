@@ -527,6 +527,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hw/y2r.h
     hw/y2r_fast.h
     hw/y2r_ref.h
+    hw/y2r_prof.h
     loader/3dsx.cpp
     loader/3dsx.h
     loader/artic.cpp

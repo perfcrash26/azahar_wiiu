@@ -13,6 +13,7 @@
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "core/wiiu/pagemarks/write_map.h"
 #include "video_core/wiiu_meas.h"
+#include "video_core/wiiu/fbprof.h"
 #include "common/alignment.h"
 #include "common/swap.h"
 #include "common/logging/log.h"
@@ -110,6 +111,7 @@ RasterizerCache<T>::~RasterizerCache() {
 
 template <class T>
 void RasterizerCache<T>::TickFrame() {
+    FbProf::Scope prof(FbProf::Op::Tick);
     custom_tex_manager.TickFrame();
     if (WiiUMeas::g_lookmeas) [[unlikely]] {
         static u64 frames = 0, gen0 = g_cache_gen;
@@ -202,6 +204,7 @@ template <class T>
 bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
     const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
                            "RasterizerCache::AccelerateTextureCopy ({})", config.DebugName()};
+    FbProf::Scope prof(FbProf::Op::TexCopy, config.texture_copy.size);
 
     // Texture copy size is aligned to 16 byte units
     const u32 copy_size = Common::AlignDown(config.texture_copy.size, 16);
@@ -296,7 +299,10 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
         .dst_offset = {dst_rect.left, dst_rect.bottom},
         .extent = {src_rect.GetWidth(), src_rect.GetHeight()},
     };
-    runtime.CopyTextures(src_surface, dst_surface, texture_copy);
+    {
+        FbProf::Scope copy_prof(FbProf::Op::Copy, dst_params.size);
+        runtime.CopyTextures(src_surface, dst_surface, texture_copy);
+    }
 
     InvalidateRegion(dst_params.addr, dst_params.size, dst_surface_id);
     return true;
@@ -306,6 +312,7 @@ template <class T>
 bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
     const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
                            "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName()};
+    FbProf::Scope prof(FbProf::Op::DispXfer); // bytes: the destination's guest size (below)
 
     SurfaceParams src_params;
     src_params.addr = config.GetPhysicalInputAddress();
@@ -325,6 +332,7 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
     dst_params.is_tiled = config.input_linear != config.dont_swizzle;
     dst_params.pixel_format = PixelFormatFromGPUPixelFormat(config.output_format);
     dst_params.UpdateParams();
+    prof.Bytes(dst_params.size);
 
     // Using flip_vertically alongside crop_input_lines produces skewed output on hardware.
     // We have to emulate this because some games rely on this behaviour to render correctly.
@@ -366,7 +374,10 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
         .src_rect = src_rect,
         .dst_rect = dst_rect,
     };
-    runtime.BlitTextures(src_surface, dst_surface, texture_blit);
+    {
+        FbProf::Scope blit_prof(FbProf::Op::Blit, dst_params.size);
+        runtime.BlitTextures(src_surface, dst_surface, texture_blit);
+    }
 
     InvalidateRegion(dst_params.addr, dst_params.size, dst_surface_id);
     return true;
@@ -376,6 +387,7 @@ template <class T>
 bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
     const DebugScope scope{runtime, Common::Vec4f{1.f, 0.f, 1.f, 1.f},
                            "RasterizerCache::AccelerateFill ({})", config.DebugName()};
+    FbProf::Scope prof(FbProf::Op::MemFill, config.GetEndAddress() - config.GetStartAddress());
 
     SurfaceParams params;
     params.addr = config.GetStartAddress();
@@ -455,6 +467,10 @@ template <class T>
 void RasterizerCache<T>::CopySurface(Surface& src_surface, Surface& dst_surface,
                                      SurfaceInterval copy_interval) {
     MICROPROFILE_SCOPE(RasterizerCache_CopySurface);
+    FbProf::Scope prof(src_surface.type == SurfaceType::Fill                ? FbProf::Op::Clear
+                       : src_surface.res_scale == dst_surface.res_scale ? FbProf::Op::Copy
+                                                                        : FbProf::Op::Blit,
+                       boost::icl::length(copy_interval));
     const PAddr copy_addr = copy_interval.lower();
     const SurfaceParams subrect_params = dst_surface.FromInterval(copy_interval);
     ASSERT(subrect_params.GetInterval() == copy_interval);
@@ -743,6 +759,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
     // fbmemo / I7 gx2_fbmemo (rasterizer_cache/memo.h)
     const auto key_now = FbMemoNarrow(regs.reg_array.data());
     if (auto hit = FbMemoFind(using_color_fb, using_depth_fb, key_now)) {
+        FbProf::Note(FbProf::Op::MemoHit);
         return *hit;
     }
     const auto& config = regs.framebuffer.framebuffer;
@@ -920,12 +937,15 @@ SurfaceId RasterizerCache<T>::FindMatch(const SurfaceParams& params, ScaleMatch 
         WiiUMeas::g_look.find_calls++;
         look_timer.emplace(WiiUMeas::g_look.find_ns);
     }
+    FbProf::Scope find_prof(FbProf::Op::Find);
+    u32 visits = 0; // fbprof: surfaces looked at
     SurfaceId match_id{};
     bool match_valid = false;
     u32 match_scale = 0;
     SurfaceInterval match_interval{};
 
     ForEachSurfaceInRegion(params.addr, params.size, [&](SurfaceId surface_id, Surface& surface) {
+        visits++;
         if (WiiUMeas::g_lookmeas) [[unlikely]]
             WiiUMeas::g_look.find_visits++;
         const bool res_scale_matched = match_scale_type == ScaleMatch::Exact
@@ -1002,6 +1022,7 @@ SurfaceId RasterizerCache<T>::FindMatch(const SurfaceParams& params, ScaleMatch 
             return std::make_pair(surface.CanTexCopy(params), surface.GetInterval());
         });
     });
+    find_prof.Bytes(visits);
     return match_id;
 }
 
@@ -1091,6 +1112,7 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     MICROPROFILE_SCOPE(RasterizerCache_UploadSurface);
 
     const SurfaceParams load_info = surface.FromInterval(interval);
+    FbProf::Scope prof(FbProf::Op::Upload, load_info.end - load_info.addr);
     ASSERT(load_info.addr >= surface.addr && load_info.end <= surface.end);
 
     const auto staging = runtime.FindStaging(
@@ -1160,10 +1182,12 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
     const bool upmeas = WiiUMeas::g_upmeas;
     const auto t0 = upmeas ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    std::optional<FbProf::Scope> decode_prof(std::in_place, FbProf::Op::Decode, upload_data.size());
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
     const auto t1 = upmeas ? std::chrono::steady_clock::now() : t0;
 
+    decode_prof.reset();
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);
     if (dump_textures && should_dump) {
@@ -1271,7 +1295,10 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
         .texture_rect = surface.GetSubRect(flush_info),
         .texture_level = surface.LevelOf(flush_start),
     };
-    surface.Download(download, staging);
+    {
+        FbProf::Scope prof(FbProf::Op::Download, flush_end - flush_start);
+        surface.Download(download, staging);
+    }
 
     MemoryRef dest_ptr = memory.GetPhysicalRef(flush_start);
     if (!dest_ptr) [[unlikely]] {
@@ -1279,6 +1306,7 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
     }
 
     const auto download_dest = dest_ptr.GetWriteBytes(flush_end - flush_start);
+    FbProf::Scope encode_prof(FbProf::Op::Encode, flush_end - flush_start);
     EncodeTexture(flush_info, flush_start, flush_end, staging.mapped, download_dest,
                   runtime.NeedsConversion(surface));
 }
@@ -1288,6 +1316,7 @@ void RasterizerCache<T>::DownloadFillSurface(Surface& surface, SurfaceInterval i
     const u32 flush_start = boost::icl::first(interval);
     const u32 flush_end = boost::icl::last_next(interval);
     ASSERT(flush_start >= surface.addr && flush_end <= surface.end);
+    FbProf::Scope prof(FbProf::Op::FillDl, flush_end - flush_start);
 
     MemoryRef dest_ptr = memory.GetPhysicalRef(surface.addr);
     if (!dest_ptr) [[unlikely]] {
@@ -1318,6 +1347,7 @@ void RasterizerCache<T>::DownloadFillSurface(Surface& surface, SurfaceInterval i
 template <class T>
 bool RasterizerCache<T>::ValidateByReinterpretation(Surface& surface, SurfaceParams params,
                                                     const SurfaceInterval& interval) {
+    FbProf::Scope prof(FbProf::Op::Reinterp, boost::icl::length(interval));
     SurfaceId reinterpret_id =
         FindMatch<MatchFlags::Reinterpret>(params, ScaleMatch::Ignore, interval);
     if (reinterpret_id) {
@@ -1388,6 +1418,7 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
         return;
     }
 
+    FbProf::Scope prof(FbProf::Op::Flush); // bytes: what was written back
     const SurfaceInterval flush_interval(addr, addr + size);
     SurfaceRegions flushed_intervals;
     // meas=1: did this flush find GPU-written data at all (a clean one needs no GPU wait)
@@ -1410,6 +1441,7 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
                                interval.lower(), interval.upper()};
 
         SCOPE_EXIT({ flushed_intervals += interval; });
+        prof.Bytes(boost::icl::length(interval));
         if (surface.type == SurfaceType::Fill) {
             DownloadFillSurface(surface, interval);
             continue;
@@ -1445,6 +1477,7 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
         return;
     }
 
+    FbProf::Scope prof(FbProf::Op::Inval, size);
     const SurfaceInterval invalid_interval(addr, addr + size);
 
     const u64 gen_in = g_cache_gen;
@@ -1499,6 +1532,7 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
 template <class T>
 SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
                                             const SurfaceFlagBits& initial_flags) {
+    FbProf::Scope prof(FbProf::Op::Create, params.size);
     const SurfaceId surface_id = [&] {
         const u64 resource_free_tick = runtime.GetResourceFreeTick();
         // Try to find a matching texture in the deletion queue
@@ -1513,6 +1547,7 @@ SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
         // If a matching texture was found in the deletion queue, recycle it.
         if (it != sentenced.end()) {
             const SurfaceId surface_id = it->first;
+            FbProf::Note(FbProf::Op::Recycle);
             sentenced.erase(it);
             return surface_id;
         }
@@ -1530,6 +1565,7 @@ SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
 
 template <class T>
 void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
+    FbProf::Scope prof(FbProf::Op::Register);
     Surface& surface = slot_surfaces[surface_id];
     ASSERT_MSG(False(surface.flags & SurfaceFlagBits::Registered),
                "Trying to register an already registered surface");
@@ -1543,6 +1579,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
 
 template <class T>
 void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
+    FbProf::Scope prof(FbProf::Op::Register);
     Surface& surface = slot_surfaces[surface_id];
     ASSERT_MSG(True(surface.flags & SurfaceFlagBits::Registered),
                "Trying to unregister an already unregistered surface");

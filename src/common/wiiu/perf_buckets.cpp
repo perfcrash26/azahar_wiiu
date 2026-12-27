@@ -103,6 +103,12 @@ std::uint64_t Now() {
     } while (hi != hi2);
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
+std::uint32_t ReportEpoch() {
+    return report_epoch;
+}
+std::uint32_t FramesDone() {
+    return frames_done;
+}
 bool g_gpu_split = false;
 bool g_scopes = !kRelease; // release builds: off. Battery key scopes=0: bucket timing off (its cost, A/B)
 bool g_watchdog = !kRelease;

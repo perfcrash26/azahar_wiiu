@@ -265,6 +265,11 @@ void ApplyDiagKeys(const Common::FeatureKeys& k) {
     // Exp7 MHST field data pass (diag/census.h): vertex copy reasons + reuse, gx2_wait sites
     GX2::Census::g_copies = k.On("vcensus", false);
     GX2::Census::g_waits = k.On("wcensus", false);
+#ifndef CITRA_WIIU_RELEASE
+    // Exp7 fbprof (video_core/wiiu/fbprof.h; diag builds only): the GPU thread's rasterizer-cache work by
+    // operation (FBPROF lines once per PERF window); the Y2R profile reads the same key (azahar_wiiu session)
+    FbProf::g_on = k.On("fbprof", false);
+#endif
     // Exp7 Luigi data pass (video_core/wiiu/diag/reg_census.h): the gpu_regs bucket by PICA register
     Pica::RegCensus::g_on = k.On("regcensus", false);
     g_stream_buffer_bytes = StreamBufferBytes(static_cast<long>(k.Num("streammb", kStreamBufferMiB)));

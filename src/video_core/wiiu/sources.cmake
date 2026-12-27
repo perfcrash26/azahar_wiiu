@@ -23,6 +23,8 @@ target_sources(video_core PRIVATE
     wiiu/irq/irq_predictor.cpp
     wiiu/irq/irq_predictor.h
     wiiu/irq/irq_rules.h
+    wiiu/fbprof.cpp
+    wiiu/fbprof.h
     wiiu/frame_hooks.cpp
     wiiu/frame_hooks.h
     wiiu/vsh/decoded_interpreter.cpp

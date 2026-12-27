@@ -87,6 +87,7 @@ add_executable(wiiu_host_tests
     gx2/gsgpu_test.cpp
     gx2/inplace_test.cpp
     gx2/lutring_test.cpp
+    gx2/op_prof_test.cpp
     gx2/standin_test.cpp
     gx2/texdec_test.cpp
     gx2/texdec_routing_test.cpp

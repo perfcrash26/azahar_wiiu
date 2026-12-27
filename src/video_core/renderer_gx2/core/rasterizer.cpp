@@ -28,6 +28,7 @@
 #include "video_core/renderer_gx2/texture/texture_units.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
+#include "video_core/wiiu/fbprof.h"
 #include "video_core/renderer_gx2/vertex/hw_options.h"
 #include "video_core/renderer_gx2/diag/displaylist_api.h"
 #include "video_core/renderer_gx2/pixel/shared_shaders.h"
@@ -476,6 +477,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     // Everything that can make the cache upload, copy or blit happens before our state is set
     const auto fb_helper = [&] {
         WiiUPerf::Scope fb_scope(WiiUPerf::Sub::Gx2Fb);
+        FbProf::Scope fb_prof(FbProf::Op::Fb); // fbprof (diag): the gx2_fb bucket by operation
         return res_cache.GetFramebufferSurfaces(targets.color, targets.depth);
     }();
     CRUMB("fb done");
@@ -485,6 +487,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     }
     {
         WiiUPerf::Scope tex_scope(WiiUPerf::Sub::Gx2Tex);
+        FbProf::Scope tex_prof(FbProf::Op::Tex);
         SyncTextureUnits();
     }
     CRUMB("textures done");
@@ -518,6 +521,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     BindPipelineTextures(*pipeline);
     UploadUniforms(*pipeline);
     AfterBind(*pipeline, *framebuffer, hw != nullptr);
+    FbProf::NoteDraw();
     return pipeline;
 }
 
