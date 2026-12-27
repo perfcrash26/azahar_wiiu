@@ -5,7 +5,6 @@
 #include <cstring>
 #include "common/logging/log.h"
 #include "common/microprofile.h"
-#include "common/wiiu/perf.h"
 #include "core/hle/service/cam/y2r_u.h"
 #include "core/hw/y2r.h"
 #include "core/hw/y2r_fast.h"
@@ -22,6 +21,7 @@ namespace {
 
 Fast::Scratch g_scratch;
 
+#ifndef CITRA_WIIU_RELEASE
 // diag builds, key on: one Y2RFAST line per new configuration (first 16), so a kit shows which path a game takes
 void LogConfig(const Service::Y2R::ConversionConfiguration& c, Fast::Path why) {
     static Service::Y2R::ConversionConfiguration last{};
@@ -46,6 +46,7 @@ void LogConfig(const Service::Y2R::ConversionConfiguration& c, Fast::Path why) {
              c.dst.transfer_unit, c.dst.gap, c.alpha);
 }
 
+#endif
 } // namespace
 
 /**
@@ -57,8 +58,9 @@ void PerformConversion(Memory::MemorySystem& memory, Service::Y2R::ConversionCon
     if (g_fast) {
         Fast::Path why;
         const bool done = Fast::Convert(memory, cvt, g_scratch, &why);
-        if (!WiiUPerf::kRelease)
-            LogConfig(cvt, why);
+#ifndef CITRA_WIIU_RELEASE // diag builds only (release builds log nothing)
+        LogConfig(cvt, why);
+#endif
         if (done)
             return;
     }
