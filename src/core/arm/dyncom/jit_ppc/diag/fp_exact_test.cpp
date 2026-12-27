@@ -101,7 +101,7 @@ void RunFpExactTest(ARMul_State& cpu) {
         }
     }
     // JitVmlaNormal vs dyncom: the four VMLA ops, wide and narrow exponents, near-cancellation
-    for (const u32 fpscr : {0u, 0x03000000u}) {
+    for (const u32 fpscr : {0u, 0x03000000u, 0x03c00000u}) { // (+ RZ FZ DN: vfprz)
         for (int k = 0; k < 4; k++) {
             u32 tested = 0, mismatches = 0, declined = 0;
             std::string first;

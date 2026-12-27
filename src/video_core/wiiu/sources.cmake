@@ -6,6 +6,9 @@ target_sources(video_core PRIVATE
     wiiu/diag/gpu_diag.h
     wiiu/diag/pica_diag.cpp
     wiiu/diag/pica_diag.h
+    wiiu/diag/reg_census.cpp
+    wiiu/diag/reg_census.h
+    wiiu/diag/reg_census_glue.h
     wiiu/gpu_thread/gpu_thread.cpp
     wiiu/gpu_thread/gpu_thread.h
     wiiu/gpu_thread/gsp_queue.cpp
@@ -20,6 +23,8 @@ target_sources(video_core PRIVATE
     wiiu/irq/irq_predictor.cpp
     wiiu/irq/irq_predictor.h
     wiiu/irq/irq_rules.h
+    wiiu/fbprof.cpp
+    wiiu/fbprof.h
     wiiu/frame_hooks.cpp
     wiiu/frame_hooks.h
     wiiu/vsh/decoded_interpreter.cpp

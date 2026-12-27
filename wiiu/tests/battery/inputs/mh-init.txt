@@ -1,0 +1,6 @@
+# MH Gen blank save: A on "There is no data to load" and the save-creation prompts, then nothing
+650 press A 4
+750 press A 4
+850 press A 4
+950 press A 4
+1050 press A 4

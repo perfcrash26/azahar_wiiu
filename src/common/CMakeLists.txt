@@ -95,6 +95,7 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     wiiu/env.h
     wiiu/home.cpp
     wiiu/home.h
+    wiiu/op_prof.h
     wiiu/perf.h
     wiiu/perf_buckets.cpp
     wiiu/perf_internal.h

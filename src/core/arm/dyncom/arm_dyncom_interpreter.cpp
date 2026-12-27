@@ -24,6 +24,7 @@
 #include "core/arm/dyncom/arm_dyncom_dec.h"
 #include "core/arm/dyncom/arm_dyncom_interpreter.h"
 #include "core/arm/dyncom/guest_prof.h"
+#include "core/arm/dyncom/guest_hooks.h"
 #include "core/arm/dyncom/arm_dyncom_run.h"
 #include "core/arm/dyncom/arm_dyncom_thumb.h"
 #include "core/arm/dyncom/arm_dyncom_trans.h"
@@ -877,6 +878,12 @@ static int InterpreterTranslateBlock(ARMul_State* cpu, std::size_t& bb_start, u3
 
         if ((phys_addr & 0xfff) == 0) {
             inst_base->br = TransExtData::END_OF_PAGE;
+        }
+        // a guest hook's PC starts its own block, so DISPATCH sees every arrival there
+        if (AzaharGuestHooks::g_table.count != 0) [[unlikely]] {
+            if (inst_base->br == TransExtData::NON_BRANCH && !cpu->TFlag &&
+                AzaharGuestHooks::Find(phys_addr) >= 0)
+                inst_base->br = TransExtData::END_OF_PAGE;
         }
         ret = inst_base->br;
     };
@@ -1761,6 +1768,27 @@ DISPATCH: {
         if (cpu->jit)
             cpu->jit->Flush();
         cpu->cache_generation = trans_cache_generation;
+    }
+    // Guest hooks (fmvnative / fmvcheck): only with budget left, so a hook runs once per arrival
+    if (AzaharGuestHooks::g_table.count != 0) [[unlikely]] {
+        const int h = cpu->TFlag ? -1 : AzaharGuestHooks::Find(cpu->Reg[15]);
+        if (h >= 0) {
+            if (num_instrs >= cpu->NumInstrsToExecute)
+                goto END;
+            auto& t = AzaharGuestHooks::g_table;
+            t.calls[h]++;
+            AzaharGuestHooks::g_slice_instrs = num_instrs;
+            const AzaharGuestHooks::Result r = t.fn[h](*cpu, t.user[h]);
+            if (r.replaced) {
+                num_instrs += r.charge;
+                goto DISPATCH;
+            }
+            // waitskip: the rest of the budget counted, the slice ends at the hooked PC
+            if (r.end_slice) {
+                num_instrs = static_cast<unsigned>(cpu->NumInstrsToExecute);
+                goto END;
+            }
+        }
     }
     // P4 JIT: a compiled region runs only when the remaining budget covers all of it, so the
     // instruction count and the stop point are the same as dyncom's. Thumb state: key pc | 1 (jitthumb)
@@ -4799,6 +4827,7 @@ INIT_INST_LENGTH: {
 // handlers call (VADD_INST etc.: cpdo, then the exception update), without the interpreter loop
 void JitVfpCdp(ARMul_State* cpu, u32 inst) {
     const u32 t0 = ArmJitPPC::Tick();
+    const u32 fpscr_in = cpu->VFP[VFP_FPSCR]; // (cdpmode: the mode the native path saw)
     const u32 opc = (BIT(inst, 23) << 2) | (BIT(inst, 21) << 1) | BIT(inst, 20);
     if (!BIT(inst, 8) && (opc == 3 || (opc == 2 && !BIT(inst, 6)))) {
         const auto cls = [](u32 v) { const u32 e = (v >> 23) & 0xff; return e == 0 ? ((v << 1) ? 1 : 0) : e == 0xff ? 2 : 3; };
@@ -4826,12 +4855,15 @@ void JitVfpCdp(ARMul_State* cpu, u32 inst) {
     const u32 key = ArmJitPPC::CdpKey(inst);
     ArmJitPPC::g_stats.cdp_calls[key]++;
     ArmJitPPC::g_stats.cdp_ticks[key] += dt;
+    if (ArmJitPPC::g_cdp_mode) [[unlikely]]
+        ArmJitPPC::CdpModeAdd(fpscr_in, dt);
 }
 
 // P4 JIT: runs one instruction translated by JitTranslateOne through its dyncom handler. The
 // caller's flags are in the N/Z/C/V/T fields, which the loop's entry reloads from Cpsr.
 void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
     const u32 t0 = ArmJitPPC::Tick();
+    const u32 pc = cpu->Reg[15]; // (set by the region before the call)
     SAVE_NZCVT;
     const u64 budget = cpu->NumInstrsToExecute;
     cpu->NumInstrsToExecute = 1;
@@ -4842,7 +4874,10 @@ void JitRunOne(ARMul_State* cpu, u32 offset, u32 cls) {
     if (ArmJitPPC::g_stats.interp[cpu->TFlag & 1]) // (ARM or Thumb: jitthumb hands back Thumb ones)
         ArmJitPPC::g_stats.interp[cpu->TFlag & 1]--;
     ArmJitPPC::g_stats.one_calls[cls & 15]++;
-    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += dt;
+    if (ArmJitPPC::g_one_prof) [[unlikely]]
+        ArmJitPPC::OneProfAdd(cpu, pc, dt);
 }
 
 // jitexcl: LDREX / STREX (word, byte, halfword) and MRC / MCR p15 without the interpreter loop: the
@@ -4878,7 +4913,10 @@ void JitRunFast(ARMul_State* cpu, u32 inst, u32 cls) {
     }
     cpu->Reg[15] += 4;
     ArmJitPPC::g_stats.one_calls[cls & 15]++;
-    ArmJitPPC::g_stats.one_ticks[cls & 15] += ArmJitPPC::Tick() - t0;
+    const u32 dt = ArmJitPPC::Tick() - t0;
+    ArmJitPPC::g_stats.one_ticks[cls & 15] += dt;
+    if (ArmJitPPC::g_one_prof) [[unlikely]]
+        ArmJitPPC::OneProfAdd(cpu, cpu->Reg[15] - 4, dt);
 }
 
 #ifdef CITRA_WIIU_OPHIST

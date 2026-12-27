@@ -20,10 +20,12 @@
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_gx2/diag/draw_counters.h"
+#include "video_core/renderer_gx2/diag/census.h"
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
 #include "video_core/renderer_gx2/vertex/gx2_direct/gs_route.h"
 #include "video_core/renderer_gx2/vertex/hw_draw.h"
+#include "video_core/renderer_gx2/vertex/vcache_gx2.h"
 #include "video_core/renderer_gx2/vertex/word_fetch.h"
 #include "video_core/wiiu_meas.h"
 
@@ -59,6 +61,36 @@ namespace {
 std::vector<u32> gather, compact;
 std::array<u32, 65536> remap_tag{}, remap_slot{};
 u32 remap_gen = 0;
+
+// vcensus (diag/census.h): the first array refused in place in this draw, and the census helpers
+struct CensusRefused {
+    u32 loader;
+    Census::Why why;
+};
+CensusRefused census_refused{~0u, Census::Why::Count};
+bool census_tried = false; // the draw being bound tried in place first (BindVertexArrays; not GS draws)
+
+Census::CopyFacts CensusFacts(Memory::MemorySystem& memory, PAddr addr, u32 size, bool repack, bool gather) {
+    Census::CopyFacts f;
+    const bool guard = VideoCore::GpuThread::g_guard_on;
+    f.overlay = guard && VideoCore::GpuThread::OverlayPointer(addr) != nullptr;
+    f.written = guard && !f.overlay && memory.GuardWritten(addr, size);
+    f.repack = repack;
+    f.gather = gather;
+    return f;
+}
+
+// One copied array: its reason, and whether this guest range (index_min..index_max of the loader)
+// held the same bytes the last time it was copied
+void CensusCopy(Memory::MemorySystem& memory, u32 loader, bool tried_place, PAddr addr, u32 copy_bytes,
+                const u8* span, u32 span_bytes, bool repack, bool gather) {
+    Census::CopyFacts f = CensusFacts(memory, addr, copy_bytes, repack, gather);
+    f.tried_place = tried_place;
+    f.bind_refused = tried_place && census_refused.loader == loader &&
+                     census_refused.why == Census::Why::BindFail;
+    const u64 contents = span ? Common::ComputeHash64(span, span_bytes) : 0;
+    Census::g_copy_window.Copy(Census::Classify(f), Census::g_reuse.Observe(addr, span_bytes, contents), copy_bytes);
+}
 } // namespace
 
 inline const std::vector<u32>& RasterizerGX2::GatherCompact() {
@@ -117,22 +149,35 @@ inline bool RasterizerGX2::GpuMayReadLate(PAddr addr, u32 size) {
 
 inline bool RasterizerGX2::BindVertexArrays(HwDraw& d, const Pipeline& pipeline) {
     const bool try_place = g_opt.vip_on && d.is_indexed;
+    census_refused = {~0u, Census::Why::Count};
+    census_tried = try_place;
     if (try_place) {
         d.placed = BindLoaderArrays(d, pipeline, true);
         if (d.placed) {
             g_count.vip_draws++;
+            if (Census::g_copies) [[unlikely]]
+                Census::g_copy_window.draws_placed++;
             return true;
         }
         // I4 fallback: the old path from scratch (gather, copies, rebased indices)
         g_count.vip_fallbacks++;
+        if (Census::g_copies) [[unlikely]] {
+            Census::g_copy_window.draws_fellback++;
+            if (census_refused.why != Census::Why::Count)
+                Census::g_copy_window.fallback_why[static_cast<u32>(census_refused.why)]++;
+        }
         d.stream_count = 0;
         d.buffer_index = 0;
         d.streams = {};
         PlanGather(d);
         d.copied = d.use_gather ? static_cast<u32>(gather.size()) : d.vertex_count;
         g_count.gathered += d.use_gather ? 1 : 0;
+    } else if (Census::g_copies) [[unlikely]] {
+        Census::g_copy_window.draws_untried++;
     }
-    return BindLoaderArrays(d, pipeline, false);
+    const bool bound = BindLoaderArrays(d, pipeline, false);
+    census_tried = false;
+    return bound;
 }
 
 inline bool RasterizerGX2::BindLoaderArrays(HwDraw& d, const Pipeline& pipeline, bool place) {
@@ -279,6 +324,11 @@ inline bool RasterizerGX2::BindLoaderArray(HwDraw& d, const Pipeline& pipeline, 
     u8* const in_place = g_opt.vertices_in_place && !d.use_gather && !l.guarded_dynamic && !l.repack
                              ? memory.GetPhysicalPointer(l.data_addr)
                              : nullptr;
+    if (!in_place && Census::g_copies) [[unlikely]]
+        CensusCopy(memory, li, census_tried, l.data_addr,
+                   l.repack ? l.stride * d.copied : l.data_size,
+                   ArraySource(d, loader.data_offset, loader.byte_count, false), loader.byte_count * d.vertex_count,
+                   l.repack, d.use_gather);
     if (in_place)
         BindArrayWhereItIs(d, l, in_place, loader.byte_count);
     else if (l.repack)
@@ -302,8 +352,14 @@ inline bool RasterizerGX2::PlaceLoaderArray(HwDraw& d, const LoaderLayout& l) {
     const auto bind = InPlace::Place(reinterpret_cast<uintptr_t>(p0), reinterpret_cast<uintptr_t>(pmin),
                                      d.index_min, d.index_max, size, offs.data(),
                                      d.stream_count - l.first_stream, GX2_VERTEX_BUFFER_ALIGNMENT);
-    if (l.repack || l.guarded_dynamic || !bind.ok)
+    if (l.repack || l.guarded_dynamic || !bind.ok) {
+        if (Census::g_copies && census_refused.loader == ~0u) [[unlikely]] {
+            Census::CopyFacts f = CensusFacts(memory, l.data_addr, l.data_size, l.repack, d.use_gather);
+            f.bind_refused = !bind.ok;
+            census_refused = {l.loader, Census::Classify(f)};
+        }
         return false;
+    }
     for (u32 s = l.first_stream; s < d.stream_count; s++)
         d.streams[s].offset += bind.delta;
     // sync=all (k5pdirty): CPU lines of the used span flushed, GPU vertex cache dropped
@@ -332,6 +388,8 @@ inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u
     // One attribute at a time into its aligned slot; the padding stays zero (counted here, once per
     // copy: PlanRepack also runs in a failed I4 attempt)
     const u32 packed_size = l.stride * d.copied;
+    if (VCache::g_on) [[unlikely]]
+        VCache::Instance().stats.skip_repack++;
     g_count.repacked_arrays++;
     g_count.repacked_bytes += packed_size;
     u8* data = stream.Allocate(packed_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
@@ -362,6 +420,23 @@ inline void RasterizerGX2::CopyArrayRepacked(HwDraw& d, const LoaderLayout& l, u
 }
 
 inline void RasterizerGX2::CopyArray(HwDraw& d, const LoaderLayout& l, u32 data_offset, u32 byte_count) {
+    // vcache (vertex/vcache.h): a whole-range copy whose bytes match the kept copy binds that copy
+    if (VCache::g_on) {
+        if (d.use_gather) {
+            VCache::Instance().stats.skip_gather++;
+        } else if (const u8* source = ArraySource(d, data_offset, byte_count, false)) {
+            const VCache::Use kept = VCache::Instance().Get({l.data_addr, l.data_size, byte_count}, source);
+            if (kept.buffer) {
+                if (kept.written) {
+                    StreamBuffer::Commit(kept.buffer, l.data_size + VCache::kTail,
+                                         GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+                    WiiUMeas::VertexBytes(l.data_size);
+                }
+                GX2SetAttribBuffer(d.buffer_index, l.data_size + VCache::kTail, byte_count, kept.buffer);
+                return;
+            }
+        }
+    }
     // +16: a 3-element 8/16-bit attribute is fetched as 4 elements
     u8* data = stream.Allocate(l.data_size + 16, GX2_VERTEX_BUFFER_ALIGNMENT);
     ZeroLines(data, l.data_size);

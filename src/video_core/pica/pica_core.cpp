@@ -12,11 +12,13 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shadow_skip.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/pica/wiiu_shader_dump.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 #include "video_core/wiiu/diag/pica_diag.h"
+#include "video_core/wiiu/diag/reg_census_glue.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/parallel_vs.h"
 #include "video_core/wiiu_meas.h"
@@ -86,8 +88,10 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
                                          const OutputVertex& v2) {
+            const RegCensus::Sample census(RegCensus::Est::AddTri); // Wii U diag regcensus
             rasterizer->AddTriangle(v0, v1, v2);
         };
+        const RegCensus::Sample census(RegCensus::Est::Handler); // Wii U diag regcensus
         const auto vertex = OutputVertex(regs.internal.rasterizer, buffer);
         primitive_assembler.SubmitVertex(vertex, add_triangle);
     };
@@ -271,6 +275,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         return;
     }
     PicaDiag::ListScope list_diag{list, size / 4}; // Wii U diag: listrep
+    const u64 census_t0 = RegCensus::g_on ? RegCensus::Now() : 0; // Wii U diag: regcensus
 
     const u8* head = memory.GetPhysicalPointer(list);
     WiiUMeas::CmdList(head, size);
@@ -323,6 +328,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
 
                 // Process the commands that we have read so far (up to 4).
                 if (run > 0) {
+                    if (RegCensus::g_on) [[unlikely]]
+                        RegCensus::Get().w.fast_cmds += run;
                     delay_generator.AddCommands(run);
                     for (u32 i = 0; i < run; ++i) {
                         const u32 id = ids[i];
@@ -350,6 +357,9 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
 
         // Write to the requested PICA register.
         WiiUPerf::Scope regs_scope(WiiUPerf::Sub::GpuRegs);
+        // Wii U diag regcensus: this command by register (closed before regs_scope)
+        const RegCensus::Root census_root(regs_scope, header.cmd_id, header.extra_data_length,
+                                          header.group_commands != 0);
         WriteInternalReg(header.cmd_id, value, header.parameter_mask, stop_requested);
 
         // Write any extra paramters as well.
@@ -386,6 +396,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
     }
     if (g_list_end_hook) [[unlikely]] // I8 gx2_displaylists: the open GX2 display list ends with the PICA list
         g_list_end_hook();
+    if (RegCensus::g_on) [[unlikely]]
+        RegCensus::ListDone(census_t0);
 }
 
 static bool any_byte_match(u32 a, u32 b) {
@@ -1025,6 +1037,7 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
         // Whatever register stopped the batch (if we didn't reach the end)
         // needs individual handling, then resume batching after it.
         if (offset < count) {
+            const RegCensus::Nested census(id + offset, 1); // Wii U diag regcensus
             WriteInternalReg(id + offset, values[offset], mask, stop_requested);
             ++offset;
         }
@@ -1103,6 +1116,7 @@ void PicaCore::SubmitImmediate(u32 value) {
 }
 
 void PicaCore::DrawImmediate() {
+    const RegCensus::Nested census(RegCensus::kImmDraw, 1); // Wii U diag regcensus
     // Compile the vertex shader.
     shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
 
@@ -1188,27 +1202,77 @@ void PicaCore::DrawArrays(bool is_indexed) {
         return;
     // Wii U gsgpu: covered geometry-shader draws on the GPU (renderer_gx2 vertex/gs_draw.cpp);
     // false = the CPU path below, as with gsgpu=0
-    if (g_gs_gpu && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes &&
-        rasterizer->AccelerateGsDraw(is_indexed))
-        return;
+    // (regcensus: the draw's parts as nested frames, words = vertices)
+    const u32 census_vertices = regs.internal.pipeline.num_vertices;
+    if (g_gs_gpu && regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
+        const RegCensus::Nested census(RegCensus::kDrawGs, census_vertices);
+        if (rasterizer->AccelerateGsDraw(is_indexed))
+            return;
+    }
     PicaDiag::DrawPath(regs.internal, accelerate_draw, cpu_reason); // Wii U diag: HWVS line
 
     // Attempt to use hardware vertex shaders if possible.
     if (accelerate_draw) {
+        const RegCensus::Nested census(RegCensus::kDrawHw, census_vertices);
         if (rasterizer->AccelerateDrawBatch(is_indexed))
             return;
     }
 
+    // Wii U shadowskip: a shadow-mode draw the GX2 renderer would drop anyway, dropped before its
+    // vertices are shaded (pica/shadow_skip.h); routed and counted as before
+    if (ShadowSkip::g_on && DropShadowBatch(is_indexed)) [[unlikely]] {
+        WiiUShaderDump::OnDraw(regs.internal);
+        const RegCensus::Nested census(RegCensus::kCpuTris, census_vertices);
+        rasterizer->DropShadowBatch(census_vertices);
+        return;
+    }
+
     // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
-    LoadVertices(is_indexed);
+    {
+        const RegCensus::Nested census(RegCensus::kCpuLoad, census_vertices);
+        LoadVertices(is_indexed);
+    }
 
     // Draw emitted triangles.
     WiiUShaderDump::OnDraw(regs.internal);
+    const RegCensus::Nested census(RegCensus::kCpuTris, census_vertices);
     rasterizer->DrawTriangles();
 
     if (debug_context) {
         debug_context->OnEvent(DebugContext::Event::FinishedPrimitiveBatch, nullptr);
     }
+}
+
+bool PicaCore::DropShadowBatch(bool is_indexed) {
+    const auto& pipeline = regs.internal.pipeline;
+    if (!regs.internal.framebuffer.IsShadowRendering()) {
+        return false;
+    }
+    // LoadVertices' early return (no index data), same lookup
+    const auto& index_info = pipeline.index_array;
+    const bool index_ok =
+        memory.GetPhysicalPointer(pipeline.vertex_attributes.GetPhysicalBaseAddress() + index_info.offset,
+                                  is_indexed ? pipeline.num_vertices * (index_info.format != 0 ? 2 : 1)
+                                             : 1) != nullptr;
+    const ShadowSkip::Batch batch{
+        .shadow = true,
+        .gs = pipeline.use_gs != PipelineRegs::UseGS::No,
+        .debug = debug_context != nullptr,
+        .index_ok = index_ok,
+        .num_vertices = pipeline.num_vertices,
+        .topology = primitive_assembler.GetTopology(),
+        .assembler_empty = primitive_assembler.IsEmpty(),
+        .winding = primitive_assembler.HasWinding(),
+    };
+    const auto verdict = ShadowSkip::Decide(ShadowSkip::g_on, batch);
+    auto& count = ShadowSkip::g_count;
+    if (verdict == ShadowSkip::Verdict::Kept) {
+        count.kept++;
+    } else if (verdict == ShadowSkip::Verdict::Drop) {
+        count.dropped++;
+        count.dropped_vertices += pipeline.num_vertices;
+    }
+    return verdict == ShadowSkip::Verdict::Drop;
 }
 
 void PicaCore::LoadVertices(bool is_indexed) {
@@ -1240,11 +1304,14 @@ void PicaCore::LoadVertices(bool is_indexed) {
     // Compile the vertex shader for this batch.
     ShaderUnit shader_unit;
     AttributeBuffer vs_output;
-    shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
+    {
+        const RegCensus::Nested census(RegCensus::kCpuSetup, pipeline.num_vertices); // Wii U diag regcensus
+        shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
 
-    // Setup geometry pipeline in case we are using a geometry shader.
-    geometry_pipeline.Reconfigure();
-    geometry_pipeline.Setup(shader_engine.get());
+        // Setup geometry pipeline in case we are using a geometry shader.
+        geometry_pipeline.Reconfigure();
+        geometry_pipeline.Setup(shader_engine.get());
+    }
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
     // Wii U: parallel vertex shading on the vertex worker cores (wiiu/vsh/parallel_vs.h)

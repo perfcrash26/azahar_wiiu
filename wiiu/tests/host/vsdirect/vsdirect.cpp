@@ -237,6 +237,7 @@ const char *Direct::Compile(const Prog &p) {
     out.prog.code = buf.data();
     out.prog.cap = u32(buf.size());
     c->fused = true;
+    c->loops = loops;
     return c->Compile(p.in, out);
 }
 

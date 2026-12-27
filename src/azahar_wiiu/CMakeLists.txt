@@ -15,6 +15,8 @@ add_executable(azahar_wiiu
     battery/input_script.cpp
     battery/input_script.h
     battery/runner.cpp
+    battery/seed_home.cpp
+    battery/seed_home.h
     compat/atomic64.cpp
     compat/entropy.cpp
     diag/coreinit_exports.cpp

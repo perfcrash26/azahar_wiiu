@@ -1282,7 +1282,10 @@ invalid:
 // neg_acc = inst bit 20 (VMLA 0/0, VMLS 1/0, VNMLA 1/1, VNMLS 0/1)
 bool VmlaNormalValues(u32 fpscr, bool neg_product, bool neg_acc, u32 d, u32 n, u32 m, u32& result_out,
                       u32& exceptions_out) {
-    if (fpscr & (FPSCR_LENGTH_MASK | FPSCR_STRIDE_MASK | FPSCR_RMODE_MASK))
+    // round to nearest, or toward zero (vfprz); the caller drops LEN / STRIDE for a bank-0 destination
+    const u32 rmode = fpscr & FPSCR_RMODE_MASK;
+    if ((fpscr & (FPSCR_LENGTH_MASK | FPSCR_STRIDE_MASK)) ||
+        (rmode != FPSCR_ROUND_NEAREST && rmode != FPSCR_ROUND_TOZERO))
         return false;
     const auto exponent_of = [](u32 v) { return static_cast<int>((v >> 23) & 0xff); };
     if (static_cast<u32>(exponent_of(d) - 1) > 253 || static_cast<u32>(exponent_of(n) - 1) > 253 ||
@@ -1320,13 +1323,13 @@ bool VmlaNormalValues(u32 fpscr, bool neg_product, bool neg_acc, u32 d, u32 n, u
             sign ^= 0x8000;
             m_sig = ~m_sig + 1;
         } else if (m_sig == 0) {
-            sign = 0; // round to nearest
+            sign = 0; // round to nearest or toward zero (only RM gives -0)
         }
     } else {
         m_sig = n_sig + m_sig;
     }
 
-    // vfp_single_normaliseround, round to nearest, normal results only
+    // vfp_single_normaliseround, round to nearest or toward zero (incr 0), normal results only
     u32 result, exceptions = 0;
     if (m_sig == 0) {
         result = sign << 16;
@@ -1340,9 +1343,12 @@ bool VmlaNormalValues(u32 fpscr, bool neg_product, bool neg_acc, u32 d, u32 n, u
         }
         if (exponent < 0)
             return false; // underflow
-        u32 incr = 1 << VFP_SINGLE_LOW_BITS;
-        if ((significand & (1 << (VFP_SINGLE_LOW_BITS + 1))) == 0)
-            incr -= 1;
+        u32 incr = 0;
+        if (rmode == FPSCR_ROUND_NEAREST) {
+            incr = 1 << VFP_SINGLE_LOW_BITS;
+            if ((significand & (1 << (VFP_SINGLE_LOW_BITS + 1))) == 0)
+                incr -= 1;
+        }
         if ((significand + incr) < significand) {
             exponent += 1;
             significand = (significand >> 1) | (significand & 1);
@@ -1371,7 +1377,9 @@ bool JitVmlaNormal(ARMul_State* state, u32 inst) {
     const u32 sn = (BITS(inst, 16, 19) << 1) | BIT(inst, 7);
     const u32 sm = (BITS(inst, 0, 3) << 1) | BIT(inst, 5);
     u32 result, exceptions;
-    if (!VmlaNormalValues(fpscr, BIT(inst, 6), BIT(inst, 20), state->ExtReg[sd], state->ExtReg[sn],
+    // dyncom's bank rule: a destination in S0-S7 makes the op scalar whatever LEN / STRIDE say
+    const u32 mode = (sd & 0x18) == 0 ? fpscr & ~(FPSCR_LENGTH_MASK | FPSCR_STRIDE_MASK) : fpscr;
+    if (!VmlaNormalValues(mode, BIT(inst, 6), BIT(inst, 20), state->ExtReg[sd], state->ExtReg[sn],
                           state->ExtReg[sm], result, exceptions))
         return false;
     state->ExtReg[sd] = result;

@@ -10,6 +10,7 @@
 #include "video_core/pica/shader_unit.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/shader/shader.h"
+#include "video_core/wiiu/diag/reg_census_glue.h"
 #include "video_core/wiiu/vsh/parallel_vs.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
 
@@ -67,19 +68,27 @@ bool Applies(u32 num_vertices, bool debugging, bool geometry_shader) {
 }
 
 void Run(const Draw& d) {
-    PlanWork(d);
-    outputs.resize(work.size());
-    VertexWorkers::Run(static_cast<u32>(work.size()), [&](u32, u32 begin, u32 end) {
-        ShaderUnit unit;
-        for (u32 i = begin; i < end; ++i) {
-            AttributeBuffer input;
-            d.loader.LoadVertex(d.base_address, work[i].index, work[i].vertex, input,
-                                d.input_default_attributes);
-            unit.LoadInput(d.vs, input);
-            d.engine.Run(d.setup, unit);
-            unit.WriteOutput(d.vs, outputs[i]);
-        }
-    });
+    {
+        const RegCensus::Nested census(RegCensus::kParPlan, d.num_vertices); // Wii U diag regcensus
+        PlanWork(d);
+        outputs.resize(work.size());
+    }
+    {
+        // (regcensus: words = the vertices shaded, after the vertex cache)
+        const RegCensus::Nested census(RegCensus::kParRun, static_cast<u32>(work.size()));
+        VertexWorkers::Run(static_cast<u32>(work.size()), [&](u32, u32 begin, u32 end) {
+            ShaderUnit unit;
+            for (u32 i = begin; i < end; ++i) {
+                AttributeBuffer input;
+                d.loader.LoadVertex(d.base_address, work[i].index, work[i].vertex, input,
+                                    d.input_default_attributes);
+                unit.LoadInput(d.vs, input);
+                d.engine.Run(d.setup, unit);
+                unit.WriteOutput(d.vs, outputs[i]);
+            }
+        });
+    }
+    const RegCensus::Nested census(RegCensus::kParSubmit, d.num_vertices); // Wii U diag regcensus
     for (u32 index = 0; index < d.num_vertices; ++index)
         d.geometry_pipeline.SubmitVertex(outputs[slot_of[index]]);
 }

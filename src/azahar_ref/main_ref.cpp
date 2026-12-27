@@ -48,6 +48,8 @@
 #include "core/hle/kernel/thread.h"
 #include "core/hle/service/service.h"
 #include "input_common/main.h"
+#include "core/wiiu/waitskip/waitskip.h"
+#include "core/hw/y2r.h"
 #include "video_core/gpu.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/pica/pica_core.h"
@@ -203,12 +205,14 @@ void ApplySettings() {
 #if defined(__powerpc__) && !defined(__powerpc64__)
     // P4 ARM->PPC JIT (PowerPC qemu reference only): battery key jit=1 or AZAHAR_JIT=1
     ArmJitPPC::g_enabled = Battery::Flag("jit", false) || Common::AzaharEnv("JIT") != nullptr;
-    // AZAHAR_PROF=<frame>: guest-code profile (GPROF lines) from that emulated frame on
-    g_prof_from = Common::AzaharEnv("PROF") ? std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10) : 0;
-    g_prof_from = Common::AzaharEnv("PROF") ? static_cast<u32>(std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10)) : 0;
-    GuestProf::g_on = g_prof_from != 0; // (counters reset at that frame)
     LOG_INFO(Frontend, "ARM JIT {}", ArmJitPPC::g_enabled ? "on" : "off");
 #endif
+    // AZAHAR_PROF=<frame>: guest-code profile (GPROF lines) from that emulated frame on, any host (it
+    // counts in the interpreter, so not with the PowerPC JIT on). Was inside the PowerPC block above.
+    g_prof_from = Common::AzaharEnv("PROF") ? static_cast<u32>(std::strtoul(Common::AzaharEnv("PROF"), nullptr, 10)) : 0;
+    GuestProf::g_on = g_prof_from != 0; // (counters reset at that frame)
+    if (g_prof_from)
+        LOG_INFO(Frontend, "GPROF from frame {}", g_prof_from);
     // Decoded shader interpreter (results must match): AZAHAR_FASTVS=0 or battery key fastvs=0 off
     if (const char* v = Common::AzaharEnv("FASTVS"))
         Pica::Shader::g_decoded_interpreter = std::atoi(v) != 0;
@@ -296,6 +300,10 @@ int main(int argc, char** argv) {
     Common::Log::SetGlobalFilter(log_filter);
     LOG_INFO(Frontend, "Azahar reference {} {}", Common::g_scm_branch, Common::g_scm_desc);
     Battery::FlushLog();
+    if (!Battery::SeedError().empty()) { // seedhome=1 (copies from <out>/sdmc etc.) failed
+        Battery::Result("SEEDFAIL", "error=" + Battery::SeedError());
+        return 1;
+    }
 
     ApplySettings();
     // AZAHAR_AUDIO_DUMP=<file>: raw DSP output (s16 stereo, little-endian here)
@@ -334,6 +342,11 @@ int main(int argc, char** argv) {
             ret = 1;
         } else {
             system.RegisterCoreLoopThreadId();
+            // y2rfast=1 (off by default): as the Wii U app's Session::LoadGame
+            HW::Y2R::g_fast = Battery::Flag("y2rfast", false);
+            // waitskip=1 (off by default): as the Wii U app's Session::LoadGame
+            if (Battery::Flag("waitskip", false))
+                AzaharWiiU::WaitSkip::Start(system);
             // Script development: AZAHAR_SAVE_AT=<frame> writes a save state to AZAHAR_STATE;
             // AZAHAR_LOAD=<file> starts from one (the frame count continues from the saved frame)
             const char* state_path = Common::AzaharEnv("STATE");

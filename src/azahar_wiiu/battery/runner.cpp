@@ -5,10 +5,12 @@
 // The battery runner: picks this launch's run, keeps the state files and the RESULT line.
 // Parsing is in config.cpp, hashes and dumps in checkpoint.cpp.
 
+#include <chrono>
 #include <cstdio>
 #include <sys/stat.h>
 #include "azahar_wiiu/battery/battery.h"
 #include "azahar_wiiu/battery/config.h"
+#include "azahar_wiiu/battery/seed_home.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
 
@@ -16,7 +18,7 @@ namespace Battery {
 
 namespace {
 bool active = false;
-std::string id = "0", name, dir, run_dir, last;
+std::string id = "0", name, home, dir, run_dir, last, seed_error;
 int run_n = 0, run_of = 0;
 Config::Keys values; // global lines, then the run's keys on top
 std::vector<std::string> pending_log;
@@ -55,6 +57,24 @@ void MakeRunDir(bool fresh) {
     mkdir(run_dir.c_str(), 0777);
 }
 
+// seedhome=1: the run folder starts with a copy of the app folder's saves, NAND and system data
+// (what a normal launch reads), not empty. The app folder is only read
+void SeedRunDir() {
+    if (!Flag("seedhome", false))
+        return;
+    const auto t0 = std::chrono::steady_clock::now();
+    SeedHome::Stats stats;
+    const bool ok = SeedHome::Seed(home, run_dir, stats);
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t0).count();
+    Note("[battery] seedhome " + std::string(ok ? "ok" : "FAILED") + ": bytes=" +
+         std::to_string(stats.bytes) + " files=" + std::to_string(stats.files) +
+         " dirs=" + std::to_string(stats.dirs) + " skipped=" + std::to_string(stats.skipped) +
+         " ms=" + std::to_string(ms) + " from " + home + (ok ? "" : " error: " + stats.error));
+    if (!ok)
+        seed_error = stats.error;
+}
+
 // The run named `force_run`, without touching the state files (the reference runner)
 bool SelectForced(const std::vector<std::string>& runs, const std::string& force_run,
                   const std::string& cfg) {
@@ -67,6 +87,7 @@ bool SelectForced(const std::vector<std::string>& runs, const std::string& force
     Config::AddRunKeys(runs[i], values);
     run_n = run_of = i + 1; // never relaunches
     MakeRunDir(true);
+    SeedRunDir();
     active = true;
     Note("[battery] " + id + " run " + name + " (reference, " + cfg + ")");
     return true;
@@ -91,6 +112,7 @@ bool SelectNext(const std::vector<std::string>& runs, const std::string& cfg) {
     run_of = static_cast<int>(runs.size());
     WriteText(dir + "pending.txt", name + "\n");
     MakeRunDir(Flag("fresh", true));
+    SeedRunDir();
 
     active = true;
     Note("[battery] " + id + " run " + std::to_string(run_n) + "/" + std::to_string(run_of) +
@@ -116,6 +138,7 @@ bool Select(const std::string& sd_home, const std::string& content, const std::s
     if (values.count("battery"))
         id = values["battery"];
 
+    home = sd_home;
     const std::string root = sd_home + "battery/";
     dir = root + id + "/";
     mkdir(root.c_str(), 0777);
@@ -149,6 +172,10 @@ bool Flag(const std::string& key, bool def) {
 
 std::vector<u32> Frames(const std::string& key) {
     return Config::ParseFrames(Get(key));
+}
+
+const std::string& SeedError() {
+    return seed_error;
 }
 
 const std::string& RunDir() {

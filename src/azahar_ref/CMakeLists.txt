@@ -4,6 +4,7 @@ add_executable(azahar_ref
     ../azahar_wiiu/battery/checkpoint.cpp
     ../azahar_wiiu/battery/config.cpp
     ../azahar_wiiu/battery/runner.cpp
+    ../azahar_wiiu/battery/seed_home.cpp
     ../azahar_wiiu/diag/guest_threads.cpp
     ../azahar_wiiu/battery/input_script.cpp
     ../azahar_wiiu/input/input_wiiu.cpp

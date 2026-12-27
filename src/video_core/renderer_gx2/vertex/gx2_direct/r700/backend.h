@@ -53,11 +53,13 @@ extern int gMutant;
 
 class Builder {
 public:
-    static constexpr u32 kMaxOps = 8192, kMaxGroups = 4096, kMaxClauses = 1024, kMaxCf = 1024, kMaxDepth = 48;
+    // array sizes; the limits of a compile are half of them (the sizes before Azahar vsloop) unless Reset(.., big)
+    static constexpr u32 kMaxOps = 16384, kMaxGroups = 8192, kMaxClauses = 2048, kMaxCf = 2048, kMaxDepth = 48;
     static constexpr u32 kGprLimit = 48;
 
     // fuse: ADD of a MUL_IEEE result becomes MULADD_IEEE, first operand first, as Mesa does (CafeGLSL; gx2_vs_nofma does not stop it)
-    void Reset(bool fuse = false);
+    // big (Azahar vsloop: dispatch-loop programs): the whole arrays; else half of each, as before
+    void Reset(bool fuse = false, bool big = false);
     void IsProduct(const Src &dst, const Src &a, const Src &b);  // dst now holds a * b (for fuse)
     // returns the op (valid until Reset); on overflow a scratch op, and Fail() is set
     Op &Add(u16 op, int dst, int dchan, Src a = {}, Src b = {}, Src c = {}, u32 lit = 0);
@@ -99,7 +101,9 @@ private:
     void Dce(const Export *exports, u32 numExports);
     u32 Allocate(Export *exports, u32 numExports, u32 fixedGprs);
     struct Range { int first, last; u16 reg, tie, next, start; u8 gpr, pick[2], use; };  // reg = vreg * 4 + channel; pick per pass
-    static constexpr u32 kMaxRanges = 12000, kSpread = 24;
+    static constexpr u32 kMaxRanges = 24000, kSpread = 24;
+    u32 maxOps_ = kMaxOps / 2, maxGroups_ = kMaxGroups / 2, maxClauses_ = kMaxClauses / 2, maxCf_ = kMaxCf / 2;
+    u32 maxRanges_ = kMaxRanges / 2, maxBody_ = kMaxGroups * 4;  // dwords
     u16 NewRange(u32 reg, int last);
     u16 Tied(u16 a) const;
     u32 Levels(u32 begin, u32 end);
@@ -152,7 +156,7 @@ private:
     struct CfWord { u32 w0, w1; u8 kind; };  // kind: 0 plain, 1 = w0 is a body offset (ALU), 2 = fetch body offset
     CfWord cf_[kMaxCf];
     u32 ncf_ = 0;
-    u32 body_[2 * 16384];  // clause bodies, qword units from the body start
+    u32 body_[kMaxGroups * 8];  // clause bodies, qword units from the body start
     u32 nb_ = 0;           // dwords
     bool labelAtEnd_ = false;
     u32 push_ = 0, loop_ = 0, maxStack_ = 0;

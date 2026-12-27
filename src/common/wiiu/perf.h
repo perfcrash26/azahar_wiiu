@@ -59,6 +59,8 @@ enum class Sub : int {
     GpuIdle,     // gpusplit=1 (gd2 D14): GPU thread waiting for work or for its item's prediction slot
     Gx2Sync,     // gpusplit=1 (gd2 D14): rasterizer flush / invalidate of guest memory (surface sync)
     GpuItem,     // gpusplit=1 (gd2 D14): a GPU-thread queue item (self: its work outside the finer buckets)
+    Y2r,         // y2r:u StartConversion: the YUV -> RGB conversion (video players), nested in Service
+    Y2rFlush,    // y2r:u StartConversion: the rasterizer flush of the destination, nested in Service
     Count
 };
 
@@ -94,6 +96,9 @@ void SetProfilePath(const char* path);
 void SetGuestPc(const std::uint32_t* pc);
 
 std::uint64_t Now();
+/// PERF reports so far (diag profilers log their own lines after each) and FrameEnd calls so far
+std::uint32_t ReportEpoch();
+std::uint32_t FramesDone();
 extern bool g_scopes; // battery key scopes (default on): bucket timing
 extern bool g_gpu_split; // gpusplit=1 (gd2 D14): GpuIdle / Gx2Sync buckets and a fill bucket
 // Release builds (CITRA_WIIU_RELEASE): instrumentation off by default (keys turn it back on)
@@ -137,6 +142,10 @@ public:
     Sub Bucket() const {
         return sub;
     }
+    /// The nested scopes' time so far (what this scope's self time leaves out; regcensus)
+    std::uint64_t Children() const {
+        return children;
+    }
 
 private:
     Sub sub;
@@ -166,6 +175,9 @@ inline void SetGuestPc(const std::uint32_t*) {}
 class Scope {
 public:
     explicit Scope(Sub) {}
+    std::uint64_t Children() const {
+        return 0;
+    }
 };
 
 #endif

@@ -40,6 +40,7 @@ endif()
 # Azahar sources the tests link (pure code only)
 add_library(azahar_host_src STATIC
     ${AZAHAR_SRC}/azahar_wiiu/battery/config.cpp
+    ${AZAHAR_SRC}/azahar_wiiu/battery/seed_home.cpp
     ${AZAHAR_SRC}/azahar_wiiu/ui/title_text.cpp
     ${AZAHAR_SRC}/common/wiiu/home.cpp
     ${AZAHAR_SRC}/video_core/texture/etc1.cpp
@@ -56,6 +57,11 @@ add_library(azahar_host_src STATIC
     ${AZAHAR_SRC}/video_core/shader/generator/shader_gen.cpp
     ${AZAHAR_SRC}/video_core/pica/shader_setup.cpp
     ${AZAHAR_SRC}/video_core/pica/shader_unit.cpp
+    ${AZAHAR_SRC}/video_core/pica/primitive_assembly.cpp # shadowskip (gpu/shadow_skip_test.cpp)
+    # guest hook table (core/guest_hooks_test.cpp; ResetTranslationBuffer is a stub there)
+    ${AZAHAR_SRC}/core/arm/dyncom/guest_hooks.cpp
+    # waitskip: loop signatures (core/waitskip_test.cpp)
+    ${AZAHAR_SRC}/core/wiiu/waitskip/waitskip_sigs.cpp
 )
 target_include_directories(azahar_host_src PUBLIC
     ${AZAHAR_SRC}
@@ -75,31 +81,46 @@ target_compile_options(azahar_host_src PRIVATE -w)
 add_executable(wiiu_host_tests
     app/battery_config_test.cpp
     app/home_paths_test.cpp
+    app/battery_seed_test.cpp
     app/title_text_test.cpp
+    gx2/census_test.cpp
     gx2/cfsplit_test.cpp
     gx2/displaylist_test.cpp
     gx2/fbmemo_test.cpp
     gx2/gsgpu_test.cpp
     gx2/inplace_test.cpp
     gx2/lutring_test.cpp
+    gx2/op_prof_test.cpp
     gx2/standin_test.cpp
     gx2/texdec_test.cpp
     gx2/texdec_routing_test.cpp
     gx2/texture_rules_test.cpp
+    gx2/vcache_test.cpp
     gx2/vspath_keys_test.cpp
     gx2/wordfetch_test.cpp
     gpu/irq_rules_test.cpp
+    gpu/reg_census_test.cpp
     gpu/write_map_test.cpp
     gpu/overlay_test.cpp
     gpu/idle_rules_test.cpp
+    gpu/shadow_skip_test.cpp
     core/guard_rules_test.cpp
     core/byte_order_test.cpp
     core/exclusive_rules_test.cpp
+    core/guest_prof_test.cpp
+    core/guest_hooks_test.cpp
+    core/waitskip_test.cpp
+    core/one_prof_test.cpp
+    core/media_swar_test.cpp
+    core/cdp_mode_test.cpp
+    core/vfp_rz_test.cpp
+    core/y2r_fast_test.cpp
     support/log_stub.cpp
     vsdirect/programs.cpp
     vsdirect/t1_encoder_test.cpp
     vsdirect/t2_t3_test.cpp
     vsdirect/t4_mutants_test.cpp
+    vsdirect/t5_vsloop_test.cpp
     vsdirect/vsdirect.cpp
 )
 target_link_libraries(wiiu_host_tests PRIVATE azahar_host_src Catch2::Catch2WithMain)
@@ -130,3 +151,6 @@ if (AZAHAR_CAFEGLSL_X86_DIR)
     target_link_libraries(standin_gen PRIVATE azahar_host_src
         ${AZAHAR_CAFEGLSL_X86_DIR}/lib/libcafeglsl.a z pthread dl)
 endif()
+
+# vfprz: the host FPU's rounding mode is changed at run time in this file
+set_source_files_properties(core/vfp_rz_test.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math")

@@ -41,6 +41,18 @@ extern bool g_thread_time;
 void ThreadSvc(u32 tid, u32 svc);
 extern void (*g_thread_svc_hook)(u32 svc);
 
+/// onepc=1 (implies threadtime=1): hand-backs (JitRunOne / JitRunFast) by guest PC, operation and guest thread,
+/// with their time: a JITONEPC line per stats window (diag/one_prof.cpp, diag/one_prof_core.h)
+extern bool g_one_prof;
+void OneProfAdd(ARMul_State* cpu, u32 pc, u32 ticks);
+void LogOneProf();
+
+/// cdpmode=1: the guest FPSCR mode (RMode, LEN, STRIDE, FZ, DN) at each JitVfpCdp call, with its time: a
+/// JITCDPMODE line per stats window (diag/one_prof.cpp, diag/cdp_mode_core.h)
+extern bool g_cdp_mode;
+void CdpModeAdd(u32 fpscr, u32 ticks);
+void LogCdpMode();
+
 /// fptest=1: at JIT start, native PPC single-precision ops vs dyncom's VFP routines on random
 /// normal operands (bit-exactness for the native fast paths); results over the log
 extern bool g_fptest;

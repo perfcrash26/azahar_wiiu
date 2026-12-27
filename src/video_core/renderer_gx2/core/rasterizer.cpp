@@ -28,6 +28,7 @@
 #include "video_core/renderer_gx2/texture/texture_units.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/renderer_gx2/core/rasterizer.h"
+#include "video_core/wiiu/fbprof.h"
 #include "video_core/renderer_gx2/vertex/hw_options.h"
 #include "video_core/renderer_gx2/diag/displaylist_api.h"
 #include "video_core/renderer_gx2/pixel/shared_shaders.h"
@@ -35,6 +36,7 @@
 #include "video_core/renderer_gx2/pixel/standin_ps.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
+#include "video_core/renderer_gx2/core/stream_size.h"
 #include <coreinit/cache.h>
 
 // GPU cycle samplers (gx2.rpl exports wut has no header for)
@@ -174,7 +176,7 @@ GX2LogicOp LogicOp(FramebufferRegs::LogicOp op) {
 RasterizerGX2::RasterizerGX2(Memory::MemorySystem& memory, Pica::PicaCore& pica,
                              VideoCore::CustomTexManager& custom_tex_manager,
                              VideoCore::RendererBase& renderer)
-    : VideoCore::RasterizerAccelerated{memory, pica}, stream{STREAM_BUFFER_SIZE},
+    : VideoCore::RasterizerAccelerated{memory, pica}, stream{g_stream_buffer_bytes},
       runtime{renderer, context, stream},
       res_cache{memory, custom_tex_manager, runtime, regs, renderer} {
     VideoCore::GpuThread::g_gpu_drain = [] { GX2DrawDone(); };
@@ -475,6 +477,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     // Everything that can make the cache upload, copy or blit happens before our state is set
     const auto fb_helper = [&] {
         WiiUPerf::Scope fb_scope(WiiUPerf::Sub::Gx2Fb);
+        FbProf::Scope fb_prof(FbProf::Op::Fb); // fbprof (diag): the gx2_fb bucket by operation
         return res_cache.GetFramebufferSurfaces(targets.color, targets.depth);
     }();
     CRUMB("fb done");
@@ -484,6 +487,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     }
     {
         WiiUPerf::Scope tex_scope(WiiUPerf::Sub::Gx2Tex);
+        FbProf::Scope tex_prof(FbProf::Op::Tex);
         SyncTextureUnits();
     }
     CRUMB("textures done");
@@ -517,6 +521,7 @@ const RasterizerGX2::Pipeline* RasterizerGX2::BeginDraw(const Vertex::GpuProgram
     BindPipelineTextures(*pipeline);
     UploadUniforms(*pipeline);
     AfterBind(*pipeline, *framebuffer, hw != nullptr);
+    FbProf::NoteDraw();
     return pipeline;
 }
 

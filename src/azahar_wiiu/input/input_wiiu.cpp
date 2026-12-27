@@ -56,6 +56,8 @@ std::array<SDL_Joystick*, MaxJoysticks> joysticks{};
 bool native = false;
 bool touch_down = false;
 int touch_x = 0, touch_y = 0;
+// Save-state hotkey: the GamePad TV button (its TV menu is off while the app runs)
+std::atomic<bool> tv_held{false};
 
 template <std::size_t N>
 u32 MapButtons(u32 hold, const std::pair<u32, int> (&map)[N]) {
@@ -113,6 +115,7 @@ void PollNative(u32 extra_buttons) {
     VPADReadError error = VPAD_READ_SUCCESS;
     if (VPADRead(VPAD_CHAN_0, &vpad, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
         state |= MapButtons(vpad.hold, VpadMap);
+        tv_held.store((vpad.hold & VPAD_BUTTON_TV) != 0, std::memory_order_relaxed);
         use_sticks(vpad.leftStick.x, vpad.leftStick.y, vpad.rightStick.x, vpad.rightStick.y, true);
         VPADTouchData touch{};
         VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &touch, &vpad.tpNormal);
@@ -226,6 +229,7 @@ void Init() {
     native = GX2Output::Active();
     if (native) {
         KPADInit();
+        VPADSetTVMenuInvalid(VPAD_CHAN_0, TRUE); // the TV button is the save-state hotkey
         WPADEnableURCC(TRUE);
         return;
     }
@@ -311,6 +315,10 @@ u32 ButtonBit(const std::string& name) {
 }
 
 bool SaveHotkeyHeld() {
+#ifdef CITRA_WIIU_GX2_FRONTEND
+    if (native)
+        return tv_held.load(std::memory_order_relaxed);
+#endif
     return (buttons.load(std::memory_order_relaxed) >> BtnLStick) & 1;
 }
 
@@ -327,6 +335,7 @@ void Shutdown() {
     Input::UnregisterFactory<Input::AnalogDevice>("wiiu");
 #ifdef CITRA_WIIU_GX2_FRONTEND
     if (native) {
+        VPADSetTVMenuInvalid(VPAD_CHAN_0, FALSE);
         KPADShutdown();
         return;
     }

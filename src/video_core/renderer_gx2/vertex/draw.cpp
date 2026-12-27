@@ -20,6 +20,7 @@
 #include "common/wiiu_perf.h"
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shadow_skip.h"
 #include "video_core/renderer_gx2/diag/draw_counters.h"
 #include "video_core/renderer_gx2/diag/vertex_debug.h"
 #include "video_core/renderer_gx2/vertex/attrib_format.h"
@@ -28,6 +29,8 @@
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/wiiu_meas.h"
+#include "video_core/renderer_gx2/diag/census.h"
+#include "video_core/renderer_gx2/vertex/vcache_gx2.h"
 
 namespace GX2 {
 
@@ -110,6 +113,18 @@ u64 VsKeyHash(const PicaVSConfig& config, const ExtraVSConfig& extra) {
 
 bool Contains(const std::vector<u64>& list, u64 value) {
     return !list.empty() && std::find(list.begin(), list.end(), value) != list.end();
+}
+
+/// vcacheidx (vertex/vcache.h): the index buffer made from these guest indices before (null: copy
+/// as before); a new one is flushed here
+template <class Fill>
+const void* CachedIndices(const VCache::Key& key, const u8* source, u32 size, Fill&& fill) {
+    const VCache::Use kept = VCache::Instance().GetMade(key, source, size, fill);
+    if (kept.buffer && kept.written) {
+        StreamBuffer::Commit(kept.buffer, size + VCache::kTail, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+        WiiUMeas::IndexBytes(size);
+    }
+    return kept.buffer;
 }
 
 } // namespace
@@ -320,6 +335,18 @@ inline void RasterizerGX2::DrawIndexedInPlace(HwDraw& d, GX2PrimitiveMode mode) 
     }
     // copied as host u16 (swapped or widened), no rebase
     const u32 size = count * 2;
+    if (VCache::g_index && d.index_source) [[unlikely]] {
+        const u32 source_size = count * (d.index_u16 ? 2 : 1);
+        const VCache::Key key{index_addr, source_size, d.index_u16 ? 2u : 1u, VCache::kIndexHost, 0};
+        if (const void* kept = CachedIndices(key, d.index_source, size, [&](u8* out) {
+                InPlace::HostIndices(reinterpret_cast<u16*>(out), d.index_source, count, d.index_u16);
+            })) {
+            idx_scope.reset();
+            WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
+            GX2DrawIndexedEx(mode, count, GX2_INDEX_TYPE_U16, kept, 0, 1);
+            return;
+        }
+    }
     u16* indices = reinterpret_cast<u16*>(stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT));
     ZeroStreamLines(indices, size);
     InPlace::HostIndices(indices, d.index_source, count, d.index_u16);
@@ -341,24 +368,29 @@ inline void RasterizerGX2::DrawIndexedRebased(HwDraw& d, GX2PrimitiveMode mode) 
     const std::vector<u32>& compact = GatherCompact();
     const bool wide = d.copied > 0xFFFF;
     const u32 size = count * (wide ? 4 : 2);
+    const GX2IndexType type = wide ? GX2_INDEX_TYPE_U32 : GX2_INDEX_TYPE_U16;
+    if (VCache::g_index && !d.use_gather && source) [[unlikely]] {
+        // the rebased indices are made from the guest indices and min alone (both in the key)
+        const PAddr index_addr = d.base_address + regs.pipeline.index_array.offset;
+        const VCache::Key key{index_addr, count * (d.index_u16 ? 2 : 1), d.index_u16 ? 2u : 1u,
+                              wide ? VCache::kIndexRebased32 : VCache::kIndexRebased16, min};
+        if (const void* kept = CachedIndices(key, source, size, [&](u8* out) {
+                InPlace::RebasedIndices(out, source, count, d.index_u16, min, wide, nullptr);
+            })) {
+            idx_scope.reset();
+            WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
+            GX2DrawIndexedEx(mode, count, type, kept, 0, 1);
+            return;
+        }
+    }
     u8* indices = stream.Allocate(size, GX2_VERTEX_BUFFER_ALIGNMENT);
     ZeroStreamLines(indices, size);
-    for (u32 k = 0; k < count; k++) {
-        const u32 index =
-            d.use_gather ? compact[k]
-                         : (d.index_u16 ? static_cast<u32>(source[2 * k] | (source[2 * k + 1] << 8))
-                                        : source[k]) -
-                               min;
-        if (wide)
-            reinterpret_cast<u32*>(indices)[k] = index;
-        else
-            reinterpret_cast<u16*>(indices)[k] = static_cast<u16>(index);
-    }
+    InPlace::RebasedIndices(indices, source, count, d.index_u16, min, wide, d.use_gather ? compact.data() : nullptr);
     StreamBuffer::Commit(indices, size, GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
     WiiUMeas::IndexBytes(size);
     idx_scope.reset();
     WiiUPerf::Scope draw_scope(WiiUPerf::Sub::Gx2Draw);
-    GX2DrawIndexedEx(mode, count, wide ? GX2_INDEX_TYPE_U32 : GX2_INDEX_TYPE_U16, indices, 0, 1);
+    GX2DrawIndexedEx(mode, count, type, indices, 0, 1);
 }
 
 namespace {
@@ -395,6 +427,12 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
              Pica::not_accelerated_vertices, c.cpu_gs, c.cpu_lighting, c.cpu_shadow, c.pair_cpu);
     c.draws = c.vertices = c.fallbacks = c.pending = c.too_large = c.gathered = c.addr_cpu = c.nest_cpu = c.pred_cpu = 0;
     LogGsCounts(); // HWVS gs (gs_draw.cpp)
+    if (Pica::ShadowSkip::g_on) {
+        auto& s = Pica::ShadowSkip::g_count;
+        LOG_INFO(Render, "HWVS shadowskip dropped={} ({} verts) kept={}", s.dropped, s.dropped_vertices,
+                 s.kept);
+        s = {};
+    }
     {
         const auto& r = Pica::cpu_draw_reason;
         const auto& t = Pica::cpu_draw_topology;
@@ -417,6 +455,42 @@ void Vertex::LogSummaryEvery2s(std::size_t fetch_shaders) {
         if (g_opt.word_fetch)
             LOG_INFO(Render, "VTXWF plans={} streams={}", c.word_arrays, c.word_streams);
         c.word_arrays = c.word_streams = 0;
+    }
+    if (Census::g_copies || Census::g_waits) {
+        static u32 census_last_frame = 0;
+        const u32 now = Census::g_frames.load(std::memory_order_relaxed);
+        const u32 frames = now - census_last_frame;
+        census_last_frame = now;
+        if (Census::g_copies) {
+            LOG_INFO(Render, "{} reuse_entries={}", Census::g_copy_window.Line(frames), Census::g_reuse.Size());
+            Census::g_copy_window = {};
+        }
+        if (Census::g_waits) {
+            LOG_INFO(Render, "{}", Census::g_wait_window.Line(frames));
+            Census::g_wait_window = {};
+        }
+    }
+    if (VCache::g_on) {
+        auto& vc = VCache::Instance();
+        const auto& s = vc.stats;
+        LOG_INFO(Render,
+                 "VCACHE hits={} ({}KB) new={} changed={} ({}KB) dynamic={} full={} evicted={} "
+                 "not_offered gather={} repack={} | entries={} live={}KB pending={}KB",
+                 s.hits, s.hit_bytes >> 10, s.writes_new, s.writes_changed, s.write_bytes >> 10,
+                 s.bypass_dynamic, s.bypass_full, s.evictions, s.skip_gather, s.skip_repack, vc.Entries(),
+                 vc.LiveBytes() >> 10, vc.PendingBytes() >> 10);
+        vc.stats = {};
+    }
+    if (VCache::g_index) {
+        // vcacheidx: index buffers (entries / live / pending / evicted are shared with VCACHE)
+        auto& vc = VCache::Instance();
+        const auto& s = vc.index_stats;
+        LOG_INFO(Render,
+                 "VCACHEIDX hits={} ({}KB) new={} changed={} ({}KB) dynamic={} full={} | entries={} live={}KB "
+                 "pending={}KB",
+                 s.hits, s.hit_bytes >> 10, s.writes_new, s.writes_changed, s.write_bytes >> 10,
+                 s.bypass_dynamic, s.bypass_full, vc.Entries(), vc.LiveBytes() >> 10, vc.PendingBytes() >> 10);
+        vc.index_stats = {};
     }
     LutRingLog();
     last = OSGetSystemTime();

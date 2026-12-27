@@ -58,14 +58,19 @@ struct Direct {
     std::unique_ptr<i9::Compiler> c = std::make_unique<i9::Compiler>();
     std::vector<u8> buf = std::vector<u8>(1 << 18);
     i9::VsOutput out;
+    bool loops = false;  // vsloop (i9::Compiler::loops)
     const char *Compile(const Prog &p);
     Shader Get() const { return {out.prog.code, out.prog.size, &out.regs}; }
 };
 
 std::string DataPath(const char *file);
 bool LoadPrograms(const std::string &path, Progs &out, std::string &err);
+// VSDUMP lines of a diag build's log (key vsdump): one program per configuration hash, named <prefix>-<hash>
+bool LoadDump(const std::string &path, const std::string &prefix, Progs &out, std::string &err);
 void Finish(Prog &p);  // VsInput from cfg / ex
 Progs Directed();
+// a program with outputs o0 (position) and o1 (color), END appended; swizzle words padded to 128 (Finish)
+std::unique_ptr<Prog> MakeProgram(const char *name, std::vector<u32> code, std::vector<u32> swz, u32 mainOffset);
 std::unique_ptr<Prog> RandomProgram(int k);  // rand<k>, the same programs as gxlab i9test
 
 std::string Check(const Prog &p, const Shader &s, int sets, u32 seed, T2 &t);  // microcode vs reference, "" = equal

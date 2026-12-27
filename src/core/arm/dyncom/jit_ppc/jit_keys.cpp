@@ -48,7 +48,9 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     // p131/p134 (exact, hashes unchanged): with jitvaddr MK7 +0.9% play / +1.6% steady, NSMB2 +2.2%
     g_vfp_cold = k.On("jitvcold", true);
     g_vfp_addr = k.On("jitvaddr", true);
-    g_thread_time = k.On("threadtime", false);
+    g_one_prof = k.On("onepc", false); // hand-backs by guest PC / op / thread (diag)
+    g_cdp_mode = k.On("cdpmode", false); // FPSCR mode at each VFP fallback (diag)
+    g_thread_time = g_one_prof || k.On("threadtime", false); // (onepc: the thread ids)
     g_fwd = k.On("jitfwd", true);
     g_cached_branch = k.On("jitcb", true);   // J0: conditional branches on cached flags
     g_sched_lookup = k.On("jitsched", true); // memory checks around the table load
@@ -61,6 +63,8 @@ void ApplyKeys(const Common::FeatureKeys& k) {
     g_vfp_movrr = k.On("jitvmovrr", true);  // exp5; console A/B 12-20: MH Stories +1.7 %, others flat
     g_svc_tick = k.On("svctick", true);      // exp5; console A/B 12-21 (with markwords): MH Stories +7.3 %
     g_jit_svc = g_svc_tick && k.On("jitsvc", false); // exp5: SVC 0x28 inside regions (JitSvcTick)
+    g_jit_media = k.On("jitmedia", false);   // Exp7: ARMv6 media ops natively (translate/media.cpp)
+    g_vfp_rz = k.On("vfprz", false);         // Exp7: native VFP under round-toward-zero (translate/vfp_rz.h)
     g_vmla_hw = k.On("vmlahw", false);       // V1: VMLA as a real 3DS (fmuls + fadds)
     // G3: VFP arithmetic straight on the FPU: no operand/result class checks, no inexact flag
     // (normal results identical; sticky flags, flush-to-zero and NaN details may differ)

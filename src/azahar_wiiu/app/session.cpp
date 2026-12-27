@@ -26,6 +26,10 @@
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
+#include "core/wiiu/waitskip/waitskip.h"
+#include "core/hw/y2r.h"
+#include "core/hw/y2r_prof.h"
+#include "video_core/wiiu/diag/reg_census.h"
 #include "video_core/wiiu/gpu_thread/gpu_thread.h"
 #include "video_core/wiiu/vsh/vertex_workers.h"
 #include "video_core/renderer_gx2/pixel/shader_cache.h"
@@ -59,6 +63,10 @@ int Session::Run() {
         LOG_CRITICAL(Frontend, "No game: none picked, or none in {}games/", AppStorage::HomePath());
         ret = 1;
         status = "LOADFAIL";
+    } else if (launch.battery && !Battery::SeedError().empty()) {
+        LOG_CRITICAL(Frontend, "seedhome copy failed: {}", Battery::SeedError());
+        ret = 1;
+        status = "SEEDFAIL";
     } else {
         LoadAndRun();
     }
@@ -122,6 +130,15 @@ bool Session::LoadGame() {
     Fastmem::g_sticky = KeyOn("fmsticky", false); // core-0 stall hunt: no runtime remaps
     if (ok) {
         StartFastmem();
+        // y2rfast (Exp7, off by default): bit-exact fast Y2R conversion (core/hw/y2r_fast.h)
+        HW::Y2R::g_fast = KeyOn("y2rfast", false);
+#ifndef CITRA_WIIU_RELEASE
+        // fbprof (diag builds; core/hw/y2r_prof.h): Y2RPROF lines (the GPU side reads the key in GX2::ApplyKeys)
+        HW::Y2R::Prof::g_on = KeyOn("fbprof", false);
+#endif
+        // waitskip (Exp7, off by default): the uMovie player busy-wait ends the slice when idle (core/wiiu/waitskip)
+        if (KeyOn("waitskip", false))
+            AzaharWiiU::WaitSkip::Start(system);
     } else {
         LOG_CRITICAL(Frontend, "Failed to load {}: {} {}", path, static_cast<int>(result),
                      system.GetStatusDetails());
@@ -299,6 +316,7 @@ void Session::Finish() {
     if (const u32 frames = window.EmulatedFrames(); frames > 0) {
         WiiUPerf::Report(frames, true);
         Measure::Report(frames);
+        Pica::RegCensus::LogEnd(); // regcensus: the run total
         const double secs = GX2Output::Ticks() / 1000.0;
         LOG_INFO(Frontend, "RUN SUMMARY frames={} seconds={:.1f} avg_fps={:.2f}", frames,
                  secs, frames / secs);

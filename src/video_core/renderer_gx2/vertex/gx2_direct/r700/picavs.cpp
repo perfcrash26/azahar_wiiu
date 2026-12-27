@@ -35,7 +35,8 @@ inline u32 Mask(u32 desc) { return (desc >> 3 & 1) | (desc >> 1 & 2) | (desc << 
 // ------------------------------------------------------------------------------------------------ registers
 // registers the program can reach (over-approximation: linear walk of every reachable range)
 void Compiler::Scan() {
-    struct R { u32 b, e; } st[64];
+    struct R { u32 b, e; } st[256];
+    const u32 most = dispatch_ ? 256 : 64;  // vsloop: every call and jump target of the program can be pending
     u32 seen[128] = {}, n = 0;
     st[n++] = {in_->mainOffset, in_->codeWords};
     const auto src = [&](u32 r) {
@@ -62,8 +63,15 @@ void Compiler::Scan() {
                 else { src(w >> 12 & 127); if (!one) src(w >> 7 & 31); }
                 if (op < 0x20 && op != P_MOVA) dst(w >> 21 & 31);
                 usesAddr_ |= (w >> 19 & 3) != 0;
+            } else if (dispatch_ && (op == P_CALL || op == P_CALLC || op == P_CALLU || op == P_JMPC || op == P_JMPU)) {
+                // vsloop: also every jump target (jumps back reach code a linear walk does not); a range already
+                // walked from its start is not pushed again
+                const u32 d = FlowDest(w);
+                if (d >= in_->codeWords || d >= 4096 || (seen[d >> 5] >> (d & 31) & 1)) continue;
+                if (n == most) { Fail("too many calls"); return; }
+                st[n++] = {d, op == P_JMPC || op == P_JMPU ? in_->codeWords : d + FlowNum(w)};
             } else if (op == P_CALL || op == P_CALLC || op == P_CALLU) {
-                if (n == 64) { Fail("too many calls"); return; }
+                if (n == most) { Fail("too many calls"); return; }
                 st[n++] = {FlowDest(w), FlowDest(w) + FlowNum(w)};
             } else if (op == P_END) {
                 // code after an END is reached by jumps and IF sides only: keep walking, it costs nothing but a register
@@ -392,7 +400,7 @@ void Compiler::Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop) {
         else switch (op) {
         case P_NOP: break;
         case P_END: {
-            if (inLoop) { Fail("END in a loop"); return; }
+            if (inLoop || inDispatch_) { Fail("END in a loop"); return; }
             const bool last = depth == 0 && !no;
             if (!last) {
                 endPending_ = true;
@@ -486,7 +494,7 @@ void Compiler::Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop) {
                 region(c, !inv, dst);
                 break;
             }
-            if (inLoop) { Fail("crossing jump in a loop"); return; }
+            if (inLoop || inDispatch_) { Fail("crossing jump in a loop"); return; }
             Jump *j = nullptr;
             for (u32 i = 0; i < sub.n; i++)
                 if (sub.jumps[i].label == dst) j = &sub.jumps[i];
@@ -517,6 +525,108 @@ void Compiler::Range(u32 begin, u32 end, Sub &sub, u32 depth, bool inLoop) {
         if (ends_ != ends && op != P_END) endGuard = 0;  // an END inside it: the guard around this code was tested before
         pc = next;
     }
+}
+
+// ------------------------------------------------------------------------------------------------ vsloop: dispatch loop
+// The main level from the entry: every instruction the program can reach there without entering an IF side, a loop body
+// or a subroutine (those stay nested pieces), both ways at each jump. Labels: the entry, every jump target, the
+// instruction after every jump. A label inside a nested piece cannot be a dispatch block.
+const char *Compiler::Walk(u32 entry, u32 end, bool &back) {
+    back = false;
+    std::memset(main_, 0, sizeof main_);
+    std::memset(label_, 0, sizeof label_);
+    std::memset(nested_, 0, sizeof nested_);
+    if (end > 4096 || entry >= end) return "program size";
+    u32 n = 0;
+    walk_[n++] = u16(entry);
+    SetBit(label_, entry);
+    const char *why = nullptr;
+    while (n) {
+        for (u32 pc = walk_[--n];;) {
+            if (pc >= end) { why = "runs past the program"; break; }
+            if (Bit(main_, pc)) break;
+            SetBit(main_, pc);
+            const u32 w = in_->code[pc], op = Opcode(w), dst = FlowDest(w), num = FlowNum(w);
+            if (op == P_JMPC || op == P_JMPU) {
+                if (dst >= end) { why = "jump past the program"; break; }
+                back |= dst <= pc;
+                SetBit(label_, dst);
+                SetBit(label_, pc + 1);
+                const u32 to[2] = {dst, pc + 1};
+                for (const u32 t : to)
+                    if (!Bit(main_, t) && n < 8192) walk_[n++] = u16(t);
+                break;
+            }
+            if (op == P_END) break;
+            u32 next = pc + 1;
+            if (op == P_IFC || op == P_IFU) {
+                if (dst <= pc || dst + num > end) { why = "IF range"; break; }
+                next = dst + num;
+            } else if (op == P_LOOP) {
+                if (dst <= pc || dst + 1 > end) { why = "LOOP range"; break; }
+                next = dst + 1;
+            }
+            for (u32 k = pc + 1; k < next; k++) SetBit(nested_, k);
+            pc = next;
+        }
+    }
+    for (u32 pc = 0; pc < end && !why; pc++)
+        if (Bit(label_, pc) && Bit(nested_, pc)) why = "jump into an IF side or a loop body";
+    return why;
+}
+
+// LOOP { IF (pc == L) { code from L to the next label, jump or END } ... BREAK IF pc == -1 }: a block ends by setting pc
+// to the next label (fall-through), a jump's target or the next instruction, or -1 (END). Blocks run in program order, so
+// forward jumps and fall-throughs go on in the same pass; a jump back takes one more pass (the hardware loop counts up to
+// 4095 passes: GX2LoopVar 0x1000FFF). Inside a block the code is a Range at depth 1: no END or crossing jump in its
+// nested pieces (not covered); a PICA LOOP is a loop inside the dispatch loop.
+void Compiler::Dispatch(u32 entry, u32 end) {
+    const Src pcr = pcReg_;
+    To(pcr, MOV, KLit, {}, {}, entry);
+    b_.Loop();
+    Mark();
+    loops_++;
+    const auto isJump = [](u32 op) { return op == P_JMPC || op == P_JMPU; };
+    for (u32 s = 0; s < end && !b_.Failed(); s++) {
+        if (!Bit(label_, s) || !Bit(main_, s)) continue;
+        b_.If(Put(SETE_INT, pcr, KLit, {}, s), false);
+        Mark();
+        for (u32 pc = s; !b_.Failed();) {
+            if (pc != s && Bit(label_, pc)) { To(pcr, MOV, KLit, {}, {}, pc); break; }
+            const u32 w = in_->code[pc], op = Opcode(w), dst = FlowDest(w), num = FlowNum(w);
+            if (isJump(op)) {
+                out_->picaOps++;
+                if (dst == pc + 1) { To(pcr, MOV, KLit, {}, {}, pc + 1); break; }
+                bool inv = false;
+                const Src c = op == P_JMPC ? Cond(w, inv) : UniBool(w >> 22 & 15);
+                if (op == P_JMPU) inv = num & 1;
+                const Src taken = inv ? Put(SETE_INT, c, K0) : Put(SETNE_INT, c, K0);
+                const Src to = Put(MOV, KLit, {}, {}, dst);
+                To(pcr, CNDE_INT, taken, KLit, to, pc + 1);
+                break;
+            }
+            if (op == P_END) { out_->picaOps++; To(pcr, MOV, Src{SEL_M1_INT}); break; }
+            // a straight piece: up to the next label, jump or END (IF sides and loop bodies inside it)
+            u32 q = pc;
+            while (q < end && (q == pc || !Bit(label_, q))) {
+                const u32 v = in_->code[q], o = Opcode(v);
+                if (isJump(o) || o == P_END) break;
+                q = o == P_IFC || o == P_IFU ? FlowDest(v) + FlowNum(v) : o == P_LOOP ? FlowDest(v) + 1 : q + 1;
+            }
+            if (q >= end) { Fail("runs past the program"); return; }
+            Sub sub;
+            sub.begin = pc; sub.end = q;
+            inDispatch_ = true;  // a PICA LOOP inside is allowed (it nests in the dispatch loop), an END or crossing jump not
+            Range(pc, q, sub, 1, false);
+            inDispatch_ = false;
+            pc = q;
+        }
+        b_.EndIf();
+        Mark();
+    }
+    b_.BreakIf(Put(SETE_INT, pcr, Src{SEL_M1_INT}), false);
+    b_.EndLoop();
+    Mark();
 }
 
 }  // namespace i9
@@ -623,12 +733,21 @@ const char *Compiler::CompileGs(const VsInput &in, const GsInput &gs, VsOutput &
 const char *Compiler::Body(const VsInput &in, VsOutput &out) {
     in_ = &in; out_ = &out;
     srcIn_ = inGpr_; dstOut_ = result_ = outGpr_; block_ = kPicaBlock;
-    b_.Reset(fused);
+    b_.Reset(fused);  // (again below with the larger limits for a dispatch loop)
     inputs_ = temps_ = 0;
     usesAddr_ = endPending_ = false;
     visits_ = calls_ = ends_ = flagNext_ = scratchAt_ = fetchAt_ = nf_ = 0;
     out.picaOps = 0;
     for (FetchSlot &f : fetch_) f.base = -1;
+    // vsloop: a jump back at the main level makes it a dispatch loop (Walk, Dispatch); otherwise nothing changes
+    dispatch_ = inDispatch_ = false;
+    if (loops) {
+        bool back = false;
+        const char *why = Walk(in.mainOffset, in.codeWords, back);
+        if (back && why) return why;
+        dispatch_ = back;
+        if (dispatch_) b_.Reset(fused, true);  // the whole uber-shader from every entry: larger limits
+    }
     Scan();
     if (b_.Failed()) return b_.Failed();
     if (gs_) temps_ |= gsTemps_;  // GS temporaries reuse the VS's registers: written before read (GsCheck)
@@ -678,7 +797,9 @@ const char *Compiler::Body(const VsInput &in, VsOutput &out) {
 
     Sub sub;
     sub.begin = in.mainOffset; sub.end = in.codeWords;
-    Range(in.mainOffset, in.codeWords, sub, 0, false);
+    pcReg_ = Src{u16(state2), 3};
+    if (dispatch_) Dispatch(in.mainOffset, in.codeWords);
+    else Range(in.mainOffset, in.codeWords, sub, 0, false);
     if (b_.Failed()) return b_.Failed();
     if (gs_) { GsBody(); if (b_.Failed()) return b_.Failed(); }
     Emit();

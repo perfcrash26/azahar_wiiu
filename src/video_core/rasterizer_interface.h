@@ -81,6 +81,10 @@ public:
         return false;
     }
 
+    /// Wii U shadowskip (pica/shadow_skip.h): a shadow-mode CPU-path draw of `vertices` list
+    /// vertices dropped before LoadVertices; the rasterizer's side effects of DrawTriangles for it
+    virtual void DropShadowBatch([[maybe_unused]] u32 vertices) {}
+
     virtual void LoadDefaultDiskResources(
         [[maybe_unused]] const std::atomic_bool& stop_loading,
         [[maybe_unused]] const DiskResourceLoadCallback& callback) {}

@@ -4,6 +4,7 @@
 
 #include "video_core/pica/pica_core.h"
 #include "video_core/wiiu/frame_hooks.h"
+#include "video_core/renderer_gx2/diag/census.h"
 #include "video_core/wiiu_meas.h"
 
 namespace VideoCore {
@@ -29,6 +30,13 @@ void TopScreenSwap(Pica::PicaCore& pica, PAddr shown) {
         if (shown != meas_last) {
             meas_last = shown;
             WiiUMeas::Frame();
+        }
+    }
+    if (GX2::Census::g_copies || GX2::Census::g_waits) {
+        static PAddr census_last = 0;
+        if (shown != census_last) {
+            census_last = shown;
+            GX2::Census::g_frames.fetch_add(1, std::memory_order_relaxed);
         }
     }
     if (pica.frameskip != 0) {

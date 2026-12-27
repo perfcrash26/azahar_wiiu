@@ -65,6 +65,13 @@ struct PrimitiveAssembler {
     }
 
     /**
+     * Wii U shadowskip (pica/shadow_skip.h): whether the next Shader-topology triangle is flipped.
+     */
+    bool HasWinding() const {
+        return winding;
+    }
+
+    /**
      * Returns the current topology.
      */
     PipelineRegs::TriangleTopology GetTopology() const {

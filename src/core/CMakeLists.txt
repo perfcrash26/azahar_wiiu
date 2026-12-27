@@ -8,8 +8,11 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/arm_dyncom_dec.cpp
     arm/dyncom/arm_dyncom_dec.h
     arm/dyncom/arm_dyncom_interpreter.cpp
+    arm/dyncom/guest_hooks.cpp
+    arm/dyncom/guest_hooks.h
     arm/dyncom/guest_prof.cpp
     arm/dyncom/guest_prof.h
+    arm/dyncom/guest_prof_core.h
     arm/dyncom/arm_dyncom_interpreter.h
     arm/dyncom/arm_dyncom_run.h
     arm/dyncom/arm_dyncom_thumb.cpp
@@ -21,6 +24,9 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/diag/fp_exact_test.cpp
     arm/dyncom/jit_ppc/diag/guest_funcs.cpp
     arm/dyncom/jit_ppc/diag/hooks.h
+    arm/dyncom/jit_ppc/diag/one_prof.cpp
+    arm/dyncom/jit_ppc/diag/one_prof_core.h
+    arm/dyncom/jit_ppc/diag/cdp_mode_core.h
     arm/dyncom/jit_ppc/diag/jit_diag.h
     arm/dyncom/jit_ppc/diag/region_dump.cpp
     arm/dyncom/jit_ppc/diag/stats_report.cpp
@@ -54,6 +60,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     arm/dyncom/jit_ppc/translate/handback.cpp
     arm/dyncom/jit_ppc/translate/thumb.cpp
     arm/dyncom/jit_ppc/translate/load_store.cpp
+    arm/dyncom/jit_ppc/translate/media.cpp
+    arm/dyncom/jit_ppc/translate/media_swar.h
     arm/dyncom/jit_ppc/translate/memory_access.cpp
     arm/dyncom/jit_ppc/translate/slow_paths.cpp
     arm/dyncom/jit_ppc/translate/slow_paths.h
@@ -310,6 +318,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/service/cam/cam_u.h
     hle/service/cam/y2r_u.cpp
     hle/service/cam/y2r_u.h
+    hle/service/cam/y2r_types.h
     hle/service/cecd/cecd.cpp
     hle/service/cecd/cecd.h
     hle/service/cecd/cecd_ndm.cpp
@@ -516,6 +525,9 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hw/unique_data.h
     hw/y2r.cpp
     hw/y2r.h
+    hw/y2r_fast.h
+    hw/y2r_ref.h
+    hw/y2r_prof.h
     loader/3dsx.cpp
     loader/3dsx.h
     loader/artic.cpp
@@ -567,6 +579,7 @@ set(AZAHAR_JIT_TRANSLATOR_SOURCES
     arm/dyncom/jit_ppc/translate/vfp_data.cpp
     arm/dyncom/jit_ppc/translate/vfp_load_store.cpp
     arm/dyncom/jit_ppc/translate/handback.cpp
+    arm/dyncom/jit_ppc/translate/media.cpp
     arm/dyncom/jit_ppc/translate/thumb.cpp
     arm/dyncom/jit_ppc/regions/compile.cpp
 )
