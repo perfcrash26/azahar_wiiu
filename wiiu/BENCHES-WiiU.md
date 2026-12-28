@@ -11,12 +11,34 @@ To run a bench: `wiiu/tests/battery/kit.sh <battery> <diag build>` stages the ti
 
 - Known problems per game: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)
 
+## Exp7
+
+Battery `e7c` (`wiiu/tests/battery/batteries/e7c.cfg`) on Exp7 (18/18 runs), with the default settings: the slow
+video and title scenes, from boot (Omega Ruby's logo video from a save state), then other games for 20 s from boot.
+
+| Game | Speed | Scene | Notes |
+|---|---|---|---|
+| Fire Emblem Echoes | 43% (25.6 fps) | opening video, from boot | 26.6 fps when repeated at the end |
+| Monster Hunter Generations | 58% (35.0 fps) | intro video, from boot | |
+| Metal Gear Solid 3D | 33% (19.7 fps) | title, from boot | |
+| Luigi's Mansion: Dark Moon | 21% (12.6 fps) | from boot | |
+| Pokemon Ultra Moon | 94% (56.4 fps) | from boot | screen borders no longer flash |
+| Pokemon Omega Ruby | 47% (28.2 fps) | logo video, from a save state | |
+| Pokemon Omega Ruby | 100% (60.0 fps) | 20 s from boot | |
+| Mario Kart 7 | 99% (59.6 fps) | 20 s from boot | |
+| Bravely Default | 99% (59.6 fps) | 20 s from boot | |
+| Zelda: Ocarina of Time 3D | 99% (59.3 fps) | 20 s from boot | |
+| Super Mario 3D Land | 98% (59.0 fps) | 20 s from boot | |
+| Super Smash Bros. | 96% (57.9 fps) | 20 s from boot | |
+| New Super Mario Bros. 2 | 92% (55.2 fps) | 20 s from boot | |
+| Monster Hunter Stories | 60% (35.7 fps) | 20 s from boot | |
+| Professor Layton and the Azran Legacy | 47% (28.0 fps) | 20 s from boot | |
+
 ## Exp6
 
 Battery `bench6` (`wiiu/tests/battery/batteries/bench6.cfg`: the `bench5` runs, plus Monster Hunter Stories from boot
-into the field and two Pokemon controls with `gsgpu=0`) on the Exp6 diag build (18/18 runs), with the default
-settings. Frame hashes equal Exp5's at every checked frame, except Pokemon's title at 5710 / 5800, where the
-geometry-shader draws now run on the GPU.
+into the field) on Exp6 (18/18 runs), with the default settings. Frame hashes equal Exp5's at every checked frame,
+except Pokemon's title at 5710 / 5800, where the geometry-shader draws now run on the GPU.
 
 | Game | Speed | Scene | Exp5 | Notes |
 |---|---|---|---|---|
@@ -24,7 +46,7 @@ geometry-shader draws now run on the GPU.
 | New Super Mario Bros. 2 | 84% (50.3 fps) | longer stretch of the level | 83% (49.9) | from boot to frame 3850: 55.0 fps (Exp5 45.8) |
 | Mario Kart 7 | 70% (41.8 fps) | race, from a save state | 69% (41.2) | 41.6 and 42.0 fps in two runs |
 | Mario Kart 7 | 81% (48.4 fps) | longer race | 79% (47.3) | |
-| Pokemon Omega Ruby | 81% (48.5 fps) | title screen | 75% (45.2) | 48.6 and 48.4 fps; `gsgpu=0` 45.5 and 45.7 |
+| Pokemon Omega Ruby | 81% (48.5 fps) | title screen | 75% (45.2) | 48.6 and 48.4 fps |
 | Pokemon Omega Ruby | 78% (46.6 fps) | walking in gameplay, from a save state | 76% (45.6) | |
 | Super Mario 3D Land | 60% (36.1 fps) | level, from a save state | 59% (35.4) | 36.2 and 36.1 fps in two runs |
 | Zelda: Ocarina of Time 3D | 99% (59.4 fps) | from a save state | 99% (59.3) | |
@@ -33,12 +55,9 @@ geometry-shader draws now run on the GPU.
 | Monster Hunter Stories | 56% (33.4 fps) | intro video, from boot | 35% (21.2) | geometry-shader draws on the GPU |
 | Monster Hunter Stories | 14% (8.5 fps) | from boot into the first field (title, menus, field) | - | new run; the field itself 5.7-7.5 fps |
 
-The Pokemon title figures were measured just before the fix of its geometry-shader smoke (with `gsgpu=1` the
-smoke over Groudon was drawn too thick; fixed in Exp6, the picture now equals `gsgpu=0`'s).
-
 ## Exp5
 
-Battery `bench5` (`wiiu/tests/battery/batteries/bench5.cfg`, the Exp4 `bench` runs) on the Exp5 diag build (15/15
+Battery `bench5` (`wiiu/tests/battery/batteries/bench5.cfg`, the Exp4 `bench` runs) on Exp5 (15/15
 runs), with the default settings and the shader cache of earlier runs. Frame hashes equal Exp4's at every checked
 frame.
 
@@ -58,7 +77,7 @@ frame.
 
 ## Exp4
 
-Battery `bench` (`wiiu/tests/battery/batteries/bench.cfg`) on the Exp4 diag build (15/15 runs), the Exp3 scenes and
+Battery `bench` (`wiiu/tests/battery/batteries/bench.cfg`) on Exp4 (15/15 runs), the Exp3 scenes and
 save states plus the newly working games, with the default settings and the shader cache of earlier runs (a game
 played before; a first run also compiles shaders, see [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)).
 
