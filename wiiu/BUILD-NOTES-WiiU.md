@@ -10,7 +10,7 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
 - Release download: `Azahar-WiiU-Exp7.zip`, one top folder holding the `wiiu` folder to copy to the SD root, the
   release notes, licences and `SHA256SUMS`.
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Fire Emblem Echoes opening video 25.6 fps, Monster Hunter
-  Generations intro 35.0 fps, Metal Gear Solid 3D title 19.7 fps, Luigi's Mansion: Dark Moon 12.6 fps.
+  Generations intro 35.0 fps.
 - Video players (`waitskip`, default on): the uMovie player's busy-wait loop is found by its code signature (not by
   title) and its CPU slice ends early when an iteration finds nothing to do, so the emulated CPU jumps to the next
   event. Fire Emblem Echoes and Monster Hunter Generations.

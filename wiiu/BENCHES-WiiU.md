@@ -13,16 +13,14 @@ To run a bench: `wiiu/tests/battery/kit.sh <battery> <diag build>` stages the ti
 
 ## Exp7
 
-Battery `e7c` (`wiiu/tests/battery/batteries/e7c.cfg`) on Exp7 (18/18 runs), with the default settings: the slow
+Battery `e7c` (`wiiu/tests/battery/batteries/e7c.cfg`) on Exp7, with the default settings: the slow
 video and title scenes, from boot (Omega Ruby's logo video from a save state), then other games for 20 s from boot.
 
 | Game | Speed | Scene | Notes |
 |---|---|---|---|
-| Fire Emblem Echoes | 43% (25.6 fps) | opening video, from boot | 26.6 fps when repeated at the end |
+| Fire Emblem Echoes | 43% (25.6 fps) | opening video, from boot | |
 | Monster Hunter Generations | 58% (35.0 fps) | intro video, from boot | |
-| Metal Gear Solid 3D | 33% (19.7 fps) | title, from boot | |
-| Luigi's Mansion: Dark Moon | 21% (12.6 fps) | from boot | |
-| Pokemon Ultra Moon | 94% (56.4 fps) | from boot | screen borders no longer flash |
+| Pokemon Ultra Moon | 94% (56.4 fps) | from boot | |
 | Pokemon Omega Ruby | 47% (28.2 fps) | logo video, from a save state | |
 | Pokemon Omega Ruby | 100% (60.0 fps) | 20 s from boot | |
 | Mario Kart 7 | 99% (59.6 fps) | 20 s from boot | |
@@ -37,7 +35,7 @@ video and title scenes, from boot (Omega Ruby's logo video from a save state), t
 ## Exp6
 
 Battery `bench6` (`wiiu/tests/battery/batteries/bench6.cfg`: the `bench5` runs, plus Monster Hunter Stories from boot
-into the field) on Exp6 (18/18 runs), with the default settings. Frame hashes equal Exp5's at every checked frame,
+into the field) on Exp6 (16 runs), with the default settings. Frame hashes equal Exp5's at every checked frame,
 except Pokemon's title at 5710 / 5800, where the geometry-shader draws now run on the GPU.
 
 | Game | Speed | Scene | Exp5 | Notes |

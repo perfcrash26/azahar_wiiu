@@ -30,8 +30,6 @@ SPEED (console; 60 fps = full speed)
   Video and title scenes, from boot:
   Fire Emblem Echoes        opening video ~26 fps (43 %)
   Monster Hunter Gen.       intro video ~35 fps (58 %)
-  Metal Gear Solid 3D       title ~20 fps (33 %)
-  Luigi's Mansion: Dark M.  ~13 fps (21 %)
   Pokemon Ultra Moon        ~56 fps (94 %)
   Pokemon Omega Ruby        logo video ~28 fps (47 %)
   The first 20 s from boot: Omega Ruby, Mario Kart 7, Bravely Default, Ocarina of Time 3D, Super Mario 3D Land
@@ -39,9 +37,8 @@ SPEED (console; 60 fps = full speed)
 
 WHAT'S NEW SINCE EXP6
   - SD card folders moved (see above); the download is a zip whose wiiu folder goes to the SD root.
-  - Videos and title scenes much faster: Fire Emblem Echoes' opening video ~26 fps (was ~7), Monster Hunter
-    Generations' intro ~35 fps (was ~10), Metal Gear Solid 3D's title ~20 fps (was ~13), Luigi's Mansion: Dark
-    Moon ~13 fps (was ~3).
+  - Video scenes much faster: Fire Emblem Echoes' opening video ~26 fps, Monster Hunter Generations' intro
+    ~35 fps; Metal Gear Solid 3D faster too.
   - Pokemon Ultra Moon: the screen borders no longer flash.
   - Every change can be switched off in settings.txt (keys in wiiu/BUILDING-WiiU.md in the source).
   - No logging or profiling in this build (no log.txt on the SD, nothing on the network).

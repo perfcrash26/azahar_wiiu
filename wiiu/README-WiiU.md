@@ -16,9 +16,9 @@ See: AI / Claude Disclosure below
 ## Status as of Exp7
 
 - **Target:** full speed in New Super Mario Bros. 2 and Mario Kart 7, then Pokemon Omega Ruby / Alpha Sapphire.
-- **Exp7:** video and title scenes much faster: Fire Emblem Echoes' opening video ~26 fps (was ~7), Monster Hunter
-  Generations' intro ~35 fps (was ~10), Metal Gear Solid 3D's title ~20 fps (was ~13), Luigi's Mansion: Dark Moon
-  ~13 fps (was ~3); Pokemon Ultra Moon's screen borders no longer flash. New SD card folders (see Installing).
+- **Exp7:** video scenes much faster: Fire Emblem Echoes' opening video ~26 fps, Monster Hunter Generations' intro
+  ~35 fps; Metal Gear Solid 3D faster too; Pokemon Ultra Moon's screen borders no
+  longer flash. New SD card folders (see Installing).
 - **Exp6:** geometry-shader draws on the Wii U GPU: Monster Hunter Stories intro +58 %, Pokemon title +7 %; fewer
   vertex array copies.
 - **Exp5:** A Link Between Worlds about twice as fast and Super Mario 3D Land +24 % (fewer CPU waits on GPU-written
