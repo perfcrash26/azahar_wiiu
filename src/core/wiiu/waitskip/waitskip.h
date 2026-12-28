@@ -2,7 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// waitskip (Exp7, key waitskip, default off): ends the core slice at the head of a uMovie player busy-wait
+// waitskip (Exp7; default on, waitskip=0 turns it off): ends the core slice at the head of a uMovie player busy-wait
 // loop when the last iteration changed nothing, so the core's time jumps to the next scheduled event
 // (waitskip_rule.h). The thread stays current and ready (no yield, no sleep). Found by code signature at
 // load; a guest hook (core/arm/dyncom/guest_hooks.h) on each loop head, so dyncom and the PPC JIT both

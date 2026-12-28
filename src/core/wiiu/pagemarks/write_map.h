@@ -218,10 +218,10 @@ inline bool clear_after_sync = false;
 /// invlog=1 (diagnostic): CPU writes that wait for the GPU thread to invalidate cached pages, per page,
 /// logged every 5 s (core/memory.cpp)
 inline bool inv_log = false;
-/// asyncinv=1 (Pokemon A/B, default off): a CPU write to a rasterizer-cached page the GPU never
+/// asyncinv (Pokemon A/B; default on, asyncinv=0 turns it off): a CPU write to a rasterizer-cached page the GPU never
 /// writes queues the page invalidation behind pending GPU work instead of waiting for it (RunSync)
 inline bool async_inv = false;
-/// invexact=1 (exp7 borderfix, default off): asyncinv invalidates only the bytes of the end pages the
+/// invexact (Exp7; default on, invexact=0 turns it off): asyncinv invalidates only the bytes of the end pages the
 /// GPU doesn't write (markexact's gap between the two spans), not the whole pages. Whole pages also
 /// dropped the GPU's unflushed rows of the screen buffers on either side (Pokemon USUM: the two bottom
 /// buffers end 0x880 / start 0x980 into one page, CPU writes between them: black edge bands)

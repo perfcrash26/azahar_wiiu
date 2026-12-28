@@ -2,7 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// y2rfast (Exp7, key y2rfast, off by default): a faster, bit-exact Y2R conversion for the common case.
+// y2rfast (Exp7; default on, y2rfast=0 turns it off): a faster, bit-exact Y2R conversion for the common case.
 // Same output bytes as the reference (y2r_ref.h) for every configuration it accepts; Plan() sends the rest to the
 // reference. Tests: wiiu/tests/host/core/y2r_fast_test.cpp.
 //

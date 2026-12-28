@@ -88,7 +88,7 @@ struct ReadRange {
 };
 struct Copy;
 
-/// predasync=1 (bet G, default off, with predictirq): the GSP commands' write-map marks and
+/// predasync (default 2, predasync=0 turns it off; with predictirq): the GSP commands' write-map marks and
 /// interrupt prediction (GPU::MarkGpuWrites, IrqPredictor::Predict) run on a worker on core 0
 /// instead of the emulation thread. Each command's item is queued at once with a slot the worker
 /// fills; the GPU thread waits for the slot before it runs the item. The emulation thread drains

@@ -220,7 +220,7 @@ void ApplyKeys(const Common::FeatureKeys& k, bool on) {
     VideoCore::GpuWriteMap::async_inv = k.On("asyncinv", true); // pa24-26: Pokemon +25%, MK7/NSMB2 +-0.3%, exact; Cemu 12/12 race-free
     // exp7 borderfix: asyncinv invalidates only the gap between markexact's spans on the end pages, not
     // the whole pages (Pokemon USUM: whole pages dropped unflushed rows of the screen buffers beside the
-    // CPU write: black / shaking edge columns). Off by default until the console A/B
+    // CPU write: black / shaking edge columns). Default on; invexact=0 turns it off
     VideoCore::GpuWriteMap::inv_exact = k.On("invexact", true);
 }
 

@@ -4,7 +4,7 @@
 
 #pragma once
 
-// Wii U shadowskip (Exp7 Luigi S0; key shadowskip, default off): a shadow-mode draw (framebuffer
+// Wii U shadowskip (Exp7; default on, shadowskip=0 turns it off): a shadow-mode draw (framebuffer
 // IsShadowRendering) on the CPU vertex path is dropped before its vertices are shaded. The GX2
 // renderer draws no shadow-mode draw (RasterizerGX2::DropShadowDraw in BeginDraw), so the CPU path
 // only shaded vertices and built triangles that were thrown away (rg7: ~82% of Luigi's GPU thread).

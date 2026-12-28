@@ -342,9 +342,9 @@ int main(int argc, char** argv) {
             ret = 1;
         } else {
             system.RegisterCoreLoopThreadId();
-            // y2rfast=1 (off by default): as the Wii U app's Session::LoadGame
+            // y2rfast (default on, y2rfast=0 turns it off): as the Wii U app's Session::LoadGame
             HW::Y2R::g_fast = Battery::Flag("y2rfast", true);
-            // waitskip=1 (off by default): as the Wii U app's Session::LoadGame
+            // waitskip (default on, waitskip=0 turns it off): as the Wii U app's Session::LoadGame
             if (Battery::Flag("waitskip", true))
                 AzaharWiiU::WaitSkip::Start(system);
             // Script development: AZAHAR_SAVE_AT=<frame> writes a save state to AZAHAR_STATE;

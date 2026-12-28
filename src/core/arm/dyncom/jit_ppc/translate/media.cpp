@@ -2,7 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// jitmedia (Exp7, key jitmedia, default off): ARMv6 media instructions compiled natively instead of handed back
+// jitmedia (Exp7; default on, jitmedia=0 turns it off): ARMv6 media instructions compiled natively
+// instead of handed back
 // to dyncom one at a time (55-60 % of core-1 ARM time in Fire Emblem Echoes' video deblocker). SWAR on 32-bit
 // GPRs; translate/media_swar.h holds the same sequences step by step (host-tested) and the rotate / mask tables
 // used here. The GE flags stay in ARMul_State::Cpsr bits 19:16 (dyncom's copy): setters rlwimi them in, sel reads

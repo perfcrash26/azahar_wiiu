@@ -2,7 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// waitskip (Exp7, key waitskip, default off): the pure parts. Signatures of the uMovie / Mobiclip player
+// waitskip (Exp7; default on, waitskip=0 turns it off): the pure parts. Signatures of the uMovie / Mobiclip player
 // busy-wait loops (FE Echoes, MH Generations: a thread that polls the player with no SVC and no sleep) found
 // by masked code in the static module's text, and the rule that decides at the loop head whether the
 // slice ends there. No core, no kernel: host tested (wiiu/tests/host/core/waitskip_test.cpp).

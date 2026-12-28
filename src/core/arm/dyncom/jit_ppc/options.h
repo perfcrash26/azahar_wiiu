@@ -72,10 +72,12 @@ extern bool g_svc_tick;
 /// jitsvc (exp5, default off; needs svctick): an unconditional SVC 0x28 inside a region calls JitSvcTick (the
 /// timer charged for the instructions run so far, as dyncom's SWI) instead of ending the region there
 extern bool g_jit_svc;
-/// jitmedia (Exp7, default off): ARMv6 media ops (uqsub8, sel, uxtb16, uhadd8, uadd8, pkh*, usub8, uqadd8, ssub8 and
+/// jitmedia (Exp7; default on, jitmedia=0 turns it off): ARMv6 media ops (uqsub8, sel, uxtb16, uhadd8,
+/// uadd8, pkh*, usub8, uqadd8, ssub8 and
 /// siblings; translate/media_swar.h) compiled natively, GE in CPSR; off: handed back to dyncom (JitRunOne)
 extern bool g_jit_media;
-/// vfprz (Exp7, default off): the native VFP paths also run when the guest FPSCR rounds toward zero (host FPSCR[RN]
+/// vfprz (Exp7; default on, vfprz=0 turns it off): the native VFP paths also run when the guest FPSCR
+/// rounds toward zero (host FPSCR[RN]
 /// switched around each rounding instruction; translate/vfp_rz.h), and bank-0 destinations ignore LEN / STRIDE
 extern bool g_vfp_rz;
 /// jitdump=<hex pc>,...: log the ARM and PPC words of regions covering them

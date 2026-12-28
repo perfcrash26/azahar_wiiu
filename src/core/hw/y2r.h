@@ -13,7 +13,8 @@ struct ConversionConfiguration;
 } // namespace Service::Y2R
 
 namespace HW::Y2R {
-/// y2rfast (Exp7, off by default): the bit-exact fast path (y2r_fast.h) for the configurations it accepts
+/// y2rfast (Exp7; default on, y2rfast=0 turns it off): the bit-exact fast path (y2r_fast.h) for
+/// the configurations it accepts
 extern bool g_fast;
 void PerformConversion(Memory::MemorySystem& memory, Service::Y2R::ConversionConfiguration cvt);
 } // namespace HW::Y2R
