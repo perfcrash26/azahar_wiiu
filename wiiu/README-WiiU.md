@@ -83,7 +83,7 @@ unthrottled), `vspath=glsl` or `vspath=cpu` (other vertex shader paths), `gsgpu=
 - **GamePad, Pro Controller and Classic Controller** input
 - **Three cores:** the emulated CPU, the GPU thread and worker threads (audio, GPU commands, vertex shading)
 - **Audio** through the console's audio hardware (AX)
-- **Save states:** hold the left stick click for about 1 second
+- **Save states:** press the GamePad TV button, or hold the left stick click for about 1 second
 
 ## Controls
 
@@ -97,7 +97,7 @@ unthrottled), `vspath=glsl` or `vspath=cpu` (other vertex shader paths), `gsgpu=
 | C-Stick (New 3DS) | right stick |
 | 3DS HOME button | right stick click |
 | Touch screen | GamePad touch screen |
-| Save state | hold the left stick click ~1 s |
+| Save state | TV button (GamePad), or hold the left stick click ~1 s |
 | Quit to the Wii U Menu | HOME, then Close |
 
 Pro Controllers and Classic Controllers use the same layout (no touch screen).

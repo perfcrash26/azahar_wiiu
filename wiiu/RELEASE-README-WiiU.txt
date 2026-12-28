@@ -22,7 +22,8 @@ USE
   Start "Azahar Exp7": a splash (A skips it), then the game picker (Up/Down, L/R page, A starts) with each
   game's title next to its file name, then a loading screen until the game draws.
   TV shows the top screen, the GamePad the bottom screen (touch works). Exit with HOME -> Close.
-  Save state: hold the left stick click for about 1 second.
+  Save state: press the GamePad TV button (its TV menu is off while Azahar runs), or hold the left
+  stick click for about 1 second.
   New games: pixel shaders compile in the background the first time an effect shows, so the first minutes can
   stutter; later runs load them from the SD card.
 

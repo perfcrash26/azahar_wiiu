@@ -28,6 +28,8 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
   surface are invalidated only outside its exact spans, not whole, so rows the GPU has not flushed yet are kept
   (Pokemon Ultra Moon's flashing borders, Smash Bros.' bottom-screen edge).
 - The app creates `games/` in its data folder on first start.
+- Save-state hotkey: one press of the GamePad TV button saves (its TV menu is off while the app runs); holding the
+  left stick click for about 1 s still saves, with every controller.
 
 ## Exp6 (2026-12)
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Monster Hunter Stories intro 33.4 fps (Exp5: 21.2), Pokemon
