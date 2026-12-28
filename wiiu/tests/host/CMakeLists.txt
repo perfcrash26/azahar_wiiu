@@ -83,6 +83,7 @@ add_executable(wiiu_host_tests
     app/home_paths_test.cpp
     app/battery_seed_test.cpp
     app/title_text_test.cpp
+    app/save_hotkey_test.cpp
     gx2/census_test.cpp
     gx2/cfsplit_test.cpp
     gx2/displaylist_test.cpp

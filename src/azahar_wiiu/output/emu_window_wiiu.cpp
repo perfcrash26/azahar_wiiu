@@ -485,15 +485,9 @@ void EmuWindow_WiiU::PollEvents() {
         Checkpoint();
     if (save_at && emulated_frames == save_at)
         save_requested = true;
-    if (InputWiiU::SaveHotkeyHeld()) {
-        if (++hotkey_frames == 60 && !save_requested) { // held ~1 s: once per press
-            save_requested = true;
-            hotkey_save = true;
-        }
-    } else {
-        hotkey_frames = 0;
-    }
-    if (InputWiiU::SaveHotkeyPressed() && !save_requested) { // GamePad TV: one save per press
+    // both read every frame, so a TV press during a pending save is dropped, not saved again after it
+    const bool held = InputWiiU::SaveHotkeyHeld();
+    if (hotkey.Frame(held, InputWiiU::SaveHotkeyPressed()) && !save_requested) {
         save_requested = true;
         hotkey_save = true;
     }

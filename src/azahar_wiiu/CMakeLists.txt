@@ -31,6 +31,7 @@ add_executable(azahar_wiiu
     diag/run_watch.h
     input/input_wiiu.cpp
     input/input_wiiu.h
+    input/save_hotkey.h
     output/emu_window_wiiu.cpp
     output/emu_window_wiiu.h
     output/gx2_output.cpp
