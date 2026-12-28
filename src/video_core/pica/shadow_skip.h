@@ -27,7 +27,9 @@
 
 namespace Pica::ShadowSkip {
 
-inline bool g_on = false; // key shadowskip (renderer_gx2 keys.cpp)
+// key shadowskip (renderer_gx2 keys.cpp): on by default with the GX2 renderer only. Starts off, since
+// other renderers (the software renderer of the reference runner) draw shadow-mode draws
+inline bool g_on = false;
 
 /// Dropped / kept counts for the HWVS shadowskip line (since the last line)
 struct Counters {

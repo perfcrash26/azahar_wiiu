@@ -225,7 +225,7 @@ inline bool async_inv = false;
 /// GPU doesn't write (markexact's gap between the two spans), not the whole pages. Whole pages also
 /// dropped the GPU's unflushed rows of the screen buffers on either side (Pokemon USUM: the two bottom
 /// buffers end 0x880 / start 0x980 into one page, CPU writes between them: black edge bands)
-inline bool inv_exact = false;
+inline bool inv_exact = true;
 
 /// asyncinv: the physical range [lo, hi) to invalidate for a CPU write to [addr, addr + size) that
 /// MayBeWritten says the GPU doesn't write. Whole pages; invexact (FCRAM, markexact): on the first

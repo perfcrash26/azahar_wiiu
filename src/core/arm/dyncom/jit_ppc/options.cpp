@@ -2,7 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// The JIT's switches (set by ApplyKeys, jit_keys.cpp; defaults: off)
+// The JIT's switches (set by ApplyKeys, jit_keys.cpp). Older ones start off; the levers since exp5 start at
+// their key defaults
 
 #include <string>
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
@@ -36,8 +37,8 @@ bool g_dual = true;
 bool g_vfp_movrr = true;
 bool g_svc_tick = true;
 bool g_jit_svc = false;
-bool g_jit_media = false;
-bool g_vfp_rz = false;
+bool g_jit_media = true;
+bool g_vfp_rz = true;
 std::string g_dump;
 bool g_cold = false;
 bool g_vfp_cold = false;

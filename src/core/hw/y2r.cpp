@@ -20,7 +20,7 @@
 
 namespace HW::Y2R {
 
-bool g_fast = false;
+bool g_fast = true; // key y2rfast (default on)
 
 MICROPROFILE_DEFINE(Y2R_PerformConversion, "Y2R", "PerformConversion", MP_RGB(185, 66, 245));
 
