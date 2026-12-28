@@ -42,16 +42,29 @@ void ThreadSvc(u32 tid, u32 svc);
 extern void (*g_thread_svc_hook)(u32 svc);
 
 /// onepc=1 (implies threadtime=1): hand-backs (JitRunOne / JitRunFast) by guest PC, operation and guest thread,
-/// with their time: a JITONEPC line per stats window (diag/one_prof.cpp, diag/one_prof_core.h)
+/// with their time: a JITONEPC line per stats window (diag/one_prof.cpp, diag/one_prof_core.h). Diag builds only
+/// (onepc and cdpmode are compiled out of release builds)
+#ifdef CITRA_WIIU_RELEASE
+inline constexpr bool g_one_prof = false;
+inline void OneProfAdd(ARMul_State*, u32, u32) {}
+inline void LogOneProf() {}
+#else
 extern bool g_one_prof;
 void OneProfAdd(ARMul_State* cpu, u32 pc, u32 ticks);
 void LogOneProf();
+#endif
 
 /// cdpmode=1: the guest FPSCR mode (RMode, LEN, STRIDE, FZ, DN) at each JitVfpCdp call, with its time: a
 /// JITCDPMODE line per stats window (diag/one_prof.cpp, diag/cdp_mode_core.h)
+#ifdef CITRA_WIIU_RELEASE
+inline constexpr bool g_cdp_mode = false;
+inline void CdpModeAdd(u32, u32) {}
+inline void LogCdpMode() {}
+#else
 extern bool g_cdp_mode;
 void CdpModeAdd(u32 fpscr, u32 ticks);
 void LogCdpMode();
+#endif
 
 /// fptest=1: at JIT start, native PPC single-precision ops vs dyncom's VFP routines on random
 /// normal operands (bit-exactness for the native fast paths); results over the log

@@ -5,6 +5,8 @@
 // onepc=1 (diag/one_prof_core.h): hand-backs by guest PC, operation and guest thread (JITONEPC line per stats window)
 // cdpmode=1 (diag/cdp_mode_core.h): the FPSCR mode at each VFP fallback (JITCDPMODE line per stats window)
 
+#ifndef CITRA_WIIU_RELEASE // diag builds only (jit_diag.h has the release no-ops)
+
 #include "common/logging/log.h"
 #include "core/arm/dyncom/jit_ppc/arm_jit.h"
 #include "core/arm/dyncom/jit_ppc/diag/cdp_mode_core.h"
@@ -48,3 +50,5 @@ void LogCdpMode() {
 }
 
 } // namespace ArmJitPPC
+
+#endif // CITRA_WIIU_RELEASE

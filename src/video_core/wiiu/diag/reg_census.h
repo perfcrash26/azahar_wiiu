@@ -4,7 +4,8 @@
 
 #pragma once
 
-// regcensus=1 (Exp7 Luigi data pass; diag key, default off; changes no emulation): the gpu_regs bucket
+// regcensus=1 (Exp7 data pass; diag key, default off, compiled out of release builds; changes no
+// emulation): the gpu_regs bucket
 // (pica_core.cpp: the command processor's slow path, one WiiUPerf scope per slow-path command) by PICA
 // register. Per slow-path command (a root frame, keyed by its header's register) and per special register
 // a sequential write reaches (a nested frame): count, words, inclusive time and exclusive ("self") time,
@@ -28,7 +29,11 @@ namespace Pica::RegCensus {
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+#ifdef CITRA_WIIU_RELEASE
+inline constexpr bool g_on = false; // (diag builds only)
+#else
 inline bool g_on = false; // key regcensus
+#endif
 
 constexpr u32 kRegs = static_cast<u32>(RegsInternal::NUM_REGS);
 // Pseudo slots after the registers (nested frames, except kOob = a header register past the file)
@@ -373,6 +378,10 @@ u64 Now();
 /// A command list was processed (t0 = Now() at its start): its time; every 2 s the REGCENSUS lines
 void ListDone(u64 t0);
 /// At exit: the run's REGCENSUS-END lines
+#ifdef CITRA_WIIU_RELEASE
+inline void LogEnd() {} // (diag builds only)
+#else
 void LogEnd();
+#endif
 
 } // namespace Pica::RegCensus

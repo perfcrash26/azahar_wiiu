@@ -4,7 +4,8 @@
 
 #pragma once
 
-// Exp7 MHST field data pass, measurement only (diag keys, default off; nothing here changes a draw):
+// Exp7 MHST field data pass, measurement only (diag keys, default off; compiled out of release builds;
+// nothing here changes a draw):
 //  vcensus=1  why each vertex array is copied instead of read in place, its bytes, and whether a copy
 //             of the same guest range had the same contents last time (what a vertex cache could hit)
 //  wcensus=1  GPU waits (gx2_wait) by site: count and time, the stream-buffer wraps among them
@@ -24,8 +25,13 @@ namespace GX2::Census {
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+#ifdef CITRA_WIIU_RELEASE
+inline constexpr bool g_copies = false; // (diag builds only)
+inline constexpr bool g_waits = false;
+#else
 inline bool g_copies = false;          // vcensus
 inline bool g_waits = false;           // wcensus
+#endif
 inline std::atomic<u32> g_frames{0};   // top-screen swaps while either is on (frame_hooks.cpp)
 
 // ---- copies ----

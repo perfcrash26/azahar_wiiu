@@ -108,6 +108,7 @@ void ListDone(u64 t0) {
     window_t0 = Now(); // (the log's own time is outside both windows)
 }
 
+#ifndef CITRA_WIIU_RELEASE // (release builds: a no-op in reg_census.h)
 void LogEnd() {
     if (!g_on || pair_ticks < 0)
         return;
@@ -120,5 +121,6 @@ void LogEnd() {
     end_sum.Add(last);
     Log(end_sum, "REGCENSUS-END");
 }
+#endif
 
 } // namespace Pica::RegCensus
