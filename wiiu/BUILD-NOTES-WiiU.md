@@ -2,13 +2,32 @@
 
 By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); known issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
-## Exp7 (not released yet)
+## Exp7 (2026-12)
 - SD card folders: the owner's release layout. The app is `sd:/wiiu/apps/perfcrash26_azahar/azahar.wuhb`, its data
   folder `sd:/wiiu/perfcrash26/azahar/` (games, sysdata, settings, states, shader cache); `sd:/wiiu/azahar/` is no
   longer read. When updating, move everything in `sd:/wiiu/azahar/` to `sd:/wiiu/perfcrash26/azahar/` and delete
   `sd:/wiiu/apps/azahar/`.
 - Release download: `Azahar-WiiU-Exp7.zip`, one top folder holding the `wiiu` folder to copy to the SD root, the
   release notes, licences and `SHA256SUMS`.
+- Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Fire Emblem Echoes opening video 25.6 fps, Monster Hunter
+  Generations intro 35.0 fps, Metal Gear Solid 3D title 19.7 fps, Luigi's Mansion: Dark Moon 12.6 fps.
+- Video players (`waitskip`, default on): the uMovie player's busy-wait loop is found by its code signature (not by
+  title) and its CPU slice ends early when an iteration finds nothing to do, so the emulated CPU jumps to the next
+  event. Fire Emblem Echoes and Monster Hunter Generations.
+- Y2R fast path (`y2rfast`, default on): the 3DS's YUV-to-RGB conversion unit in a bit-exact table-driven version
+  (Monster Hunter Generations' video). Tested against Azahar's version on every format and on recorded frames.
+- ARMv6 media instructions in the recompiler (`jitmedia`, default on): UQSUB8, SEL, UHADD8, UXTB16, UADD8, USUB8,
+  UQADD8, PKHBT/PKHTB and others compiled to PowerPC instead of interpreted (Fire Emblem's video deblocking filter).
+- VFP under round-toward-zero (`vfprz`, default on): the native float paths also run when the game sets
+  round-toward-zero, flush-to-zero and default-NaN, with the console FPU's rounding mode set around them (Metal Gear
+  Solid 3D). Bit-exact against the interpreter in the JIT diff tests. Cemu ignores the PowerPC rounding mode, so
+  only the console shows the exact result.
+- Shadow draws (`shadowskip`, default on): shadow-pass draws that cannot produce any output are dropped before
+  vertex shading; the picture is unchanged (Luigi's Mansion: Dark Moon).
+- Exact invalidation on border pages (`invexact`, default on): after a CPU write, the end pages of a GPU-written
+  surface are invalidated only outside its exact spans, not whole, so rows the GPU has not flushed yet are kept
+  (Pokemon Ultra Moon's flashing borders, Smash Bros.' bottom-screen edge).
+- The app creates `games/` in its data folder on first start.
 
 ## Exp6 (2026-12)
 - Speed (console, [BENCHES-WiiU.md](BENCHES-WiiU.md)): Monster Hunter Stories intro 33.4 fps (Exp5: 21.2), Pokemon

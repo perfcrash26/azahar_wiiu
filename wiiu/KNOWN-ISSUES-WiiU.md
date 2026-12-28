@@ -3,6 +3,17 @@
 By build, the latest first. See [README-WiiU.md](README-WiiU.md) for installing and settings, and
 [BENCHES-WiiU.md](BENCHES-WiiU.md) for speed.
 
+## Exp7
+
+As Exp6 (below), with these changes:
+- **Fire Emblem Echoes:** menus are slow, and audio breaks up when advancing dialogue (music is fine). The opening
+  video is much faster, but still below full speed.
+- **Pokemon Sun / Moon:** an ocean pattern shows after selecting the character (seen on Exp6; Pokemon Ultra Moon's
+  flashing screen borders are fixed in Exp7).
+- **Pokemon Omega Ruby / Alpha Sapphire:** the logo video runs at about half speed (~28 fps); the Exp7 video changes
+  do not help it. Next to be worked on.
+- **Start-up:** rarely, a game hangs at its first frames (seen once in console tests); close it and start it again.
+
 ## Exp6
 
 As Exp5 (below), with these changes:

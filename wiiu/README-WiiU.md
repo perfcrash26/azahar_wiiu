@@ -9,13 +9,16 @@ work across a suite of Wii U emulators.
 This project only exists because of the work of the Azahar and Citra developers and everyone before them, the wut
 toolchain, Homebrew community and much more.
 
-**Version Exp6** (experimental build; based on Azahar 2126.2).
+**Version Exp7** (experimental build; based on Azahar 2126.2).
 
 See: AI / Claude Disclosure below
 
-## Status as of Exp6
+## Status as of Exp7
 
 - **Target:** full speed in New Super Mario Bros. 2 and Mario Kart 7, then Pokemon Omega Ruby / Alpha Sapphire.
+- **Exp7:** video and title scenes much faster: Fire Emblem Echoes' opening video ~26 fps (was ~7), Monster Hunter
+  Generations' intro ~35 fps (was ~10), Metal Gear Solid 3D's title ~20 fps (was ~13), Luigi's Mansion: Dark Moon
+  ~13 fps (was ~3); Pokemon Ultra Moon's screen borders no longer flash. New SD card folders (see Installing).
 - **Exp6:** geometry-shader draws on the Wii U GPU: Monster Hunter Stories intro +58 %, Pokemon title +7 %; fewer
   vertex array copies.
 - **Exp5:** A Link Between Worlds about twice as fast and Super Mario 3D Land +24 % (fewer CPU waits on GPU-written
@@ -68,7 +71,8 @@ Files under `sd:/wiiu/perfcrash26/azahar/`:
 
 Every switch has the console-tested default, so `settings.txt` is only for changes, e.g. `framelimit=0` (run
 unthrottled), `vspath=glsl` or `vspath=cpu` (other vertex shader paths), `gsgpu=0` (geometry shaders on the CPU),
-`splash=0` (no splash). How settings and keys work is described in [BUILDING-WiiU.md](BUILDING-WiiU.md).
+`splash=0` (no splash). Each Exp7 change can be turned off: `waitskip=0`, `y2rfast=0`, `jitmedia=0`, `vfprz=0`,
+`shadowskip=0`, `invexact=0`. How settings and keys work is described in [BUILDING-WiiU.md](BUILDING-WiiU.md).
 
 ## Features
 

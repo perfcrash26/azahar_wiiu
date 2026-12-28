@@ -27,11 +27,23 @@ USE
   stutter; later runs load them from the SD card.
 
 SPEED (console; 60 fps = full speed)
-  TODO Exp7: from the Exp7 release kit.
+  Video and title scenes, from boot:
+  Fire Emblem Echoes        opening video ~26 fps (43 %)
+  Monster Hunter Gen.       intro video ~35 fps (58 %)
+  Metal Gear Solid 3D       title ~20 fps (33 %)
+  Luigi's Mansion: Dark M.  ~13 fps (21 %)
+  Pokemon Ultra Moon        ~56 fps (94 %)
+  Pokemon Omega Ruby        logo video ~28 fps (47 %)
+  The first 20 s from boot: Omega Ruby, Mario Kart 7, Bravely Default, Ocarina of Time 3D, Super Mario 3D Land
+  98-100 %; Smash Bros. 96 %; New Super Mario Bros. 2 92 %; Monster Hunter Stories 60 %; Layton (Azran Legacy) 47 %.
 
 WHAT'S NEW SINCE EXP6
   - SD card folders moved (see above); the download is a zip whose wiiu folder goes to the SD root.
-  - TODO Exp7: the Exp7 changes.
+  - Videos and title scenes much faster: Fire Emblem Echoes' opening video ~26 fps (was ~7), Monster Hunter
+    Generations' intro ~35 fps (was ~10), Metal Gear Solid 3D's title ~20 fps (was ~13), Luigi's Mansion: Dark
+    Moon ~13 fps (was ~3).
+  - Pokemon Ultra Moon: the screen borders no longer flash.
+  - Every change can be switched off in settings.txt (keys in wiiu/BUILDING-WiiU.md in the source).
   - No logging or profiling in this build (no log.txt on the SD, nothing on the network).
   Full notes: wiiu/BUILD-NOTES-WiiU.md in the source.
 
@@ -40,13 +52,18 @@ SETTINGS.TXT EXAMPLES (all optional; defaults are the tested ones)
   vspath=glsl         vertex shaders through CafeGLSL (vspath=cpu: on the CPU; default gx2)
   gsgpu=0             geometry shaders on the CPU
   splash=0            no splash screen
+  waitskip=0;y2rfast=0;jitmedia=0;vfprz=0;shadowskip=0;invexact=0
+                      each turns off one Exp7 change (all default 1; one per line also works)
 
-KNOWN ISSUES (TODO Exp7: recheck)
+KNOWN ISSUES
   - New games stutter for the first minutes while pixel shaders compile; objects can look simpler meanwhile.
+  - Fire Emblem Echoes: menus are slow, and audio breaks up when advancing dialogue (music is fine).
+  - Pokemon Sun / Moon: an ocean pattern shows after selecting the character.
   - Monster Hunter Stories: the field runs at ~6-7 fps.
-  - Pokemon Omega Ruby / Alpha Sapphire: a single frame can flash in the intro's grass scene; the logo and
-    volcano scenes run slowly.
+  - Pokemon Omega Ruby / Alpha Sapphire: a single frame can flash in the intro's grass scene; the logo video
+    runs at about half speed.
   - Super Mario 3D Land with vspath=cpu: stray stripes (the default path is fine).
+  - Rarely, a game hangs at its first frames; close it and start it again.
   - Exit: HOME -> Close can hang on the transition screen (hold POWER).
   - Speed below full in 3D games; audio sounds slower when the game runs slow.
   - No networking, no camera/microphone.
