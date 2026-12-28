@@ -327,7 +327,7 @@ TEST_CASE("write map: asyncinv range keeps the screen buffers around a CPU write
     Reset();
     exact = true;
     constexpr u32 kBuf = 240 * 320 * 3;
-    const PAddr a = kFcram + 0x3438480, b = kFcram + 0x3470980; // as in the console run bc8 / bc7
+    const PAddr a = kFcram + 0x3438480, b = kFcram + 0x3470980; // as in the console run bc8
     REQUIRE(a + kBuf + 0x100 == b);
     Mark(a, kBuf, "display transfer");
     Mark(b, kBuf, "display transfer");
