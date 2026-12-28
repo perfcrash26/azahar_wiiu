@@ -41,6 +41,11 @@ inline std::string WiiUHome(const char* sub = "") {
     return std::string(WiiUHomeDir()) + sub;
 }
 
+/// Creates the data folder `home` (a path with a trailing slash that starts with `root`, the SD root: only the
+/// folders below it are made) and its games/ folder; folders that exist are left as they are. True when
+/// home + "games" is a folder afterwards. WiiUHomeDir calls it once on the console.
+bool EnsureDataDirs(const std::string& root, const std::string& home);
+
 /// A path from a setting file: absolute ("fs:/...") as is, else relative to the SD root
 /// (AZAHAR_WIIU_DATA_REL "..." goes to the data folder).
 std::string WiiUSdPath(const std::string& path);
