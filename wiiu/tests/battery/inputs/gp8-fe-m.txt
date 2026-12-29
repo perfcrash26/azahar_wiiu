@@ -1,0 +1,17 @@
+# gp8 FE Echoes menus window (from festrt-830, saved at 832): A every 60, START every 600 (+30): New Game, SpotPass, prologue
+840 press A 4
+900 press A 4
+960 press A 4
+1020 press A 4
+1080 press A 4
+1140 press A 4
+1200 press A 4
+1260 press A 4
+1320 press A 4
+1380 press A 4
+1440 press A 4
+1500 press A 4
+1560 press A 4
+1620 press A 4
+1680 press A 4
+1230 press START 4

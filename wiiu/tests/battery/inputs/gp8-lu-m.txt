@@ -1,0 +1,10 @@
+# gp8 Luigi menus window (from lustrt-700, title): A every 60: Start, File 1, Start, saving, opening cutscene
+720 press A 4
+780 press A 4
+840 press A 4
+900 press A 4
+960 press A 4
+1020 press A 4
+1080 press A 4
+1140 press A 4
+1200 press A 4

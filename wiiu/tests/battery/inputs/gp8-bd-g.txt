@@ -1,0 +1,61 @@
+# gp8 Bravely Default gameplay window (from bdplay-4000, Tiz in the Caldisla inn): circle pad down/right/up/left 45 frames each, A every 180 (+B 90 later)
+4010 stick 0 -100 45
+4055 stick 100 0 45
+4100 stick 0 100 45
+4145 stick -100 0 45
+4180 press A 4
+4190 stick 0 -100 45
+4235 stick 100 0 45
+4280 stick 0 100 45
+4325 stick -100 0 45
+4360 press A 4
+4370 stick 0 -100 45
+4415 stick 100 0 45
+4460 stick 0 100 45
+4505 stick -100 0 45
+4540 press A 4
+4550 stick 0 -100 45
+4595 stick 100 0 45
+4640 stick 0 100 45
+4685 stick -100 0 45
+4720 press A 4
+4730 stick 0 -100 45
+4775 stick 100 0 45
+4820 stick 0 100 45
+4865 stick -100 0 45
+4900 press A 4
+4910 stick 0 -100 45
+4955 stick 100 0 45
+5000 stick 0 100 45
+5045 stick -100 0 45
+5080 press A 4
+5090 stick 0 -100 45
+5135 stick 100 0 45
+5180 stick 0 100 45
+5225 stick -100 0 45
+5260 press A 4
+5270 stick 0 -100 45
+5315 stick 100 0 45
+5360 stick 0 100 45
+5405 stick -100 0 45
+5440 press A 4
+5450 stick 0 -100 45
+5495 stick 100 0 45
+5540 stick 0 100 45
+5585 stick -100 0 45
+5620 press A 4
+5630 stick 0 -100 45
+5675 stick 100 0 45
+5720 stick 0 100 45
+5765 stick -100 0 45
+5800 press A 4
+4100 press B 4
+4280 press B 4
+4460 press B 4
+4640 press B 4
+4820 press B 4
+5000 press B 4
+5180 press B 4
+5360 press B 4
+5540 press B 4
+5720 press B 4

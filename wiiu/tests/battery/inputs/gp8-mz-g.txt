@@ -1,0 +1,21 @@
+# gp8 MGS3D gameplay window (from mzplay-5400, Snake in the jungle): circle pad up/right/down/left 60 frames each, A every 120
+5410 stick 0 100 60
+5470 stick 100 0 60
+5530 stick 0 -100 60
+5590 stick -100 0 60
+5650 stick 0 100 60
+5710 stick 100 0 60
+5770 stick 0 -100 60
+5830 stick -100 0 60
+5890 stick 0 100 60
+5950 stick 100 0 60
+6010 stick 0 -100 60
+6070 stick -100 0 60
+6130 stick 0 100 60
+6190 stick 100 0 60
+6250 stick 0 -100 60
+6310 stick -100 0 60
+5435 press A 4
+5555 press A 4
+5675 press A 4
+5795 press A 4

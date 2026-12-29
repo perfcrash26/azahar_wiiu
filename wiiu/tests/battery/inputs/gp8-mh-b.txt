@@ -1,0 +1,14 @@
+# gp8 MH Gen boot window: A every 60 from 300, START every 600 (+30): no-data notice, Capcom, health notice, title (PRESS A) by ~990
+300 press A 4
+360 press A 4
+420 press A 4
+480 press A 4
+540 press A 4
+600 press A 4
+660 press A 4
+720 press A 4
+780 press A 4
+840 press A 4
+900 press A 4
+960 press A 4
+630 press START 4

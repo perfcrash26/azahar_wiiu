@@ -1,0 +1,10 @@
+# gp8 MGS3D boot window: A every 60 from 300, START every 600 (+30), to the title (PRESS ANY BUTTON) at 750
+300 press A 4
+360 press A 4
+420 press A 4
+480 press A 4
+540 press A 4
+600 press A 4
+660 press A 4
+720 press A 4
+630 press START 4

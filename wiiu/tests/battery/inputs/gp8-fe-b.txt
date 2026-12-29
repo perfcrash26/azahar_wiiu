@@ -1,0 +1,11 @@
+# gp8 FE Echoes boot (blank save): gp8-mash cut at 830 (A every 60 from 300, START every 600 at +30)
+300 press A 4
+360 press A 4
+420 press A 4
+480 press A 4
+540 press A 4
+600 press A 4
+630 press START 4
+660 press A 4
+720 press A 4
+780 press A 4

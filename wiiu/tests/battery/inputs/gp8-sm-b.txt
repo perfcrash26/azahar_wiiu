@@ -1,0 +1,14 @@
+# gp8 Smash boot (blank save): A every 50 from 600 to 1150: wakes the black first-boot screen (~600), SpotPass No x2,
+# 6 milestone pop-ups; then nothing: Super Smash Bros logo ~1225, title 'PRESS ANY BUTTON' from ~1250
+600 press A 4
+650 press A 4
+700 press A 4
+750 press A 4
+800 press A 4
+850 press A 4
+900 press A 4
+950 press A 4
+1000 press A 4
+1050 press A 4
+1100 press A 4
+1150 press A 4

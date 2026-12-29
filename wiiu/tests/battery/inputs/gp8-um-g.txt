@@ -1,0 +1,59 @@
+# gp8 UM gameplay window (from umplay-16000, bedroom free roam): circle pad down/left/up/right 40 frames each, A every 90
+16010 stick 0 -100 40
+16050 stick -100 0 40
+16090 stick 0 100 40
+16130 stick 100 0 40
+16170 stick 0 -100 40
+16210 stick -100 0 40
+16250 stick 0 100 40
+16290 stick 100 0 40
+16330 stick 0 -100 40
+16370 stick -100 0 40
+16410 stick 0 100 40
+16450 stick 100 0 40
+16490 stick 0 -100 40
+16530 stick -100 0 40
+16570 stick 0 100 40
+16610 stick 100 0 40
+16650 stick 0 -100 40
+16690 stick -100 0 40
+16730 stick 0 100 40
+16770 stick 100 0 40
+16810 stick 0 -100 40
+16850 stick -100 0 40
+16890 stick 0 100 40
+16930 stick 100 0 40
+16970 stick 0 -100 40
+17010 stick -100 0 40
+17050 stick 0 100 40
+17090 stick 100 0 40
+17130 stick 0 -100 40
+17170 stick -100 0 40
+17210 stick 0 100 40
+17250 stick 100 0 40
+17290 stick 0 -100 40
+17330 stick -100 0 40
+17370 stick 0 100 40
+17410 stick 100 0 40
+17450 stick 0 -100 40
+17490 stick -100 0 40
+17530 stick 0 100 40
+17570 stick 100 0 40
+16050 press A 4
+16140 press A 4
+16230 press A 4
+16320 press A 4
+16410 press A 4
+16500 press A 4
+16590 press A 4
+16680 press A 4
+16770 press A 4
+16860 press A 4
+16950 press A 4
+17040 press A 4
+17130 press A 4
+17220 press A 4
+17310 press A 4
+17400 press A 4
+17490 press A 4
+17580 press A 4

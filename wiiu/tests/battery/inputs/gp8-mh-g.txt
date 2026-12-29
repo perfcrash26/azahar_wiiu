@@ -1,0 +1,32 @@
+# gp8 MH Gen gameplay window (from mhplay-6600, Bherna village free roam): circle pad up/right/down/left 50 frames each, A every 150
+6610 stick 0 100 50
+6660 stick 100 0 50
+6710 stick 0 -100 50
+6760 stick -100 0 50
+6810 stick 0 100 50
+6860 stick 100 0 50
+6910 stick 0 -100 50
+6960 stick -100 0 50
+7010 stick 0 100 50
+7060 stick 100 0 50
+7110 stick 0 -100 50
+7160 stick -100 0 50
+7210 stick 0 100 50
+7260 stick 100 0 50
+7310 stick 0 -100 50
+7360 stick -100 0 50
+7410 stick 0 100 50
+7460 stick 100 0 50
+7510 stick 0 -100 50
+7560 stick -100 0 50
+7610 stick 0 100 50
+7660 stick 100 0 50
+7710 stick 0 -100 50
+7760 stick -100 0 50
+6680 press A 4
+6830 press A 4
+6980 press A 4
+7130 press A 4
+7280 press A 4
+7430 press A 4
+7580 press A 4

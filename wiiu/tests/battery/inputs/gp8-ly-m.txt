@@ -1,0 +1,21 @@
+# gp8 Layton menus window (from lystrt-900, saved at 902): touch New Game 960, name 'h' 1200 + 1230, OK! 1290, then A every 60 and touch (160,110) every 120 (intro, prologue)
+960 touch 170 120 6
+1200 touch 173 112 6
+1230 touch 173 112 6
+1290 touch 160 226 6
+1380 press A 4
+1440 press A 4
+1500 press A 4
+1560 press A 4
+1620 press A 4
+1680 press A 4
+1740 press A 4
+1800 press A 4
+1860 press A 4
+1920 press A 4
+1980 press A 4
+1410 touch 160 110 6
+1530 touch 160 110 6
+1650 touch 160 110 6
+1770 touch 160 110 6
+1890 touch 160 110 6

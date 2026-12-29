@@ -1,0 +1,149 @@
+# gp8 Smash gameplay window (from smplay-2600, 2-minute match vs CPU): circle pad right/left 60 frames each, A every 20, B every 90, X (jump) every 120
+2610 stick 100 0 60
+2670 stick -100 0 60
+2730 stick 100 0 60
+2790 stick -100 0 60
+2850 stick 100 0 60
+2910 stick -100 0 60
+2970 stick 100 0 60
+3030 stick -100 0 60
+3090 stick 100 0 60
+3150 stick -100 0 60
+3210 stick 100 0 60
+3270 stick -100 0 60
+3330 stick 100 0 60
+3390 stick -100 0 60
+3450 stick 100 0 60
+3510 stick -100 0 60
+3570 stick 100 0 60
+3630 stick -100 0 60
+3690 stick 100 0 60
+3750 stick -100 0 60
+3810 stick 100 0 60
+3870 stick -100 0 60
+3930 stick 100 0 60
+3990 stick -100 0 60
+4050 stick 100 0 60
+4110 stick -100 0 60
+4170 stick 100 0 60
+4230 stick -100 0 60
+4290 stick 100 0 60
+4350 stick -100 0 60
+2615 press A 4
+2635 press A 4
+2655 press A 4
+2675 press A 4
+2695 press A 4
+2715 press A 4
+2735 press A 4
+2755 press A 4
+2775 press A 4
+2795 press A 4
+2815 press A 4
+2835 press A 4
+2855 press A 4
+2875 press A 4
+2895 press A 4
+2915 press A 4
+2935 press A 4
+2955 press A 4
+2975 press A 4
+2995 press A 4
+3015 press A 4
+3035 press A 4
+3055 press A 4
+3075 press A 4
+3095 press A 4
+3115 press A 4
+3135 press A 4
+3155 press A 4
+3175 press A 4
+3195 press A 4
+3215 press A 4
+3235 press A 4
+3255 press A 4
+3275 press A 4
+3295 press A 4
+3315 press A 4
+3335 press A 4
+3355 press A 4
+3375 press A 4
+3395 press A 4
+3415 press A 4
+3435 press A 4
+3455 press A 4
+3475 press A 4
+3495 press A 4
+3515 press A 4
+3535 press A 4
+3555 press A 4
+3575 press A 4
+3595 press A 4
+3615 press A 4
+3635 press A 4
+3655 press A 4
+3675 press A 4
+3695 press A 4
+3715 press A 4
+3735 press A 4
+3755 press A 4
+3775 press A 4
+3795 press A 4
+3815 press A 4
+3835 press A 4
+3855 press A 4
+3875 press A 4
+3895 press A 4
+3915 press A 4
+3935 press A 4
+3955 press A 4
+3975 press A 4
+3995 press A 4
+4015 press A 4
+4035 press A 4
+4055 press A 4
+4075 press A 4
+4095 press A 4
+4115 press A 4
+4135 press A 4
+4155 press A 4
+4175 press A 4
+4195 press A 4
+4215 press A 4
+4235 press A 4
+4255 press A 4
+4275 press A 4
+4295 press A 4
+2650 press B 4
+2740 press B 4
+2830 press B 4
+2920 press B 4
+3010 press B 4
+3100 press B 4
+3190 press B 4
+3280 press B 4
+3370 press B 4
+3460 press B 4
+3550 press B 4
+3640 press B 4
+3730 press B 4
+3820 press B 4
+3910 press B 4
+4000 press B 4
+4090 press B 4
+4180 press B 4
+4270 press B 4
+2640 press X 4
+2760 press X 4
+2880 press X 4
+3000 press X 4
+3120 press X 4
+3240 press X 4
+3360 press X 4
+3480 press X 4
+3600 press X 4
+3720 press X 4
+3840 press X 4
+3960 press X 4
+4080 press X 4
+4200 press X 4

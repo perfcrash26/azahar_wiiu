@@ -1,0 +1,21 @@
+# gp8 FE Echoes gameplay window (from feplay-3500, Flower Patch first-person): circle pad right/up/left/down 60 frames each, A every 240
+3520 stick 100 0 60
+3580 stick 0 100 60
+3640 stick -100 0 60
+3700 stick 0 -100 60
+3750 press A 4
+3760 stick 100 0 60
+3820 stick 0 100 60
+3880 stick -100 0 60
+3940 stick 0 -100 60
+3990 press A 4
+4000 stick 100 0 60
+4060 stick 0 100 60
+4120 stick -100 0 60
+4180 stick 0 -100 60
+4230 press A 4
+4240 stick 100 0 60
+4300 stick 0 100 60
+4360 stick -100 0 60
+4420 stick 0 -100 60
+4470 press A 4

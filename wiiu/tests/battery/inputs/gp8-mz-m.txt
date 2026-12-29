@@ -1,0 +1,21 @@
+# gp8 MGS3D menus window (from mzstrt-750): A every 60, touch NEW GAME (160,122) every 120 from 885, START every 600: difficulty, NEW GAME, Cold War intro
+780 press A 4
+840 press A 4
+900 press A 4
+960 press A 4
+1020 press A 4
+1080 press A 4
+1140 press A 4
+1200 press A 4
+1260 press A 4
+1320 press A 4
+1380 press A 4
+1440 press A 4
+1500 press A 4
+885 touch 160 122 6
+1005 touch 160 122 6
+1125 touch 160 122 6
+1245 touch 160 122 6
+1365 touch 160 122 6
+1485 touch 160 122 6
+1230 press START 4
