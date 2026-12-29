@@ -28,6 +28,21 @@ USE
   stutter; later runs load them from the SD card.
 
 SPEED (console; 60 fps = full speed)
+  Gameplay, ~30 s from a new game's first playable scene:
+  Zelda: Ocarina of Time 3D ~59 fps (99 %)
+  Layton (Azran Legacy)     ~58 fps (97 %)
+  Bravely Default           ~57 fps (95 %)
+  New Super Mario Bros. 2   ~54 fps (90 %)
+  Pokemon Ultra Moon        ~52 fps (86 %)
+  Pokemon Omega Ruby        ~44 fps (73 %)
+  Mario Kart 7              ~41 fps (68 %)
+  Metal Gear Solid 3D       ~37 fps (62 %)
+  Super Mario 3D Land       ~33 fps (56 %)
+  Smash Bros.               ~33 fps (55 %)
+  Monster Hunter Gen.       ~26 fps (43 %)
+  Fire Emblem Echoes        ~17 fps (29 %)
+  Monster Hunter Stories    ~5 fps (8 %)
+  Luigi's Mansion           opening scene ~12 fps (19 %)
   Video and title scenes, from boot:
   Fire Emblem Echoes        opening video ~26 fps (43 %)
   Monster Hunter Gen.       intro video ~35 fps (58 %)

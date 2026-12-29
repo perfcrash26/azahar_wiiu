@@ -13,6 +13,34 @@ To run a bench: `wiiu/tests/battery/kit.sh <battery> <diag build>` stages the ti
 
 ## Exp7
 
+### Gameplay
+
+Batteries `gk8a`, `gk8b`, `gk8c` (`wiiu/tests/battery/batteries/`) on Exp7,
+with the default settings: per game, from a new game, boot to the title screen, the start menu through the
+new-game menus, and about 30 s of gameplay with scripted movement. The start menu and gameplay windows load save
+states (Ocarina of Time 3D's start menu runs from boot). Shaders were already compiled on the SD card.
+
+| Game | Boot to title | Start menu | Gameplay | Gameplay scene |
+|---|---|---|---|---|
+| Fire Emblem Echoes | 44% (26.5 fps) | 34% (20.5 fps) | 29% (17.4 fps) | first exploration (flower patch) |
+| Monster Hunter Generations | 71% (42.8 fps) | 63% (37.9 fps) | 43% (25.7 fps) | Bherna village |
+| Super Smash Bros. | 80% (48.3 fps) | 50% (30.1 fps) | 55% (33.1 fps) | match vs CPU |
+| Metal Gear Solid: Snake Eater 3D | 46% (27.7 fps) | 28% (16.6 fps) | 62% (37.0 fps) | jungle, first area |
+| Luigi's Mansion | 27% (16.4 fps) | 19% (11.6 fps) | - | not reached (opening scene) |
+| Bravely Default | 75% (45.2 fps) | 53% (31.9 fps) | 95% (57.0 fps) | Caldisla inn |
+| Professor Layton and the Azran Legacy | 61% (36.6 fps) | 94% (56.4 fps) | 97% (58.3 fps) | first puzzle |
+| Pokemon Ultra Moon | 91% (54.8 fps) | 76% (45.3 fps) | 86% (51.8 fps) | bedroom, first morning |
+| Pokemon Omega Ruby | 71% (42.4 fps) | 85% (50.9 fps) | 73% (43.7 fps) | Littleroot Town |
+| New Super Mario Bros. 2 | 85% (50.9 fps) | 92% (55.2 fps) | 90% (54.2 fps) | World 1-1 |
+| Mario Kart 7 | 65% (38.7 fps) | 64% (38.2 fps) | 68% (40.7 fps) | Toad Circuit race |
+| Super Mario 3D Land | 68% (40.6 fps) | 62% (37.0 fps) | 56% (33.4 fps) | World 1-1 |
+| Zelda: Ocarina of Time 3D | 98% (58.8 fps) | 96% (57.8 fps) | 99% (59.4 fps) | Link's house |
+| Monster Hunter Stories | 46% (27.8 fps) | 25% (14.9 fps) | 8% (5.1 fps) | Secret Path field |
+
+Omega Ruby's gameplay starts from an older save (Littleroot Town), not from a new game.
+
+### Videos and title scenes
+
 Battery `e7c` (`wiiu/tests/battery/batteries/e7c.cfg`) on Exp7, with the default settings: the slow
 video and title scenes, from boot (Omega Ruby's logo video from a save state), then other games for 20 s from boot.
 
