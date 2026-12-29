@@ -1,0 +1,49 @@
+# gpkit OoT3D gameplay window (from ooplay-13600, Link's house, first control): circle pad up / right / down / left 60 frames each, A every 120 (talk / roll), to 15500
+13610 stick 0 100 60
+13670 stick 100 0 60
+13730 stick 0 -100 60
+13790 stick -100 0 60
+13850 stick 0 100 60
+13910 stick 100 0 60
+13970 stick 0 -100 60
+14030 stick -100 0 60
+14090 stick 0 100 60
+14150 stick 100 0 60
+14210 stick 0 -100 60
+14270 stick -100 0 60
+14330 stick 0 100 60
+14390 stick 100 0 60
+14450 stick 0 -100 60
+14510 stick -100 0 60
+14570 stick 0 100 60
+14630 stick 100 0 60
+14690 stick 0 -100 60
+14750 stick -100 0 60
+14810 stick 0 100 60
+14870 stick 100 0 60
+14930 stick 0 -100 60
+14990 stick -100 0 60
+15050 stick 0 100 60
+15110 stick 100 0 60
+15170 stick 0 -100 60
+15230 stick -100 0 60
+15290 stick 0 100 60
+15350 stick 100 0 60
+15410 stick 0 -100 60
+15470 stick -100 0 60
+13650 press A 4
+13770 press A 4
+13890 press A 4
+14010 press A 4
+14130 press A 4
+14250 press A 4
+14370 press A 4
+14490 press A 4
+14610 press A 4
+14730 press A 4
+14850 press A 4
+14970 press A 4
+15090 press A 4
+15210 press A 4
+15330 press A 4
+15450 press A 4

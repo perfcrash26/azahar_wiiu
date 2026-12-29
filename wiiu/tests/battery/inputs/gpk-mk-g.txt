@@ -1,0 +1,24 @@
+# gpkit MK7 gameplay window (from mkplay-1900, Toad Circuit countdown): hold A (accelerate) to 3300, circle pad right / left 30 frames each every 120 (half tilt)
+1905 press A 1400
+2000 stick 60 0 30
+2060 stick -60 0 30
+2120 stick 60 0 30
+2180 stick -60 0 30
+2240 stick 60 0 30
+2300 stick -60 0 30
+2360 stick 60 0 30
+2420 stick -60 0 30
+2480 stick 60 0 30
+2540 stick -60 0 30
+2600 stick 60 0 30
+2660 stick -60 0 30
+2720 stick 60 0 30
+2780 stick -60 0 30
+2840 stick 60 0 30
+2900 stick -60 0 30
+2960 stick 60 0 30
+3020 stick -60 0 30
+3080 stick 60 0 30
+3140 stick -60 0 30
+3200 stick 60 0 30
+3260 stick -60 0 30

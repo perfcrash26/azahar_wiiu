@@ -1,0 +1,11 @@
+# gpkit MK7 boot window: tap OK on the no-Mii notice (as mk7-play), then nothing: the title screen to frame 900
+60 touch 158 202 4
+100 touch 158 202 4
+140 touch 158 202 4
+180 touch 158 202 4
+220 touch 158 202 4
+260 touch 158 202 4
+300 touch 158 202 4
+340 touch 158 202 4
+380 touch 158 202 4
+420 touch 158 202 4

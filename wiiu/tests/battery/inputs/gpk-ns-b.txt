@@ -1,0 +1,19 @@
+# gpkit NSMB2 boot window: tap Next / OK on the first-run dialogs (as nsmb2-play, to 740), then nothing: the title screen to frame 900
+60 touch 157 204 4
+100 touch 157 204 4
+140 touch 157 204 4
+180 touch 157 204 4
+220 touch 157 204 4
+260 touch 157 204 4
+300 touch 157 204 4
+340 touch 157 204 4
+380 touch 157 204 4
+420 touch 157 204 4
+460 touch 157 204 4
+500 touch 157 204 4
+540 touch 157 204 4
+580 touch 157 204 4
+620 touch 157 204 4
+660 touch 157 204 4
+700 touch 157 204 4
+740 touch 157 204 4
