@@ -41,8 +41,8 @@ By build, the latest first. Speed per game: [BENCHES-WiiU.md](BENCHES-WiiU.md); 
   frame hashes in an emulator.
 - Vertex word fetch (`vtxwordfetch`, default on): an unaligned byte attribute inside one aligned word is fetched
   from that word, so the array needs no repacked copy (New Super Mario Bros. 2's main vertex layout).
-- Splash: "Azahar 3DS Emulator for Wii U", the version line with the Exp level, and a credit line for the Azahar
-  team and the Citra developers.
+- Splash: "Azahar 3DS Emulator", then one left-aligned block: credits (Citra, Azahar, the Wii U port), the version
+  line with the Exp level and the experimental-build warning.
 - Code: the geometry-shader and hardware-vertex draws split into steps that share their parts; the diag build's
   counters are compiled out of the final build.
 

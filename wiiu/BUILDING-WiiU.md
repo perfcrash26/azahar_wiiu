@@ -153,7 +153,7 @@ A battery app runs a list of test runs unattended, one run per launch, and relau
 | Cemu tests | `cemuexit` (skip the menu/relaunch at exit), `noresize` (grow files by writing zeros: Cemu's Linux host FS cannot resize) |
 | profiling | `spinners` and `sampler` (default 1), `instr_from=N` (sampler start frame), `steady=N`, `meas` (per-frame counters), `measrep` (draw repeats, Cemu), `fptest` (JIT FP exactness), `gpuscissor` (1-pixel scissor: Wii U GPU cost) |
 | output | `tv_both`, `noaudio` |
-| menu | `splash` (default 1: logo, version, Exp level and the experimental-build warning for 3 s before the picker; A skips), `gametitles` (default 1: SMDH titles next to the file names in the picker, cached in `titles.txt`), `loadscreen` (default 1: game name and loading stage after a game is picked, the load result if it fails) |
+| menu | `splash` (default 1: logo, version, Exp level and the experimental-build warning for 5 s before the picker; A skips), `gametitles` (default 1: SMDH titles next to the file names in the picker, cached in `titles.txt`), `loadscreen` (default 1: game name and loading stage after a game is picked, the load result if it fails) |
 
 `sd:/wiiu/<owner>/azahar/battery-norelaunch` makes the app return to the menu after each run instead of relaunching (for the Cemu harness).
 

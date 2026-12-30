@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+
 #include "azahar_wiiu/ui/azahar_logo.h"
 #include "azahar_wiiu/ui/ui.h"
 #include "common/logging/log.h"
@@ -9,7 +11,7 @@
 namespace AzaharUi::Splash {
 
 namespace {
-constexpr u32 SHOW_MS = 3000; // then the game picker; A skips it
+constexpr u32 SHOW_MS = 5000; // then the game picker; A skips it
 constexpr Rgb WARNING{240, 120, 90};
 
 void Centered(Canvas& canvas, int y, const std::string& text, Rgb c, int scale = 1) {
@@ -17,14 +19,34 @@ void Centered(Canvas& canvas, int y, const std::string& text, Rgb c, int scale =
     canvas.Text((W - w) / 2, y, text, c, scale);
 }
 
+struct BlockLine {
+    int y;
+    std::string text;
+    Rgb color;
+};
+
+// Left-aligned lines, the block centered on its longest line.
+void LeftBlock(Canvas& canvas, const std::vector<BlockLine>& lines) {
+    std::size_t longest = 0;
+    for (const BlockLine& line : lines)
+        longest = std::max(longest, line.text.size());
+    const int x = (W - static_cast<int>(longest) * GLYPH_W) / 2;
+    for (const BlockLine& line : lines)
+        canvas.Text(x, line.y, line.text, line.color);
+}
+
 void Draw(Canvas& canvas) {
     canvas.Clear();
     canvas.Image((W - AZAHAR_LOGO_SIZE) / 2, 10, AZAHAR_LOGO_SIZE, AZAHAR_LOGO_SIZE, azahar_logo_rgba);
-    Centered(canvas, 112, "Azahar 3DS Emulator for Wii U", SELECTED_TEXT, 2);
-    Centered(canvas, 142, Version::Line(), TITLE);
-    Centered(canvas, 156, "Wii U build: perfcrash26 using Claude", TEXT);
-    Centered(canvas, 168, "Credits: Azahar team (PabloMK7, OpenSauce) and all Citra developers", TEXT);
-    Centered(canvas, 184, "Experimental build. Not ready for release", WARNING);
+    Centered(canvas, 112, "Azahar 3DS Emulator", SELECTED_TEXT, 2);
+    LeftBlock(canvas, {
+                          {134, "Credits:", TEXT},
+                          {146, "   Citra: bunnei, neobrain, many more", TEXT},
+                          {158, "   Azahar: PabloMK7, OpenSauce", TEXT},
+                          {170, "   Wii U port: perfcrash26 with claude", TEXT},
+                          {188, Version::Line(), TITLE},
+                          {206, "Experimental build. Not ready for release", WARNING},
+                      });
     Centered(canvas, H - 16, "A: continue", HINT);
 }
 } // namespace
