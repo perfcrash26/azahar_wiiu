@@ -64,3 +64,6 @@ GIT-TAG
 
 # verify-release.sh downloads
 verify/
+
+# local release zips (github_sync dev server)
+/out/
